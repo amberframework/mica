@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+Adds CP874, MACCYRILLIC and CP932 for `LabelRule::IconvCompatible`, each
+converting exactly as glibc's iconv does (tables generated from glibc
+2.43's IBM874 and MAC-UK charmaps and `iconvdata/CP932.irreversible`,
+pinned by commit and sha256), plus glibc's other names for the encodings
+Mica already converts exactly as glibc does (`LATIN9`, `CP912`,
+`OSF00010002` and so on). Amber V2 hands these three names to
+`IO#set_encoding` for forms posted in windows-874, x-mac-cyrillic and
+Shift_JIS (crimson-knight/crystal#112).
+
 Speeds up Inflate (milestone Z3). Against system zlib 1.2.12 over 93
 cases, one-shot decoding goes from 1.02× to 1.09× as fast and streaming
 from 1.08× to 1.12× as fast (geometric means; per case in

@@ -1,4 +1,4 @@
-# Pinned encoding vector files: source (whatwg or wpt), path, sha256.
+# Pinned encoding vector files: source (whatwg, wpt or glibc), path, sha256.
 # Commits: see conformance/encoding/fetch_vectors.rb.
 whatwg encodings.json 078212b3697f60b81225b6671bd9da2604497abff0aa8e96e4d46605c02ac9e7
 whatwg index-big5.txt 08e24270c8e95d998c994c03f907e972480dc01f58743e078654cc466203c8ff
@@ -79,3 +79,6 @@ wpt legacy-mb-tchinese/big5/big5-encoder.js a58953006f9e8a37858ab309ee9ff5f91b3b
 wpt legacy-mb-tchinese/big5/big5_index.js 9f51cc172b6f390b7619b8799d493f6ed8bf92e19e247ceb3843285a172b5eb1
 wpt legacy-mb-japanese/shift_jis/jis0208_index.js ed50c9cc0bdfad061b6974e989348b21349e790b6b910a5710f646f063032c36
 wpt legacy-mb-japanese/iso-2022-jp/jis0208_index.js ed50c9cc0bdfad061b6974e989348b21349e790b6b910a5710f646f063032c36
+glibc localedata/charmaps/IBM874 fb328341fa07027d3dcedec592e2cdc1f613474f99d37f630d938f87e71b2820
+glibc localedata/charmaps/MAC-UK 850568cea44108e85df6d1835d0079a47f870e99d5cc01acc89aa1f2cdea3083
+glibc iconvdata/CP932.irreversible 0c50a0369306f644371d607791e30060d45dd2a6a062a0eeed4d53ab9c32a45c

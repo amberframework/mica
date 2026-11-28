@@ -30,8 +30,12 @@ result = decoder.convert(chunk, output, last: false) # streaming: any chunk size
 | Korean | EUC-KR | yes | yes |
 | Other | replacement | yes (one U+FFFD for any input) | none |
 | iconv names only | exact ISO-8859-1, US-ASCII, UTF-16 and UTF-32 with byte order marks, UTF-32BE/LE, UCS-2, UCS-2BE/LE, BIG5-HKSCS | yes | yes |
+| iconv names only, from glibc's tables | CP874, MACCYRILLIC, CP932 | yes | yes |
 
-Tables are generated from the standard's index files by
+Tables are generated from the standard's index files (and, for CP874,
+MACCYRILLIC and CP932, from glibc 2.43's IBM874 and MAC-UK charmaps and
+`iconvdata/CP932.irreversible`, pinned by commit and sha256 in
+`conformance/encoding/MANIFEST`) by
 `scripts/generate_encoding_tables.rb` and compile to read-only data
 (`Slice.literal`). Each encoder builds its reverse lookup (a page table,
 plus a hash for code points above U+FFFF) from the forward index the first
@@ -55,7 +59,18 @@ case and refuses labels over 64 bytes before looking anything up.
 | `big5-hkscs` | Big5 | BIG5-HKSCS: Big5's decoder, plus an encoder that writes HKSCS and the composed pairs |
 | `iso-2022-cn`, `iso-2022-cn-ext`, `iso-2022-kr`, `hz-gb-2312`, `csiso2022kr`, `replacement` | replacement (decodes to one U+FFFD) | unknown |
 | `cp936`, `euc-cn`, `cp949`, `uhc`, `cp950`, `eucjp`, `euckr`, `macroman` | unknown | GBK, GBK, EUC-KR, EUC-KR, Big5, EUC-JP, EUC-KR, macintosh |
+| `cp874`, `874`, `ibm874` | unknown | CP874: glibc's table (windows-874 without the C1 controls) |
+| `maccyrillic`, `mac-cyrillic`, `mac-uk`, `macuk`, `macukrainian`, `macukraine` | unknown | MACCYRILLIC: glibc's table (x-mac-cyrillic with 0xFF as ¤) |
+| `cp932`, `932`, `cswindows31j`, `sjis-open`, `sjis-win`, `mscp932`, `windows-932`, `sjis-ms`, `shift_jis-ms` | unknown | CP932: Shift_JIS with 0x80 an error, plus glibc's user-defined area and encode-only mappings |
+| glibc's other names for an encoding Mica converts exactly as glibc does (`latin9`, `l7`, `iso-celtic`, `cp912`, `ibm915`, `8859_5`, `osf00010002`, `koi8r`, `ms-arab`, `ansi_x3.4`, `iso-10646`, `osf05010001`, ...) | unknown | that encoding |
 | every other label of the standard | its encoding | the same encoding |
+
+CP874, MACCYRILLIC and CP932 give byte for byte what glibc's iconv gives
+for the same names: every byte and, for CP932, every two-byte sequence
+decodes the same, and every code point encodes the same (glibc drops the
+tag characters U+E0000 to U+E007F in every conversion; Mica refuses them
+here as for every encoding). The web names `windows-874`, `x-mac-cyrillic`,
+`shift_jis` and `windows-31j` keep the standard's tables under both rules.
 
 Names iconv knows outside this set (UTF-7, the EBCDIC code pages, ISO-2022-CN,
 TSCII, ...) are unknown under both rules. That is deliberate: the

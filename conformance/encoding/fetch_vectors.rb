@@ -1,14 +1,16 @@
 #!/usr/bin/ruby
 # frozen_string_literal: true
 
-# Fetches the Encoding Standard's index files and the web-platform-tests
-# `encoding/` files Mica's encoding conformance runs use, each at a pinned
-# commit, and verifies every file's sha256.
+# Fetches the Encoding Standard's index files, the web-platform-tests
+# `encoding/` files Mica's encoding conformance runs use, and the glibc
+# iconv tables behind the iconv-only codecs (CP874, MACCYRILLIC, CP932),
+# each at a pinned commit, and verifies every file's sha256.
 #
 #   /usr/bin/ruby conformance/encoding/fetch_vectors.rb
 #
-# Files land in conformance/encoding-vectors/whatwg/ and
-# conformance/encoding-vectors/wpt/ (git-ignored). A file already present is
+# Files land in conformance/encoding-vectors/whatwg/,
+# conformance/encoding-vectors/wpt/ and conformance/encoding-vectors/glibc/
+# (git-ignored). A file already present is
 # re-verified, not downloaded again. A sha256 mismatch deletes the file and
 # exits non-zero, naming it. The specs and scripts/generate_encoding_tables.rb
 # verify the same hashes again before they read a file (all three read conformance/encoding/MANIFEST).
@@ -27,12 +29,15 @@ require 'uri'
 WHATWG_COMMIT = '7d2e3e08e11f57ba1b080390b490d53648c6f69c'
 # web-platform-tests: the latest commit touching encoding/ on 2026-11-22.
 WPT_COMMIT = 'f0045110fe5cd9736dbd4dee58ede80b0a753ef3'
+# glibc 2.43: the commit tag glibc-2.43 points to.
+GLIBC_COMMIT = 'f762ccf84f122d1354f103a151cba8bde797d521'
 USER_AGENT = 'AgentC-Consulting-research/1.0 (+https://agentc.consulting; agent_c@agentc.consulting)'
 TARGET = File.expand_path('../encoding-vectors', __dir__)
 
 SOURCES = {
   'whatwg' => "https://raw.githubusercontent.com/whatwg/encoding/#{WHATWG_COMMIT}/",
-  'wpt' => "https://raw.githubusercontent.com/web-platform-tests/wpt/#{WPT_COMMIT}/encoding/"
+  'wpt' => "https://raw.githubusercontent.com/web-platform-tests/wpt/#{WPT_COMMIT}/encoding/",
+  'glibc' => "https://sourceware.org/git/?p=glibc.git;a=blob_plain;hb=#{GLIBC_COMMIT};f="
 }.freeze
 
 # One line per file: source, path, sha256. The table generator and the specs
@@ -71,4 +76,4 @@ FILES.each do |source, path, sha256|
     abort "sha256 mismatch for #{source}/#{path}: expected #{sha256}, got #{actual} (file deleted)"
   end
 end
-puts "#{FILES.size} encoding vector files verified in #{TARGET} (WHATWG #{WHATWG_COMMIT}, WPT #{WPT_COMMIT})"
+puts "#{FILES.size} encoding vector files verified in #{TARGET} (WHATWG #{WHATWG_COMMIT}, WPT #{WPT_COMMIT}, glibc #{GLIBC_COMMIT})"
