@@ -11,6 +11,100 @@ Mica already converts exactly as glibc does (`LATIN9`, `CP912`,
 `IO#set_encoding` for forms posted in windows-874, x-mac-cyrillic and
 Shift_JIS (crimson-knight/crystal#112).
 
+Adds exact decimals and money, `Mica::Decimal128`, `Mica::Currency` and
+`Mica::Money` (`require "mica/decimal"`, docs/decimal.md), with no C
+library: a program that uses them links no libgmp.
+
+- `Decimal128`: an `Int128` coefficient and a scale of 0 to 38. `+ - *`
+  are exact and raise `OverflowError` past 38 digits; `divide`, `round`
+  and `rescale` take a scale and a `RoundingMode` (ties away, ties even,
+  floor, ceiling, truncate, unnecessary). Equality and hashing go by
+  value (`12.30 == 12.3`). Arithmetic, comparison and rounding allocate
+  nothing. A differential of 1,000,000 seeded operations against
+  `BigDecimal` shows 0 differences (`scripts/decimal_differential.cr`).
+- `Currency`: the ISO 4217 list published 2026-09-17, 178 codes, generated
+  by `scripts/generate_currency_table.rb` from a sha256-pinned snapshot.
+- `Money`: arithmetic only between equal currencies, rounding to the minor
+  unit, and `allocate`/`split` that never lose or invent a minor unit.
+- Opt-in `mica/decimal/json`, `mica/decimal/yaml` and `mica/decimal/big`.
+- `scripts/vendor_into.rb` gains the `decimal` component;
+  `scripts/check_linkage.sh` proves a decimal program links no libgmp.
+
+## 0.3.0 (2026-11-24)
+
+Adds YAML, DEFLATE (Inflate and the encoders), Brotli, the WHATWG Encoding
+Standard, and the HTTP/2 frame codec with HPACK, all in pure Crystal. A
+program that uses them links no libyaml, libz, libbrotli or libiconv.
+`Mica::Regex` and `Mica::XML` carry over from 0.2.0.
+
+- `Mica::YAML` reads and writes YAML 1.2 and the libyaml dialect (#20).
+- `Mica::Deflate`, `Mica::Zlib` and `Mica::Gzip` decode (#18, #23, #29) and
+  encode (#22); the readers can stop at the end of the stream and the raw
+  reader and writer take a preset dictionary (#38), which crystal-alpha's
+  `Compress` needs to run on Mica.
+- `Mica::Brotli` decodes (#31, #35) and encodes at qualities 0 to 11 (#32),
+  writing the same bytes as libbrotlienc 1.2.1 at qualities 5 to 11 (#36,
+  #37); a writer closed before its first metablock sizes its tables to the
+  body (#34).
+- `Mica::Encoding` implements the WHATWG Encoding Standard, CJK included,
+  plus the iconv names `String#encode` and `IO#set_encoding` use (#33).
+- `Mica::HTTP2` parses and writes the RFC 9113 frames and `Mica::HPACK`
+  encodes and decodes header blocks, both without I/O (#30).
+- `scripts/vendor_into.rb` places a pinned copy of one component in another
+  project (#24); `scripts/check_regex_literals.cr` finds patterns a
+  Mica-default compiler refuses (#25).
+- Fixes: streaming encoders no longer leak through a finalization cycle
+  (#26); CRC-32 builds on Apple silicon with the stock compiler (#27); an
+  unclosed writer's tables are freed on x86_64 (#28).
+- `Mica::VERSION` reads 0.3.0.
+
+The entries below give each change with its measurements.
+
+
+Speeds up Brotli decoding. Against libbrotlidec 1.2.1 over 36 cases on an
+Apple M4 Mac mini (m4-mini-01, 10 interleaved rounds), one-shot decoding
+goes from 1.04× slower to 1.06× as fast and streaming from 1.06× slower to
+1.04× as fast (geometric means; tables in `docs/brotli.md`):
+
+- The output ring is allocated without zeroing, sized exactly for the last
+  metablock when streaming too, and kept (up to 4 MiB) by a released
+  streaming decoder, so a large-enough ring grows in place.
+- Prefix code tables fill only `1 << max_length` root entries and repeat
+  them; complex codes count their symbols in locals.
+- Dictionary words with a plain transform go straight into the ring.
+- The fast command loop keeps block counts, the last four distances, the
+  metablock length left, the command tree and the output stop in locals,
+  and decodes runs of literals of a one-tree block without per-literal
+  checks; which block types use one tree is worked out once per header.
+- Still slower: 13 one-shot and 15 streaming cases, all at quality 11 but
+  one (`html_1m` at quality 5), the slowest 1.08× slower one-shot and
+  1.14× slower streaming (alice29); run-to-run spread is a few percent per
+  case. Context-modeled literal decoding is where the time goes.
+
+Adds the HTTP/2 frame codec, `Mica::HTTP2` (milestone H2.1), and HPACK,
+`Mica::HPACK` (H2.2), without I/O (docs/http2.md):
+
+- `FrameParser` checks the client preface and parses the 10 RFC 9113
+  frame types from chunks of any size, with every frame-level rule raising
+  a `FrameError` that carries its RFC 9113 error code and whether the
+  connection or the stream must close; frames serialize back to the same
+  bytes. Required `FrameLimits` cap the frame size and each header block
+  (bytes and CONTINUATION frames).
+- `HPACK::Decoder` takes required `DecodeLimits` (decoded list, encoded
+  block, table size, work); an HPACK bomb stops at the list limit with the
+  table intact. `HPACK::Encoder` is deterministic and sends cookies and
+  credentials as never-indexed literals.
+- All 16 RFC 7541 Appendix C examples in both directions and all 446
+  hpack-test-case stories (47,142 blocks) pass. Against nghttp2 1.71.0:
+  1,000,000 Mica-encoded lists decode in nghttp2, 1,000,000
+  nghttp2-encoded lists decode in Mica, and 2,000,000 random and mutated
+  blocks get the same verdict from both, with 0 disagreements; 2,000,000
+  fuzzed frame streams and header blocks raised only Mica errors.
+- HPACK decoding over the whole hpack-test-case corpus (548,382 fields,
+  8,436,756 block bytes) is 1.37× as fast as nghttp2 1.71.0 on an Apple M4
+  Mac mini (m4-mini-01; median of 10 interleaved rounds, bootstrap 95%
+  interval 1.34× to 1.44×): 368.4 MB/s against 268.5 MB/s.
+
 Speeds up Inflate (milestone Z3). Against system zlib 1.2.12 over 93
 cases, one-shot decoding goes from 1.02× to 1.09× as fast and streaming
 from 1.08× to 1.12× as fast (geometric means; per case in
