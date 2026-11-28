@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+Adds CP874, MACCYRILLIC and CP932 for `LabelRule::IconvCompatible`, each
+converting exactly as glibc's iconv does (tables generated from glibc
+2.43's IBM874 and MAC-UK charmaps and `iconvdata/CP932.irreversible`,
+pinned by commit and sha256), plus glibc's other names for the encodings
+Mica already converts exactly as glibc does (`LATIN9`, `CP912`,
+`OSF00010002` and so on). Amber V2 hands these three names to
+`IO#set_encoding` for forms posted in windows-874, x-mac-cyrillic and
+Shift_JIS (crimson-knight/crystal#112).
+
 Adds exact decimals and money, `Mica::Decimal128`, `Mica::Currency` and
 `Mica::Money` (`require "mica/decimal"`, docs/decimal.md), with no C
 library: a program that uses them links no libgmp.

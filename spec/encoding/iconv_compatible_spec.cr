@@ -53,4 +53,53 @@ describe "Mica::Encoding iconv-compatible names" do
     Mica::Encoding.decode(Bytes[0x3D, 0xD8, 0x00, 0xDE], Codec::UCS2LE).should eq("\u{FFFD}\u{FFFD}")
     Mica::Encoding.decode(Bytes[0, 0x11, 0, 0], Codec::UTF32BE).should eq("\u{FFFD}")
   end
+  it_satisfies "ENC-ICONV-NAMES", "reads CP874, MACCYRILLIC and CP932 and their glibc names as glibc does" do
+    {"CP874", "874", "IBM874"}.each { |name| iconv(name).should eq(Codec::CP874) }
+    {"MacCyrillic", "MAC-CYRILLIC", "MAC-UK", "MACUKRAINIAN"}.each { |name| iconv(name).should eq(Codec::MacCyrillic) }
+    {"CP932", "cp932", " CP932 ", "SJIS-WIN", "CSWINDOWS31J"}.each { |name| iconv(name).should eq(Codec::CP932) }
+    iconv("windows-874").should eq(Codec::Windows874)
+    iconv("x-mac-cyrillic").should eq(Codec::XMacCyrillic)
+    iconv("windows-31j").should eq(Codec::ShiftJIS)
+    iconv("LATIN9").should eq(Codec::ISO8859_15)
+    iconv("CP912").should eq(Codec::ISO8859_2)
+    iconv("MS-ARAB").should eq(Codec::Windows1256)
+    {"CP874", "MacCyrillic", "CP932"}.each do |name|
+      Mica::Encoding.lookup(name).should be_nil
+    end
+    Codec::CP874.name.should eq("CP874")
+    Codec::MacCyrillic.name.should eq("MACCYRILLIC")
+    Codec::CP932.name.should eq("CP932")
+    Codec::CP874.single_byte?.should be_true
+    Codec::MacCyrillic.single_byte?.should be_true
+    Codec::CP932.single_byte?.should be_false
+    Codec::CP932.web?.should be_false
+  end
+
+  it_satisfies "ENC-ICONV-NAMES", "converts CP874 as glibc does: no C1 controls" do
+    Mica::Encoding.decode(Bytes[0x80, 0xA1, 0xFB], Codec::CP874, ErrorMode::Fatal).should eq("€ก๛")
+    Mica::Encoding.decode(Bytes[0x81], Codec::Windows874, ErrorMode::Fatal).should eq("\u0081")
+    {0x81, 0x90, 0xDB, 0xFC, 0xFF}.each do |byte|
+      expect_raises(Mica::Encoding::ConversionError) { Mica::Encoding.decode(Bytes[byte], Codec::CP874, ErrorMode::Fatal) }
+    end
+    Mica::Encoding.encode("€ก", Codec::CP874).should eq(Bytes[0x80, 0xA1])
+    expect_raises(Mica::Encoding::ConversionError, /U\+0081/) { Mica::Encoding.encode("\u0081", Codec::CP874) }
+  end
+
+  it_satisfies "ENC-ICONV-NAMES", "converts MACCYRILLIC as glibc does: 0xFF is ¤" do
+    Mica::Encoding.decode(Bytes[0x80, 0xA2, 0xFF], Codec::MacCyrillic, ErrorMode::Fatal).should eq("АҐ¤")
+    Mica::Encoding.decode(Bytes[0xFF], Codec::XMacCyrillic, ErrorMode::Fatal).should eq("€")
+    Mica::Encoding.encode("¤", Codec::MacCyrillic).should eq(Bytes[0xFF])
+    expect_raises(Mica::Encoding::ConversionError, /U\+20AC/) { Mica::Encoding.encode("€", Codec::MacCyrillic) }
+  end
+
+  it_satisfies "ENC-ICONV-NAMES", "converts CP932 as glibc does: 0x80 is an error, the user-defined area and the encode-only mappings are written" do
+    Mica::Encoding.decode(Bytes[0x82, 0xA0, 0x5C, 0x7E, 0x81, 0x5C, 0xF0, 0x40, 0xF9, 0xFC], Codec::CP932, ErrorMode::Fatal).should eq("あ\\~―\u{E000}\u{E757}")
+    expect_raises(Mica::Encoding::ConversionError) { Mica::Encoding.decode(Bytes[0x80], Codec::CP932, ErrorMode::Fatal) }
+    Mica::Encoding.decode(Bytes[0x80], Codec::ShiftJIS, ErrorMode::Fatal).should eq("\u0080")
+    Mica::Encoding.encode("\u{E000}\u{E757}", Codec::CP932).should eq(Bytes[0xF0, 0x40, 0xF9, 0xFC])
+    Mica::Encoding.encode("—‖〜¢£¬¥‾−", Codec::CP932).should eq(Bytes[0x81, 0x5C, 0x81, 0x61, 0x81, 0x60, 0x81, 0x91, 0x81, 0x92, 0x81, 0xCA, 0x5C, 0x7E, 0x81, 0x7C])
+    expect_raises(Mica::Encoding::ConversionError, /U\+0080/) { Mica::Encoding.encode("\u0080", Codec::CP932) }
+    expect_raises(Mica::Encoding::ConversionError, /U\+2014/) { Mica::Encoding.encode("—", Codec::ShiftJIS) }
+    expect_raises(Mica::Encoding::ConversionError, /U\+E000/) { Mica::Encoding.encode("\u{E000}", Codec::ShiftJIS) }
+  end
 end
