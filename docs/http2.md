@@ -187,6 +187,12 @@ end
   SETTINGS_MAX_CONCURRENT_STREAMS, and reports the server's GOAWAY by
   resetting our streams above its last id with REFUSED_STREAM, which are
   safe to retry.
+- **Idle or stalled.** `partial_frame_buffered?` is true while the core holds
+  part of a frame (or of the preface) or a header block waits for
+  CONTINUATION. Some complete frames produce no event (PRIORITY, unknown
+  types, WINDOW_UPDATE on a closed stream); false means everything received
+  was handled, so a read timeout can tell an idle connection from one stuck
+  mid-frame.
 - **One owner.** A connection is not concurrency-safe: the reader and the
   writers hold one lock, or are one fiber.
 
@@ -238,7 +244,10 @@ HTTP/2, HPACK and the core they use:
 
 and requires `"<destination>/mica/http2"` (`Amber::Mica::HTTP2::Connection`).
 One destination holds one copy, so a library that also carries the
-compression codecs lists both: `--component compression,http2`.
+compression codecs lists both: `--component compression,http2`. The script
+runs `crystal tool format` on the renamed sources before pinning them
+(`MICA_CRYSTAL`, else `crystal-alpha`, else `crystal`), so the copy passes the
+carrier's format check.
 
 ## Conformance, differential and fuzzing
 
