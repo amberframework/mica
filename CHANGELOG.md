@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-04)
+
+`Mica::HTTP2` speaks extended CONNECT (RFC 8441), so a server built on
+the core can carry WebSockets over HTTP/2; it stays off until a
+server's `ConnectionLimits` turn it on. The large startup tables are
+now read-only, so a stray write raises instead of corrupting every
+checksum in the process, and the static-array check finds more of the
+forms that would copy a table at startup.
 
 - `Mica::HTTP2` speaks extended CONNECT (RFC 8441), which carries
   WebSockets over HTTP/2. `ConnectionLimits#allows_extended_connect?`
@@ -9,10 +16,12 @@
   request with `:protocol`, which must then carry `:scheme`, `:path` and
   `:authority` too. `:protocol` on any other method, twice, or to a
   server that did not send the setting is still a PROTOCOL_ERROR stream
-  reset (`FieldRules.check_request` takes `allows_extended_connect:`). A
-  client connection raises `ConnectionStateError` when asked to send
-  `:protocol` before the server's setting arrived, and a peer that takes
-  the setting back from 1 to 0 ends the connection with PROTOCOL_ERROR.
+  reset (`FieldRules.check_request` takes `allows_extended_connect:`).
+  `Connection#allows_extended_connect?` is true on a server connection
+  whose limits allow it. A client connection raises
+  `ConnectionStateError` when asked to send `:protocol` before the
+  server's setting arrived, and a peer that takes the setting back from 1
+  to 0 ends the connection with PROTOCOL_ERROR.
 - `Deflate::CRC32::TABLES`, `Core::UTF8`'s validation table,
   `Brotli::Encode::LOG2_TABLE` and `Deflate::BlockWriter::FIXED_TABLES`
   are read-only `Slice`s over their static storage, so a stray write in a
@@ -32,6 +41,7 @@
   static-storage form.
 - The 0.4.2 entry gives `FIXED_TABLES` as 2,172 bytes (the whole
   `SymbolTables`), not 2,168.
+- `Mica::VERSION` reads 0.5.0.
 
 ## 0.4.2 (2026-12-04)
 
