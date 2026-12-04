@@ -1,6 +1,59 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-04)
+
+Adds the HTTP/2 connection core, exact decimals and money, and three more
+iconv encodings; makes the encodings, the YAML emitter and Brotli faster on
+Linux; picks the CRC-32 and Adler-32 kernels per processor at startup; and
+declares the lowest Crystal the whole spec suite passes on, so Amber and
+Grant can depend on Mica as a shard.
+
+- `crystal:` in shard.yml is now `">= 1.19.0, < 2.0.0"` (it was
+  `">= 1.21.0, < 2.0.0"`). CI runs the whole spec suite on Crystal 1.19.0,
+  installed from its release tarball and checked by sha256, beside the
+  existing 1.21.0 job. Two changes make that build: `IO::Memory` takes
+  read-only positionally (the keyword is `writeable` before 1.21), and the
+  AVX2 build of Adler-32 needs Crystal 1.20 or later for its
+  `TargetFeature` annotation, so older compilers run the generic body
+  (`ProcessorKernels::HAS_AVX2` is false there).
+- `Mica::HTTP2::Connection` is the sans-IO core of one HTTP/2 connection
+  (milestone H2.3): bytes in, events out, with RFC 9113 stream states,
+  SETTINGS, flow control, GOAWAY, one HPACK decoder and encoder, and
+  required `ConnectionLimits` that stop rapid reset, made-you-reset,
+  control-frame and CONTINUATION floods and HPACK bombs. h2spec v2.6.0
+  passes 146 of 146 (147 of 147 with `--strict`), every h2spec case is
+  replayed as a spec, and 2,000,000 fuzzed sequences end with 0 failures.
+  `scripts/vendor_into.rb` gains the `http2` component and takes a
+  comma-separated list of components (#48).
+- `Mica::Decimal128`, `Mica::Currency` and `Mica::Money` (#46, below).
+- CP874, MACCYRILLIC and CP932 for `LabelRule::IconvCompatible` (#47,
+  below).
+- Every `Mica::Encoding` codec is faster than glibc iconv on Linux: ASCII
+  runs by words, inline UTF-8 decoding, and table-driven encoders for the
+  CJK encodings. Two chunking bugs fixed on the way: the UTF-16 decoder's
+  offset after an unpaired lead surrogate split across calls (Fatal mode),
+  and EUC-JP input ending inside `8F xx` leaving a reused decoder in JIS X
+  0212 (#40).
+- The YAML emitter that stdlib `to_yaml` uses under `-Duse_mica` writes in
+  bulk and analyzes scalars from a table: 1.29× libyaml 0.2.5's speed on
+  Linux aarch64 and x86-64 and 1.62× on macOS arm64 (it was 0.85× on
+  Linux), with 0 disagreements against libyaml over 2,400,000 cases (#41,
+  #42).
+- The Brotli encoder is at least as fast as libbrotlienc 1.1.0 on Linux
+  x86-64 and aarch64 at qualities 5, 9 and 11 (1.05× to 1.15×) and still
+  writes the same bytes (#43). The decoder goes from 0.81× to 1.07×-1.10×
+  libbrotlidec one-shot on Xeon 6975P-C and EPYC 7763 (#44).
+- `Mica::Core::ProcessorKernels` picks each checksum kernel once at
+  startup: CRC-32 on `pclmulqdq` on x86-64 and the ARMv8 CRC instructions
+  on Linux AArch64 too, Adler-32 on AVX2 and on Advanced SIMD. Results are
+  bit-identical to the generic bodies; `-Dmica_generic_kernels` builds the
+  generic bodies alone (#45).
+- `conformance/encoding/fetch_vectors.rb` tries each URL three times and
+  fetches the glibc tables from the bminor/glibc mirror at the same commit
+  when sourceware.org refuses; the sha256 check is unchanged.
+- `Mica::VERSION` reads 0.4.0.
+
+The entries below give each change with its measurements.
 
 Adds CP874, MACCYRILLIC and CP932 for `LabelRule::IconvCompatible`, each
 converting exactly as glibc's iconv does (tables generated from glibc

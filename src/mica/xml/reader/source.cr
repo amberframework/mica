@@ -10,7 +10,9 @@ class Mica::XML::Reader
       @signature = encoding
       if encoding.utf16?
         @encoding = "UTF-16"
-        transcoder = Core::Transcoder.new(IO::Memory.new(bytes[size, bytes.size - size], writable: false), encoding)
+        # Read-only. Positional, because Crystal before 1.21 spells the
+        # keyword `writeable`.
+        transcoder = Core::Transcoder.new(IO::Memory.new(bytes[size, bytes.size - size], false), encoding)
         setup_transcoded_stream(transcoder, size)
         return
       end
