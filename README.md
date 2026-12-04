@@ -8,7 +8,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/badges-dark.svg">
-    <img src="docs/brand/badges-light.svg" width="860" alt="Pure Crystal · No PCRE2, no libz, no libxml2 · Linear-time search · Work budgets and deadlines · v0.3.0 · MIT">
+    <img src="docs/brand/badges-light.svg" width="860" alt="Pure Crystal · No PCRE2, no libz, no libxml2 · Linear-time search · Work budgets and deadlines · v0.4.0 · MIT">
   </picture>
 </p>
 
@@ -25,7 +25,7 @@
 dependencies:
   mica:
     github: amberframework/mica
-    version: 0.3.0
+    version: 0.4.0
 ```
 
 ```crystal
@@ -33,7 +33,7 @@ require "mica"
 ```
 
 > [!NOTE]
-> 0.3.0 has `Mica::Regex`, `Mica::XML`, `Mica::YAML`, DEFLATE (`Mica::Deflate`, `Mica::Zlib`, `Mica::Gzip`), `Mica::Brotli`, `Mica::Encoding`, and the HTTP/2 frame codec and HPACK (`Mica::HTTP2`, `Mica::HPACK`).
+> 0.4.0 has `Mica::Regex`, `Mica::XML`, `Mica::YAML`, DEFLATE (`Mica::Deflate`, `Mica::Zlib`, `Mica::Gzip`), `Mica::Brotli`, `Mica::Encoding`, the HTTP/2 frame codec, HPACK and the sans-IO connection core (`Mica::HTTP2`, `Mica::HPACK`, `Mica::HTTP2::Connection`), and exact decimals and money (`Mica::Decimal128`, `Mica::Currency`, `Mica::Money`, with `require "mica/decimal"`).
 
 ## Two ways to use it
 
@@ -150,10 +150,10 @@ Every engine is linear in the input; the plan only picks the fastest one that fi
 |---|---|---|
 | `Mica::Regex` | Regular expressions in Crystal's PCRE2 syntax, linear-time | [docs/regex.md](docs/regex.md) |
 | `Mica::Gzip`, `Mica::Zlib`, `Mica::Deflate` | gzip (RFC 1952, multi-member), zlib (RFC 1950), raw DEFLATE (RFC 1951); one-shot and streaming, decoding under limits and encoding at levels 0 to 9 | [docs/compression.md](docs/compression.md) |
-| `Mica::HTTP2`, `Mica::HPACK` | HTTP/2 frames (RFC 9113: the client preface and the 10 frame types, sans-IO, parsed and serialized) and HPACK header compression (RFC 7541: decoder under limits, deterministic encoder). On `main`, ships in the next release | [docs/http2.md](docs/http2.md) |
-| `Mica::YAML` | YAML 1.2 (402 of 402 yaml-test-suite cases) and a libyaml 0.2.5 dialect: pull parser, node API with aliases and merge keys, emitter. On `main`, ships in the next release | [docs/yaml.md](docs/yaml.md) |
+| `Mica::HTTP2`, `Mica::HPACK` | HTTP/2 frames (RFC 9113: the client preface and the 10 frame types, sans-IO, parsed and serialized) and HPACK header compression (RFC 7541: decoder under limits, deterministic encoder), and `Mica::HTTP2::Connection`, the sans-IO connection core (streams, flow control, limits against abuse) | [docs/http2.md](docs/http2.md) |
+| `Mica::YAML` | YAML 1.2 (402 of 402 yaml-test-suite cases) and a libyaml 0.2.5 dialect: pull parser, node API with aliases and merge keys, emitter | [docs/yaml.md](docs/yaml.md) |
 | `Mica::XML` | XML 1.0 and 1.1 with Namespaces: streaming reader, DOM, builder, XPath 1.0 | [docs/xml.md](docs/xml.md) |
-| `Mica::Decimal128`, `Mica::Currency`, `Mica::Money` | Exact decimals of up to 38 digits (`12.30` stays `12.30`), every ISO 4217 currency, and money that splits without losing a cent; no libgmp. On `main`, ships in the next release | [docs/decimal.md](docs/decimal.md) |
+| `Mica::Decimal128`, `Mica::Currency`, `Mica::Money` | Exact decimals of up to 38 digits (`12.30` stays `12.30`), every ISO 4217 currency, and money that splits without losing a cent; no libgmp | [docs/decimal.md](docs/decimal.md) |
 | `Mica::Core` | Strict UTF-8, UTF-16/UTF-32/ISO-8859-1 transcoding, positions, limits, work budgets | [docs/ADDING_A_FORMAT.md](docs/ADDING_A_FORMAT.md) |
 
 More formats (JSON, CBOR, HTTP/1.1, URIs, multipart, CSV, TOML, Markdown) plug into the same core.
