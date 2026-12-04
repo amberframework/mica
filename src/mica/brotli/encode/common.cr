@@ -44,12 +44,13 @@ module Mica::Brotli::Encode
 
   # log2 of 0 to 255 at float precision (google/brotli's kBrotliLog2Table
   # holds float literals), with log2(0) = 0. Static storage filled in place
+  # and read through a read-only `Slice`
   # (scripts/check_static_array_constants.cr).
   LOG2_TABLE = begin
     table = Slice.new(pointerof(@@log2_storage).as(Float64*), 256)
     table[0] = 0.0
     (1...256).each { |value| table[value] = Math.log2(value.to_f64).to_f32.to_f64 }
-    table
+    Slice.new(table.to_unsafe, table.size, read_only: true)
   end
 
   @[AlwaysInline]

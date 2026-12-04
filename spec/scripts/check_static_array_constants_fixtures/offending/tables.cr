@@ -112,4 +112,56 @@ module Offending
     36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
     56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75,
   ]
+
+  # A typed class variable with an initializer.
+  @@typed : StaticArray(UInt32, 2048) = StaticArray(UInt32, 2048).new(0_u32)
+
+  # A ternary, and an if and a case at the end of a begin block.
+  CHOSEN = true ? StaticArray(UInt32, 2048).new(0_u32) : StaticArray(UInt32, 2048).new(1_u32)
+
+  BRANCHED = begin
+    if SIZE > 1
+      StaticArray(UInt32, 2048).new(0_u32)
+    else
+      StaticArray(UInt32, 2048).new(1_u32)
+    end
+  end
+
+  PICKED = case SIZE
+           when 1 then StaticArray(UInt8, 8).new(0_u8)
+           else        StaticArray(UInt64, 256).new(0_u64)
+           end
+
+  # A record holding a StaticArray.
+  record Holder, data : StaticArray(UInt32, 512)
+  HELD = Holder.new(StaticArray(UInt32, 512).new(0_u32))
+
+  # A struct whose StaticArray sits in a nested struct field.
+  struct Inner
+    @data = StaticArray(UInt32, 300).new(0_u32)
+  end
+
+  struct Outer
+    @inner = Inner.new
+    @more = StaticArray(UInt32, 100).new(0_u32)
+  end
+
+  NESTED = Outer.new
+
+  # class_getter and class_property.
+  class_getter lazy_table : StaticArray(UInt32, 2048) { StaticArray(UInt32, 2048).new(0_u32) }
+  class_property shared_table = StaticArray(UInt32, 2048).new(0_u32)
+
+  # The marker in a trailing comment on the line above passes nothing over.
+  X          = 1 # mica: static array by value
+  NOT_MARKED = StaticArray(UInt32, 2048).new(0_u32)
+
+  # A struct named like a small one elsewhere is still found.
+  module Big
+    struct Box
+      @data = StaticArray(UInt32, 1024).new(0_u32)
+    end
+
+    BOX = Box.new
+  end
 end

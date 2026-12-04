@@ -375,8 +375,8 @@ module Mica::Core
 
     # One row per byte value: for each state, the shift of the state that
     # byte leads to, at bit `6 × state` ("shift DFA": the next state is
-    # `(row >> state) & 63`). Static storage filled in place
-    # (scripts/check_static_array_constants.cr).
+    # `(row >> state) & 63`). Static storage filled in place and read
+    # through a read-only `Slice` (scripts/check_static_array_constants.cr).
     private VALIDATION_TABLE = begin
       table = Slice.new(pointerof(@@validation_storage).as(UInt64*), 256)
       256.times do |byte|
@@ -386,7 +386,7 @@ module Mica::Core
         end
         table[byte] = row
       end
-      table
+      Slice.new(table.to_unsafe, table.size, read_only: true)
     end
 
     # The state after *byte* in *state* (`decode`'s rules).
