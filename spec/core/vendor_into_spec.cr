@@ -91,6 +91,12 @@ describe "scripts/vendor_into.rb" do
       File.read(File.join(destination, "mica", "brotli", "dictionary.bin")).to_slice
         .should eq(File.read(File.join(REPOSITORY_ROOT, "src", "mica", "brotli", "dictionary.bin")).to_slice)
       File.read(File.join(destination, "MICA_VENDORED.json")).should contain(%("component": "compression,http2"))
+      # The renamed sources are laid out as the formatter wants them.
+      format_output = IO::Memory.new
+      format_status = Process.run(ENV["MICA_CRYSTAL"]? || "crystal", ["tool", "format", "--check", File.join(destination, "mica")],
+        output: format_output, error: format_output)
+      format_output.to_s.should eq("")
+      format_status.success?.should be_true
       exit_code, output = run_vendor_script("--check", "--destination", destination)
       output.should contain("compression,http2")
       exit_code.should eq(0)
