@@ -64,6 +64,42 @@ describe "Mica::HTTP2::Connection review findings" do
     terminated.should_not be_nil
   end
 
+  it_satisfies "H2-ATTACK-rapid-reset", "counts a client's RST_STREAM(NO_ERROR) after HEADERS+END_STREAM on a server (P7)" do
+    peer = Peer.new
+    terminated = nil
+    stream_id = 1
+    300.times do
+      events = peer.send(peer.headers(stream_id, end_stream: true), H2::RstStreamFrame.new(stream_id.to_u32, H2::ErrorCode::NoError))
+      terminated ||= C.of_type(events, H2::ConnectionTerminated).first?
+      break if terminated
+      stream_id += 2
+    end
+    terminated.should_not be_nil
+    C.goaway_code(peer.frames).should eq H2::ErrorCode::EnhanceYourCalm
+  end
+
+  it_satisfies "H2-CORE-6.8-goaway", "decodes a self-dependent HEADERS on a stream ignored after our final GOAWAY (P8b)" do
+    peer = Peer.new
+    peer.request(1, end_stream: false)
+    peer.connection.close
+    peer.connection.close
+    peer.frames
+    peer.request(3, end_stream: false).should be_empty
+    # The block adds x-secret to the peer encoder's table; the priority
+    # makes the frame a stream error.
+    block = peer.block([C.header("x-secret", "abc")])
+    peer.send(H2::HeadersFrame.new(3_u32, block, end_stream: true, end_headers: true,
+      priority: H2::Priority.new(3_u32, 16_u8, false))).should be_empty
+    # Trailers on stream 1 index x-secret from the table, so they decode
+    # only when the ignored block went through the decoder.
+    events = peer.send(peer.headers(1, [C.header("x-secret", "abc")], end_stream: true))
+    C.names(events).should eq ["TrailersReceived", "StreamEnded"]
+    C.of_type(events, H2::TrailersReceived).first.headers.should eq [C.header("x-secret", "abc")]
+    list_of_frames = peer.frames
+    C.resets(list_of_frames).should be_empty
+    C.goaway(list_of_frames).should be_nil
+  end
+
   it_satisfies "H2-API-partial-frame", "reports a partly received preface as buffered (P3)" do
     connection = H2::Connection.new(H2::Role::Server, H2::ConnectionLimits::PUBLIC_SERVER)
     connection.receive_data(H2::PREFACE[0, 10])

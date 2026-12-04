@@ -450,15 +450,15 @@ module Mica::HTTP2
         return
       end
       stream_id = error.stream_id.to_i32
-      # Streams ignored after our final GOAWAY take no answer.
-      return if discarded?(stream_id)
       frame = error.frame
       if frame.is_a?(HeadersFrame)
         # The block still goes through the decoder, to keep its table in
-        # step; the stream is then reset.
+        # step; the stream is then reset (or, when discarded, ignored).
         handle_headers(frame, error.error_code)
         return
       end
+      # Streams ignored after our final GOAWAY take no answer.
+      return if discarded?(stream_id)
       if !@streams.has_key?(stream_id) && idle?(stream_id)
         # RST_STREAM is never sent for an idle stream (section 6.4).
         connection_error(error.error_code, error.detail)
@@ -747,9 +747,12 @@ module Mica::HTTP2
     private def handle_rst_stream(frame : RstStreamFrame) : Nil
       stream_id = frame.stream_id.to_i32
       if stream = @streams[stream_id]?
-        # NO_ERROR after the peer finished its side asks us to stop sending
-        # (section 8.1): a normal ending, not a reset to count.
-        countable = !(frame.error_code_value == ErrorCode::NoError.value && !stream.remote_open?)
+        # A server's NO_ERROR after it finished its response asks the client
+        # to stop sending (section 8.1): a normal ending, not a reset to
+        # count. A server counts every reset a client sends, whatever its
+        # code, or HEADERS+END_STREAM then RST_STREAM(NO_ERROR) would be
+        # Rapid Reset that is never counted.
+        countable = !(@role.client? && frame.error_code_value == ErrorCode::NoError.value && !stream.remote_open?)
         close_stream(stream, ClosedBy::RemoteReset)
         code = frame.error_code || ErrorCode::InternalError
         emit StreamReset.new(stream_id, code, true, frame.error_code_value)
