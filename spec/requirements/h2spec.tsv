@@ -1,0 +1,111 @@
+# The connection-level cases of h2spec v2.6.0 (github.com/summerwind/h2spec,
+# commit 70ac2294010887f48b18e2d64f5cccd48421fad1; source tarball from
+# codeload.github.com, sha256
+# 791b995048c7e2a2895ed2c019eb9abe46015c3a7a6107cb9ea3f5e5f311da39), the
+# "http2" and "hpack" groups, numbered as h2spec numbers them. Each is
+# replayed against Mica::HTTP2::Connection in spec/http2/h2spec_cases_spec.cr;
+# running h2spec itself over sockets is Amber's H2.4.
+# Format: id<TAB>section<TAB>summary.
+H2SPEC-http2-3.5-1	h2spec http2/3.5/1	Sends client connection preface: The server connection preface MUST be the first frame the server sends in the HTTP/2 connection.
+H2SPEC-http2-3.5-2	h2spec http2/3.5/2	Sends invalid connection preface: The endpoint MUST terminate the TCP connection.
+H2SPEC-http2-4.1-1	h2spec http2/4.1/1	Sends a frame with unknown type: The endpoint MUST ignore and discard any frame that has a type that is unknown.
+H2SPEC-http2-4.1-2	h2spec http2/4.1/2	Sends a frame with undefined flag: The endpoint MUST ignore any flags that is undefined.
+H2SPEC-http2-4.1-3	h2spec http2/4.1/3	Sends a frame with reserved field bit: The endpoint MUST ignore the value of reserved field.
+H2SPEC-http2-4.2-1	h2spec http2/4.2/1	Sends a DATA frame with 2^14 octets in length: The endpoint MUST be capable of receiving and minimally processing frames up to 2^14 octets in length.
+H2SPEC-http2-4.2-2	h2spec http2/4.2/2	Sends a large size DATA frame that exceeds the SETTINGS_MAX_FRAME_SIZE: The endpoint MUST send an error code of FRAME_SIZE_ERROR.
+H2SPEC-http2-4.2-3	h2spec http2/4.2/3	Sends a large size HEADERS frame that exceeds the SETTINGS_MAX_FRAME_SIZE: The endpoint MUST respond with a connection error of type FRAME_SIZE_ERROR.
+H2SPEC-http2-4.3-1	h2spec http2/4.3/1	Sends invalid header block fragment: The endpoint MUST terminate the connection with a connection error of type COMPRESSION_ERROR.
+H2SPEC-http2-4.3-2	h2spec http2/4.3/2	Sends a PRIORITY frame while sending the header blocks: The endpoint MUST terminate the connection with a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-4.3-3	h2spec http2/4.3/3	Sends a HEADERS frame to another stream while sending the header blocks: The endpoint MUST terminate the connection with a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-5.1-1	h2spec http2/5.1/1	idle: Sends a DATA frame: The endpoint MUST treat this as a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-5.1-2	h2spec http2/5.1/2	idle: Sends a RST_STREAM frame: The endpoint MUST treat this as a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-5.1-3	h2spec http2/5.1/3	idle: Sends a WINDOW_UPDATE frame: The endpoint MUST treat this as a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-5.1-4	h2spec http2/5.1/4	idle: Sends a CONTINUATION frame: The endpoint MUST treat this as a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-5.1-5	h2spec http2/5.1/5	half closed (remote): Sends a DATA frame: The endpoint MUST respond with a stream error of type STREAM_CLOSED.
+H2SPEC-http2-5.1-6	h2spec http2/5.1/6	half closed (remote): Sends a HEADERS frame: The endpoint MUST respond with a stream error of type STREAM_CLOSED.
+H2SPEC-http2-5.1-7	h2spec http2/5.1/7	half closed (remote): Sends a CONTINUATION frame: The endpoint MUST respond with a stream error of type STREAM_CLOSED.
+H2SPEC-http2-5.1-8	h2spec http2/5.1/8	closed: Sends a DATA frame after sending RST_STREAM frame: The endpoint MUST treat this as a stream error of type STREAM_CLOSED.
+H2SPEC-http2-5.1-9	h2spec http2/5.1/9	closed: Sends a HEADERS frame after sending RST_STREAM frame: The endpoint MUST treat this as a stream error of type STREAM_CLOSED.
+H2SPEC-http2-5.1-10	h2spec http2/5.1/10	closed: Sends a CONTINUATION frame after sending RST_STREAM frame: The endpoint MUST treat this as a stream error of type STREAM_CLOSED.
+H2SPEC-http2-5.1-11	h2spec http2/5.1/11	closed: Sends a DATA frame: The endpoint MUST treat this as a connection error of type STREAM_CLOSED.
+H2SPEC-http2-5.1-12	h2spec http2/5.1/12	closed: Sends a HEADERS frame: The endpoint MUST treat this as a connection error of type STREAM_CLOSED.
+H2SPEC-http2-5.1-13	h2spec http2/5.1/13	closed: Sends a CONTINUATION frame: The endpoint MUST treat this as a connection error of type STREAM_CLOSED.
+H2SPEC-http2-5.1.1-1	h2spec http2/5.1.1/1	Sends even-numbered stream identifier: The endpoint MUST respond with a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-5.1.1-2	h2spec http2/5.1.1/2	Sends stream identifier that is numerically smaller than previous: The endpoint MUST respond with a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-5.1.2-1	h2spec http2/5.1.2/1	Sends HEADERS frames that causes their advertised concurrent stream limit to be exceeded: The endpoint MUST treat this as a stream error of type PROTOCOL_ERROR or REFUSED_STREAM.
+H2SPEC-http2-5.3.1-1	h2spec http2/5.3.1/1	Sends HEADERS frame that depends on itself: The endpoint MUST treat this as a stream error of type PROTOCOL_ERROR.
+H2SPEC-http2-5.3.1-2	h2spec http2/5.3.1/2	Sends PRIORITY frame that depend on itself: The endpoint MUST treat this as a stream error of type PROTOCOL_ERROR.
+H2SPEC-http2-5.4.1-1	h2spec http2/5.4.1/1	Sends an invalid PING frame for connection close: The endpoint MUST close the TCP connection
+H2SPEC-http2-5.4.1-2	h2spec http2/5.4.1/2	Sends an invalid PING frame to receive GOAWAY frame: An endpoint that encounters a connection error SHOULD first send a GOAWAY frame
+H2SPEC-http2-5.5-1	h2spec http2/5.5/1	Sends an unknown extension frame: The endpoint MUST ignore unknown or unsupported values in all extensible protocol elements.
+H2SPEC-http2-5.5-2	h2spec http2/5.5/2	Sends an unknown extension frame in the middle of a header block: The endpoint MUST treat as a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-6.1-1	h2spec http2/6.1/1	Sends a DATA frame with 0x0 stream identifier: The endpoint MUST respond with a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-6.1-2	h2spec http2/6.1/2	Sends a DATA frame on the stream that is not in "open" or "half-closed (local)" state: The endpoint MUST respond with a stream error of type STREAM_CLOSED.
+H2SPEC-http2-6.1-3	h2spec http2/6.1/3	Sends a DATA frame with invalid pad length: The endpoint MUST treat this as a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-6.2-1	h2spec http2/6.2/1	Sends a HEADERS frame without the END_HEADERS flag, and a PRIORITY frame: The endpoint MUST treat this as a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-6.2-2	h2spec http2/6.2/2	Sends a HEADERS frame to another stream while sending a HEADERS frame: The endpoint MUST treat this as a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-6.2-3	h2spec http2/6.2/3	Sends a HEADERS frame with 0x0 stream identifier: The endpoint MUST respond with a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-6.2-4	h2spec http2/6.2/4	Sends a HEADERS frame with invalid pad length: The endpoint MUST treat this as a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-6.3-1	h2spec http2/6.3/1	Sends a PRIORITY frame with 0x0 stream identifier: The endpoint MUST respond with a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-6.3-2	h2spec http2/6.3/2	Sends a PRIORITY frame with a length other than 5 octets: The endpoint MUST respond with a stream error of type FRAME_SIZE_ERROR.
+H2SPEC-http2-6.4-1	h2spec http2/6.4/1	Sends a RST_STREAM frame with 0x0 stream identifier: The endpoint MUST respond with a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-6.4-2	h2spec http2/6.4/2	Sends a RST_STREAM frame on a idle stream: The endpoint MUST respond with a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-6.4-3	h2spec http2/6.4/3	Sends a RST_STREAM frame with a length other than 4 octets: The endpoint MUST respond with a connection error of type FRAME_SIZE_ERROR.
+H2SPEC-http2-6.5-1	h2spec http2/6.5/1	Sends a SETTINGS frame with ACK flag and payload: The endpoint MUST respond with a connection error of type FRAME_SIZE_ERROR.
+H2SPEC-http2-6.5-2	h2spec http2/6.5/2	Sends a SETTINGS frame with a stream identifier other than 0x0: The endpoint MUST respond with a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-6.5-3	h2spec http2/6.5/3	Sends a SETTINGS frame with a length other than a multiple of 6 octets: The endpoint MUST respond with a connection error of type FRAME_SIZE_ERROR.
+H2SPEC-http2-6.5.2-1	h2spec http2/6.5.2/1	SETTINGS_ENABLE_PUSH (0x2): Sends the value other than 0 or 1: The endpoint MUST treat this as a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-6.5.2-2	h2spec http2/6.5.2/2	SETTINGS_INITIAL_WINDOW_SIZE (0x4): Sends the value above the maximum flow control window size: The endpoint MUST treat this as a connection error of type FLOW_CONTROL_ERROR.
+H2SPEC-http2-6.5.2-3	h2spec http2/6.5.2/3	SETTINGS_MAX_FRAME_SIZE (0x5): Sends the value below the initial value: The endpoint MUST treat this as a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-6.5.2-4	h2spec http2/6.5.2/4	SETTINGS_MAX_FRAME_SIZE (0x5): Sends the value above the maximum allowed frame size: The endpoint MUST treat this as a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-6.5.2-5	h2spec http2/6.5.2/5	Sends a SETTINGS frame with unknown identifier: The endpoint MUST ignore that setting.
+H2SPEC-http2-6.5.3-1	h2spec http2/6.5.3/1	Sends multiple values of SETTINGS_INITIAL_WINDOW_SIZE: The endpoint MUST process the values in the settings in the order they apper.
+H2SPEC-http2-6.5.3-2	h2spec http2/6.5.3/2	Sends a SETTINGS frame without ACK flag: The endpoint MUST immediately emit a SETTINGS frame with the ACK flag set.
+H2SPEC-http2-6.7-1	h2spec http2/6.7/1	Sends a PING frame: The endpoint MUST sends a PING frame with ACK, with an identical payload.
+H2SPEC-http2-6.7-2	h2spec http2/6.7/2	Sends a PING frame with ACK: The endpoint MUST NOT respond to PING frames with ACK.
+H2SPEC-http2-6.7-3	h2spec http2/6.7/3	Sends a PING frame with a stream identifier field value other than 0x0: The endpoint MUST respond with a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-6.7-4	h2spec http2/6.7/4	Sends a PING frame with a length field value other than 8: The endpoint MUST treat this as a connection error of type FRAME_SIZE_ERROR.
+H2SPEC-http2-6.8-1	h2spec http2/6.8/1	Sends a GOAWAY frame with a stream identifier other than 0x0: The endpoint MUST treat this as a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-6.9-1	h2spec http2/6.9/1	Sends a WINDOW_UPDATE frame with a flow control window increment of 0: The endpoint MUST treat this as a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-6.9-2	h2spec http2/6.9/2	Sends a WINDOW_UPDATE frame with a flow control window increment of 0 on a stream: The endpoint MUST treat this as a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-6.9-3	h2spec http2/6.9/3	Sends a WINDOW_UPDATE frame with a length other than 4 octets: The endpoint MUST treat this as a connection error of type FRAME_SIZE_ERROR.
+H2SPEC-http2-6.9.1-1	h2spec http2/6.9.1/1	Sends SETTINGS frame to set the initial window size to 1 and sends HEADERS frame: The endpoint MUST NOT send a flow-controlled frame with a length that exceeds the space available.
+H2SPEC-http2-6.9.1-2	h2spec http2/6.9.1/2	Sends multiple WINDOW_UPDATE frames increasing the flow control window to above 2^31-1: The endpoint MUST sends a GOAWAY frame with a FLOW_CONTROL_ERROR code.
+H2SPEC-http2-6.9.1-3	h2spec http2/6.9.1/3	Sends multiple WINDOW_UPDATE frames increasing the flow control window to above 2^31-1 on a stream: The endpoint MUST sends a RST_STREAM frame with a FLOW_CONTROL_ERROR code.
+H2SPEC-http2-6.9.2-1	h2spec http2/6.9.2/1	Changes SETTINGS_INITIAL_WINDOW_SIZE after sending HEADERS frame: The endpoint MUST adjust the size of all stream flow-control windows.
+H2SPEC-http2-6.9.2-2	h2spec http2/6.9.2/2	Sends a SETTINGS frame for window size to be negative: The endpoint MUST track the negative flow-control window.
+H2SPEC-http2-6.9.2-3	h2spec http2/6.9.2/3	Sends a SETTINGS_INITIAL_WINDOW_SIZE settings with an exceeded maximum window size value: The endpoint MUST treat this as a connection error of type FLOW_CONTROL_ERROR.
+H2SPEC-http2-6.10-1	h2spec http2/6.10/1	Sends multiple CONTINUATION frames preceded by a HEADERS frame: The endpoint must accept the frame.
+H2SPEC-http2-6.10-2	h2spec http2/6.10/2	Sends a CONTINUATION frame followed by any frame other than CONTINUATION: The endpoint MUST treat this as a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-6.10-3	h2spec http2/6.10/3	Sends a CONTINUATION frame with 0x0 stream identifier: The endpoint MUST respond with a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-6.10-4	h2spec http2/6.10/4	Sends a CONTINUATION frame preceded by a HEADERS frame with END_HEADERS flag: The endpoint MUST respond with a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-6.10-5	h2spec http2/6.10/5	Sends a CONTINUATION frame preceded by a CONTINUATION frame with END_HEADERS flag: The endpoint MUST respond with a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-6.10-6	h2spec http2/6.10/6	Sends a CONTINUATION frame preceded by a DATA frame: The endpoint MUST respond with a connection error of type PROTOCOL_ERROR.
+H2SPEC-http2-7-1	h2spec http2/7/1	Sends a GOAWAY frame with unknown error code: The endpoint MUST NOT trigger any special behavior.
+H2SPEC-http2-7-2	h2spec http2/7/2	Sends a RST_STREAM frame with unknown error code: The endpoint MUST NOT trigger any special behavior.
+H2SPEC-http2-8.1-1	h2spec http2/8.1/1	Sends a second HEADERS frame without the END_STREAM flag: The endpoint MUST respond with a stream error of type PROTOCOL_ERROR.
+H2SPEC-http2-8.1.2-1	h2spec http2/8.1.2/1	Sends a HEADERS frame that contains the header field name in uppercase letters: The endpoint MUST respond with a stream error of type PROTOCOL_ERROR.
+H2SPEC-http2-8.1.2.1-1	h2spec http2/8.1.2.1/1	Sends a HEADERS frame that contains a unknown pseudo-header field: The endpoint MUST respond with a stream error of type PROTOCOL_ERROR.
+H2SPEC-http2-8.1.2.1-2	h2spec http2/8.1.2.1/2	Sends a HEADERS frame that contains the pseudo-header field defined for response: The endpoint MUST respond with a stream error of type PROTOCOL_ERROR.
+H2SPEC-http2-8.1.2.1-3	h2spec http2/8.1.2.1/3	Sends a HEADERS frame that contains a pseudo-header field as trailers: The endpoint MUST respond with a stream error of type PROTOCOL_ERROR.
+H2SPEC-http2-8.1.2.1-4	h2spec http2/8.1.2.1/4	Sends a HEADERS frame that contains a pseudo-header field that appears in a header block after a regular header field: The endpoint MUST respond with a stream error of type PROTOCOL_ERROR.
+H2SPEC-http2-8.1.2.2-1	h2spec http2/8.1.2.2/1	Sends a HEADERS frame that contains the connection-specific header field: The endpoint MUST respond with a stream error of type PROTOCOL_ERROR.
+H2SPEC-http2-8.1.2.2-2	h2spec http2/8.1.2.2/2	Sends a HEADERS frame that contains the TE header field with any value other than "trailers": The endpoint MUST respond with a stream error of type PROTOCOL_ERROR.
+H2SPEC-http2-8.1.2.3-1	h2spec http2/8.1.2.3/1	Sends a HEADERS frame with empty ":path" pseudo-header field: The endpoint MUST respond with a stream error of type PROTOCOL_ERROR.
+H2SPEC-http2-8.1.2.3-2	h2spec http2/8.1.2.3/2	Sends a HEADERS frame that omits ":method" pseudo-header field: The endpoint MUST respond with a stream error of type PROTOCOL_ERROR.
+H2SPEC-http2-8.1.2.3-3	h2spec http2/8.1.2.3/3	Sends a HEADERS frame that omits ":scheme" pseudo-header field: The endpoint MUST respond with a stream error of type PROTOCOL_ERROR.
+H2SPEC-http2-8.1.2.3-4	h2spec http2/8.1.2.3/4	Sends a HEADERS frame that omits ":path" pseudo-header field: The endpoint MUST respond with a stream error of type PROTOCOL_ERROR.
+H2SPEC-http2-8.1.2.3-5	h2spec http2/8.1.2.3/5	Sends a HEADERS frame with duplicated ":method" pseudo-header field: The endpoint MUST respond with a stream error of type PROTOCOL_ERROR.
+H2SPEC-http2-8.1.2.3-6	h2spec http2/8.1.2.3/6	Sends a HEADERS frame with duplicated ":scheme" pseudo-header field: The endpoint MUST respond with a stream error of type PROTOCOL_ERROR.
+H2SPEC-http2-8.1.2.3-7	h2spec http2/8.1.2.3/7	Sends a HEADERS frame with duplicated ":path" pseudo-header field: The endpoint MUST respond with a stream error of type PROTOCOL_ERROR.
+H2SPEC-http2-8.1.2.6-1	h2spec http2/8.1.2.6/1	Sends a HEADERS frame with the "content-length" header field which does not equal the DATA frame payload length: The endpoint MUST treat this as a stream error of type PROTOCOL_ERROR.
+H2SPEC-http2-8.1.2.6-2	h2spec http2/8.1.2.6/2	Sends a HEADERS frame with the "content-length" header field which does not equal the sum of the multiple DATA frames payload length: The endpoint MUST treat this as a stream error of type PROTOCOL_ERROR.
+H2SPEC-http2-8.2-1	h2spec http2/8.2/1	Sends a PUSH_PROMISE frame: The endpoint MUST treat this as a connection error of type PROTOCOL_ERROR.
+H2SPEC-hpack-2.3.3-1	h2spec hpack/2.3.3/1	Sends a indexed header field representation with invalid index: The endpoint MUST treat this as a decoding error.
+H2SPEC-hpack-2.3.3-2	h2spec hpack/2.3.3/2	Sends a literal header field representation with invalid index: The endpoint MUST treat this as a decoding error.
+H2SPEC-hpack-4.2-1	h2spec hpack/4.2/1	Sends a dynamic table size update at the end of header block: The endpoint MUST treat this as a decoding error.
+H2SPEC-hpack-5.2-1	h2spec hpack/5.2/1	Sends a Huffman-encoded string literal representation with padding longer than 7 bits: The endpoint MUST treat this as a decoding error.
+H2SPEC-hpack-5.2-2	h2spec hpack/5.2/2	Sends a Huffman-encoded string literal representation padded by zero: The endpoint MUST treat this as a decoding error.
+H2SPEC-hpack-5.2-3	h2spec hpack/5.2/3	Sends a Huffman-encoded string literal representation containing the EOS symbol: The endpoint MUST treat this as a decoding error.
+H2SPEC-hpack-6.1-1	h2spec hpack/6.1/1	Sends a indexed header field representation with index 0: The endpoint MUST treat this as a decoding error.
+H2SPEC-hpack-6.3-1	h2spec hpack/6.3/1	Sends a dynamic table size update larger than the value of SETTINGS_HEADER_TABLE_SIZE: The endpoint MUST treat this as a decoding error.

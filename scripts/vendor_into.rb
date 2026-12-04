@@ -28,6 +28,9 @@
 #                "<destination>/mica/decimal/yaml". The BigDecimal conversions
 #                (src/mica/decimal/big.cr) stay out, so the copy never
 #                requires "big" and links no libgmp.
+#   http2        Mica::HTTP2 (frame codec and the sans-IO connection core)
+#                and Mica::HPACK, with Mica::Core. The library requires
+#                "<destination>/mica/http2".
 #
 # The destination receives:
 #
@@ -72,6 +75,8 @@ LIST_OF_PATHS_BY_COMPONENT = {
   "compression" => ["src/mica/core.cr", "src/mica/core", "src/mica/deflate.cr", "src/mica/deflate", "src/mica/zlib.cr",
                     "src/mica/gzip.cr", "src/mica/brotli.cr", "src/mica/brotli"],
   "decimal"     => ["src/mica/decimal.cr", "src/mica/decimal"],
+  "http2"       => ["src/mica/core.cr", "src/mica/core", "src/mica/hpack.cr", "src/mica/hpack", "src/mica/http2.cr",
+                    "src/mica/http2"],
 }.freeze
 
 # Files inside those paths that a component leaves out.
@@ -85,6 +90,7 @@ LIST_OF_ENTRY_FILES_BY_COMPONENT = {
   "deflate"     => ["src/mica/deflate.cr"],
   "compression" => ["src/mica/deflate.cr", "src/mica/brotli.cr"],
   "decimal"     => ["src/mica/decimal.cr", "src/mica/decimal/json.cr", "src/mica/decimal/yaml.cr"],
+  "http2"       => ["src/mica/http2.cr"],
 }.freeze
 
 # Returns {path => contents} for the files of *component* and LICENSE at

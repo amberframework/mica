@@ -1,0 +1,584 @@
+require "./connection_support"
+
+private alias H2 = Mica::HTTP2
+private alias C = ConnectionSpec
+private alias Peer = ConnectionSpec::Peer
+
+private def limits(**options) : H2::ConnectionLimits
+  H2::ConnectionLimits.custom(**options)
+end
+
+describe Mica::HTTP2::Connection do
+  describe "#initialize" do
+    it_satisfies "H2-9113-6.5-settings", "queues SETTINGS at once, raises the connection window, and expects SETTINGS first" do
+      connection = H2::Connection.new(H2::Role::Server, H2::ConnectionLimits::PUBLIC_SERVER)
+      list_of_frames = C.frames_of(connection.data_to_send)
+      settings = list_of_frames[0].as(H2::SettingsFrame)
+      settings.list_of_settings.should eq [
+        H2::Setting.new(H2::SettingId::MaxConcurrentStreams, 100_u32),
+        H2::Setting.new(H2::SettingId::MaxHeaderListSize, 16_384_u32),
+      ]
+      list_of_frames[1].should eq H2::WindowUpdateFrame.new(0_u32, (1_048_576 - 65_535).to_u32)
+      connection.connection_receive_window.should eq 1_048_576
+      connection.data_to_send.should eq Bytes.empty
+
+      # The first frame after the preface must be SETTINGS (section 3.4).
+      peer = Peer.new(handshake: false)
+      peer.send_bytes(H2::PREFACE)
+      C.answer(peer, H2::PingFrame.new(1_u64)).should eq "connection ProtocolError"
+    end
+
+    it_satisfies "H2-API-client", "as a client queues the preface, SETTINGS_ENABLE_PUSH 0 and the window update" do
+      connection = H2::Connection.new(H2::Role::Client, H2::ConnectionLimits::CLIENT)
+      bytes = connection.data_to_send
+      bytes[0, 24].should eq H2::PREFACE
+      list_of_frames = C.frames_of(bytes[24, bytes.size - 24])
+      settings = list_of_frames[0].as(H2::SettingsFrame).list_of_settings
+      settings.should contain H2::Setting.new(H2::SettingId::EnablePush, 0_u32)
+      settings.should contain H2::Setting.new(H2::SettingId::InitialWindowSize, 1_048_576_u32)
+    end
+  end
+
+  describe "stream states (RFC 9113 section 5.1)" do
+    it_satisfies "H2-9113-5.1-states", "moves a stream from idle through open and half-closed to closed" do
+      peer = Peer.new
+      connection = peer.connection
+      connection.stream_state(1).should eq H2::StreamState::Idle
+      events = peer.request(1, end_stream: false)
+      C.names(events).should eq ["RequestReceived"]
+      connection.stream_state(1).should eq H2::StreamState::Open
+      connection.open_stream_count.should eq 1
+      events = peer.send(H2::DataFrame.new(1_u32, "body".to_slice, end_stream: true))
+      C.names(events).should eq ["DataReceived", "StreamEnded"]
+      connection.stream_state(1).should eq H2::StreamState::HalfClosedRemote
+      connection.send_headers(1, C.response)
+      connection.send_data(1, "ok".to_slice, end_stream: true).should eq 2
+      connection.stream_state(1).should eq H2::StreamState::Closed
+      connection.open_stream_count.should eq 0
+
+      # A request that ends with its headers is half-closed (remote) at once.
+      events = peer.request(3)
+      C.names(events).should eq ["RequestReceived", "StreamEnded"]
+      events[0].as(H2::RequestReceived).end_stream?.should be_true
+      connection.stream_state(3).should eq H2::StreamState::HalfClosedRemote
+      # Our side ending first leaves it half-closed (local).
+      peer.request(5, end_stream: false)
+      connection.send_headers(5, C.response, end_stream: true)
+      connection.stream_state(5).should eq H2::StreamState::HalfClosedLocal
+      C.names(peer.send(H2::DataFrame.new(5_u32, Bytes.empty, end_stream: true))).should eq ["DataReceived", "StreamEnded"]
+      connection.stream_state(5).should eq H2::StreamState::Closed
+    end
+
+    it_satisfies "H2-9113-5.1-idle-frames", "answers DATA, RST_STREAM and WINDOW_UPDATE on an idle stream with PROTOCOL_ERROR" do
+      C.answer(Peer.new, H2::DataFrame.new(1_u32, "x".to_slice)).should eq "connection ProtocolError"
+      C.answer(Peer.new, H2::RstStreamFrame.new(1_u32, H2::ErrorCode::Cancel)).should eq "connection ProtocolError"
+      C.answer(Peer.new, H2::WindowUpdateFrame.new(1_u32, 1_u32)).should eq "connection ProtocolError"
+      # PRIORITY on an idle stream is allowed and leaves it idle.
+      peer = Peer.new
+      C.answer(peer, H2::PriorityFrame.new(9_u32, H2::Priority.new(0_u32, 16_u8))).should eq "ok"
+      peer.connection.stream_state(9).should eq H2::StreamState::Idle
+    end
+
+    it_satisfies "H2-9113-5.1-half-closed", "answers DATA and HEADERS on a half-closed (remote) stream with STREAM_CLOSED" do
+      peer = Peer.new
+      peer.request(1)
+      C.answer(peer, H2::DataFrame.new(1_u32, "x".to_slice)).should eq "stream 1 StreamClosed"
+      peer = Peer.new
+      peer.request(1)
+      C.answer(peer, peer.headers(1, [C.header("x-trailer", "1")])).should eq "stream 1 StreamClosed"
+      # WINDOW_UPDATE, PRIORITY and RST_STREAM stay allowed.
+      peer = Peer.new
+      peer.request(1)
+      C.answer(peer, H2::WindowUpdateFrame.new(1_u32, 10_u32), H2::PriorityFrame.new(1_u32, H2::Priority.new(0_u32, 1_u8)))
+        .should eq "ok"
+      events = peer.send(H2::RstStreamFrame.new(1_u32, H2::ErrorCode::Cancel))
+      reset = C.of_type(events, H2::StreamReset).first
+      reset.remote?.should be_true
+      reset.error_code.should eq H2::ErrorCode::Cancel
+    end
+
+    it_satisfies "H2-9113-5.1-closed", "never reopens a closed stream and answers late frames as its closing requires" do
+      # Closed by END_STREAM both ways: HEADERS is a connection error.
+      peer = Peer.new
+      peer.request(1)
+      peer.connection.send_headers(1, C.response, end_stream: true)
+      peer.frames
+      C.answer(peer, peer.headers(1)).should eq "connection StreamClosed"
+      peer = Peer.new
+      peer.request(1)
+      peer.connection.send_headers(1, C.response, end_stream: true)
+      peer.frames
+      C.answer(peer, H2::DataFrame.new(1_u32, "x".to_slice)).should eq "stream 1 StreamClosed"
+      # Closed by the peer's RST_STREAM: DATA and HEADERS are STREAM_CLOSED.
+      peer = Peer.new
+      peer.request(1, end_stream: false)
+      peer.send(H2::RstStreamFrame.new(1_u32, H2::ErrorCode::Cancel))
+      C.answer(peer, H2::DataFrame.new(1_u32, "x".to_slice)).should eq "stream 1 StreamClosed"
+      C.answer(peer, peer.headers(1)).should eq "stream 1 StreamClosed"
+      peer.connection.stream_state(1).should eq H2::StreamState::Closed
+      # Closed by our RST_STREAM: frames in flight are ignored, but their
+      # bytes still count toward the connection window and come back.
+      peer = Peer.new
+      peer.request(1, end_stream: false)
+      peer.connection.reset_stream(1)
+      peer.frames.should eq [H2::RstStreamFrame.new(1_u32, H2::ErrorCode::Cancel)] of H2::Frame
+      window = peer.connection.connection_receive_window
+      peer.send(H2::DataFrame.new(1_u32, Bytes.new(100))).should be_empty
+      peer.frames.should be_empty
+      peer.connection.connection_receive_window.should eq window - 100
+      peer.send(peer.headers(1, [C.header("x-late", "1")])).should be_empty
+      peer.connection.stream_state(1).should eq H2::StreamState::Closed
+      # A WINDOW_UPDATE or RST_STREAM on a closed stream is ignored.
+      C.answer(peer, H2::WindowUpdateFrame.new(1_u32, 5_u32), H2::RstStreamFrame.new(1_u32, H2::ErrorCode::Cancel))
+        .should eq "ok"
+    end
+
+    it_satisfies "H2-9113-5.1.1-ids", "takes odd, increasing client stream ids only" do
+      C.answer(Peer.new, Peer.new.headers(2)).should eq "connection ProtocolError"
+      peer = Peer.new
+      peer.request(5)
+      C.answer(peer, peer.headers(3)).should eq "connection ProtocolError"
+      # Opening 7 closes 5's skipped neighbours implicitly: idle ids below
+      # the highest are closed.
+      peer = Peer.new
+      peer.request(7)
+      peer.connection.stream_state(1).should eq H2::StreamState::Closed
+      peer.connection.highest_peer_stream_id.should eq 7
+    end
+
+    it_satisfies "H2-9113-5.1.2-concurrency", "refuses a stream over SETTINGS_MAX_CONCURRENT_STREAMS with REFUSED_STREAM" do
+      peer = Peer.new(limits: limits(max_concurrent_streams: 2))
+      peer.request(1, end_stream: false)
+      peer.request(3, end_stream: false)
+      peer.frames
+      events = peer.request(5)
+      reset = C.of_type(events, H2::StreamReset).first
+      reset.stream_id.should eq 5
+      reset.error_code.should eq H2::ErrorCode::RefusedStream
+      C.resets(peer.frames).should eq [{5, H2::ErrorCode::RefusedStream}]
+      # Once a stream closes there is room again.
+      peer.connection.reset_stream(1)
+      C.names(peer.request(7)).should eq ["RequestReceived", "StreamEnded"]
+    end
+  end
+
+  describe "errors (RFC 9113 section 5.4)" do
+    it_satisfies "H2-9113-5.4-errors", "turns a connection error into GOAWAY and ConnectionTerminated, then returns no events" do
+      peer = Peer.new
+      peer.request(1)
+      events = peer.send(H2::PingFrame.new(1_u64), H2::DataFrame.new(0_u32, Bytes.empty).as(H2::Frame))
+      # The PING is answered; DATA on stream 0 is a parser connection error.
+      C.names(events).should eq ["PingReceived", "ConnectionTerminated"]
+      terminated = events.last.as(H2::ConnectionTerminated)
+      terminated.error_code.should eq H2::ErrorCode::ProtocolError
+      terminated.last_stream_id.should eq 1
+      terminated.remote?.should be_false
+      list_of_frames = peer.frames
+      goaway = C.goaway(list_of_frames).as(H2::GoawayFrame)
+      goaway.last_stream_id.should eq 1
+      goaway.error_code.should eq H2::ErrorCode::ProtocolError
+      peer.connection.closed?.should be_true
+      peer.send(H2::PingFrame.new(2_u64)).should be_empty
+      peer.frames.should be_empty
+      expect_raises(H2::ConnectionClosedError) { peer.connection.send_headers(1, C.response) }
+      expect_raises(H2::ConnectionClosedError) { peer.connection.ping(Bytes.new(8)) }
+    end
+
+    it_satisfies "H2-9113-4.3-compression", "answers a header block the decoder cannot read with COMPRESSION_ERROR" do
+      peer = Peer.new
+      C.answer(peer, H2::HeadersFrame.new(1_u32, Bytes[0x80], end_stream: true)).should eq "connection CompressionError"
+      peer = Peer.new
+      C.answer(peer, H2::HeadersFrame.new(1_u32, Bytes[0xbf, 0xff, 0x01], end_stream: true))
+        .should eq "connection CompressionError"
+    end
+  end
+
+  describe "SETTINGS (RFC 9113 section 6.5)" do
+    it_satisfies "H2-9113-6.5-settings", "acknowledges the peer's SETTINGS and reports ours once acknowledged" do
+      peer = Peer.new(handshake: false)
+      peer.connection.data_to_send
+      peer.send_bytes(H2::PREFACE)
+      settings = [H2::Setting.new(H2::SettingId::MaxFrameSize, 20_000_u32),
+                  H2::Setting.new(H2::SettingId::MaxConcurrentStreams, 7_u32)]
+      events = peer.send(H2::SettingsFrame.new(settings))
+      events.should eq [H2::SettingsChanged.new(settings)] of H2::Event
+      peer.frames.should eq [H2::SettingsFrame.new(ack: true)] of H2::Frame
+      peer.connection.peer_max_frame_size.should eq 20_000
+      peer.connection.peer_max_concurrent_streams.should eq 7
+      events = peer.send(H2::SettingsFrame.new(ack: true))
+      acknowledged = events.first.as(H2::SettingsAcknowledged)
+      acknowledged.list_of_settings.map(&.id).should eq [H2::SettingId::MaxConcurrentStreams, H2::SettingId::MaxHeaderListSize]
+      # An acknowledgment with nothing outstanding is ignored.
+      peer.send(H2::SettingsFrame.new(ack: true)).should be_empty
+      peer.frames.should be_empty
+    end
+
+    it_satisfies "H2-9113-6.5-settings", "applies a smaller table size and window we advertise only once acknowledged" do
+      hpack = Mica::HPACK::DecodeLimits.custom(max_table_bytes: 0)
+      peer = Peer.new(limits: limits(hpack_limits: hpack, initial_window_size: 100), handshake: false)
+      peer.send_bytes(H2::PREFACE)
+      peer.send(H2::SettingsFrame.new)
+      # Before the acknowledgment the peer may use the defaults.
+      C.names(peer.request(1, end_stream: false)).should eq ["RequestReceived"]
+      peer.connection.stream_receive_window(1).should eq 65_535
+      peer.send(H2::DataFrame.new(1_u32, Bytes.new(1_000)))
+      peer.connection.stream_receive_window(1).should eq 64_535
+      peer.send(H2::SettingsFrame.new(ack: true))
+      # The cut applies to the open stream too, which may go negative.
+      peer.connection.stream_receive_window(1).should eq 64_535 - 65_435
+      C.answer(peer, H2::DataFrame.new(1_u32, Bytes.new(1))).should eq "stream 1 FlowControlError"
+      # The next block must start with a table size update to 0.
+      C.answer(peer, H2::HeadersFrame.new(3_u32, Bytes[0x82, 0x87, 0x84, 0x41, 0x01, 0x61], end_stream: true))
+        .should eq "connection CompressionError"
+    end
+
+    it_satisfies "H2-9113-6.5.2-push", "refuses push: PUSH_PROMISE and a server's SETTINGS_ENABLE_PUSH 1 are PROTOCOL_ERROR" do
+      peer = Peer.new
+      peer.request(1)
+      C.answer(peer, H2::PushPromiseFrame.new(1_u32, 2_u32, peer.block(C.request))).should eq "connection ProtocolError"
+      client = Peer.new(role: H2::Role::Client, limits: H2::ConnectionLimits::CLIENT, handshake: false)
+      client.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::EnablePush, 1_u32)]))
+      C.goaway_code(client.frames).should eq H2::ErrorCode::ProtocolError
+      # A client may send SETTINGS_ENABLE_PUSH 1 to a server; it is ignored.
+      peer = Peer.new
+      C.answer(peer, H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::EnablePush, 1_u32)])).should eq "ok"
+    end
+
+    it_satisfies "H2-9113-6.5-settings", "resizes the encoder's table to the peer's SETTINGS_HEADER_TABLE_SIZE" do
+      peer = Peer.new
+      peer.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::HeaderTableSize, 0_u32)]))
+      peer.request(1)
+      peer.connection.send_headers(1, [C.header(":status", "200"), C.header("x-a", "b")], end_stream: true)
+      list_of_frames = peer.frames.reject(H2::SettingsFrame)
+      block = list_of_frames.first.as(H2::HeadersFrame).field_block
+      block[0].should eq 0x20 # a size update to 0 starts the block
+      peer.header_blocks(list_of_frames).should eq [[C.header(":status", "200"), C.header("x-a", "b")]]
+    end
+  end
+
+  describe "PING (RFC 9113 section 6.7)" do
+    it_satisfies "H2-9113-6.7-ping", "answers a PING with the same data and reports acknowledgments without answering" do
+      peer = Peer.new
+      events = peer.send(H2::PingFrame.new(0x0102030405060708_u64))
+      events.first.as(H2::PingReceived).opaque.should eq Bytes[1, 2, 3, 4, 5, 6, 7, 8]
+      peer.frames.should eq [H2::PingFrame.new(0x0102030405060708_u64, ack: true)] of H2::Frame
+      events = peer.send(H2::PingFrame.new(9_u64, ack: true))
+      events.first.as(H2::PingAcknowledged).opaque.should eq Bytes[0, 0, 0, 0, 0, 0, 0, 9]
+      peer.frames.should be_empty
+      peer.connection.ping("abcdefgh".to_slice)
+      peer.frames.should eq [H2::PingFrame.new(IO::ByteFormat::BigEndian.decode(UInt64, "abcdefgh".to_slice))] of H2::Frame
+      expect_raises(ArgumentError, /8 bytes/) { peer.connection.ping(Bytes.new(7)) }
+    end
+  end
+
+  describe "GOAWAY (RFC 9113 section 6.8)" do
+    it_satisfies "H2-9113-6.8-goaway", "drains in two phases: 2^31-1 first, then the last stream id, and streams finish" do
+      peer = Peer.new
+      peer.request(1, end_stream: false)
+      connection = peer.connection
+      connection.close
+      peer.frames.should eq [H2::GoawayFrame.new(H2::MAX_STREAM_ID, H2::ErrorCode::NoError)] of H2::Frame
+      # Streams opened before the second GOAWAY are still served.
+      C.names(peer.request(3)).should eq ["RequestReceived", "StreamEnded"]
+      connection.close
+      peer.frames.should eq [H2::GoawayFrame.new(3_u32, H2::ErrorCode::NoError)] of H2::Frame
+      connection.close
+      peer.frames.should be_empty
+      # After it new streams are ignored, but their blocks are still decoded.
+      peer.request(5).should be_empty
+      peer.frames.should be_empty
+      peer.request(7, [C.header(":method", "GET"), C.header(":scheme", "https"), C.header(":path", "/"),
+                       C.header(":authority", "example.com"), C.header("x-new", "value")]).should be_empty
+      connection.closed?.should be_false
+      C.names(peer.send(H2::DataFrame.new(1_u32, "x".to_slice, end_stream: true))).should eq ["DataReceived", "StreamEnded"]
+      connection.send_headers(1, C.response, end_stream: true)
+      connection.closed?.should be_false
+      connection.send_headers(3, C.response, end_stream: true)
+      connection.closed?.should be_true
+    end
+
+    it_satisfies "H2-9113-6.8-goaway", "ends at once on close with an error code, and reports the peer's GOAWAY" do
+      peer = Peer.new
+      peer.request(1)
+      peer.connection.close(H2::ErrorCode::InternalError)
+      peer.frames.should eq [H2::GoawayFrame.new(1_u32, H2::ErrorCode::InternalError)] of H2::Frame
+      peer.connection.closed?.should be_true
+      peer.send(H2::PingFrame.new(1_u64)).should be_empty
+
+      peer = Peer.new
+      peer.request(1)
+      events = peer.send(H2::GoawayFrame.new(0_u32, 0xabcd_u32, "bye".to_slice))
+      terminated = events.first.as(H2::ConnectionTerminated)
+      terminated.remote?.should be_true
+      terminated.error_code.should eq H2::ErrorCode::InternalError
+      terminated.error_code_value.should eq 0xabcd
+      terminated.additional_data.should eq "bye".to_slice
+      # An unknown code triggers nothing special: frames are still answered.
+      C.names(peer.send(H2::PingFrame.new(1_u64))).should eq ["PingReceived"]
+      peer.connection.closed?.should be_false
+      peer.connection.send_headers(1, C.response, end_stream: true)
+      peer.connection.closed?.should be_true
+    end
+
+    it_satisfies "H2-9113-6.8-goaway", "on a client, resets the streams above the server's last stream id as REFUSED_STREAM" do
+      client = Peer.new(role: H2::Role::Client, limits: H2::ConnectionLimits::CLIENT)
+      connection = client.connection
+      connection.send_headers(1, C.request, end_stream: true)
+      connection.send_headers(3, C.request, end_stream: true)
+      events = client.send(H2::GoawayFrame.new(1_u32, H2::ErrorCode::NoError))
+      C.names(events).should eq ["ConnectionTerminated", "StreamReset"]
+      events[1].as(H2::StreamReset).stream_id.should eq 3
+      events[1].as(H2::StreamReset).error_code.should eq H2::ErrorCode::RefusedStream
+      expect_raises(H2::ConnectionClosedError) { connection.send_headers(5, C.request) }
+    end
+  end
+
+  describe "flow control (RFC 9113 section 6.9)" do
+    it_satisfies "H2-9113-6.9-flow-data", "charges DATA, padding included, to both windows and returns credit as it is acknowledged" do
+      peer = Peer.new
+      connection = peer.connection
+      peer.request(1, end_stream: false)
+      peer.frames
+      events = peer.send(H2::DataFrame.new(1_u32, Bytes.new(1_000), padding: 99_u8))
+      data = events.first.as(H2::DataReceived)
+      data.flow_controlled_length.should eq 1_100
+      data.data.size.should eq 1_000
+      connection.stream_receive_window(1).should eq 65_535 - 1_100
+      connection.connection_receive_window.should eq 1_048_576 - 1_100
+      # Padding is credited by the core: nothing sent until half a window
+      # is consumed.
+      peer.frames.should be_empty
+      peer.send(H2::DataFrame.new(1_u32, Bytes.new(16_384)), H2::DataFrame.new(1_u32, Bytes.new(16_384)))
+      connection.acknowledge_received_data(1, data.flow_controlled_length) # over-acknowledging is capped
+      connection.acknowledge_received_data(1, 32_768)
+      list_of_frames = peer.frames
+      list_of_frames.should eq [H2::WindowUpdateFrame.new(1_u32, 33_868_u32)] of H2::Frame
+      connection.stream_receive_window(1).should eq 65_535
+      # Acknowledging more than arrived credits nothing more.
+      connection.acknowledge_received_data(1, 1_000_000)
+      peer.frames.should be_empty
+      expect_raises(ArgumentError) { connection.acknowledge_received_data(1, -1) }
+    end
+
+    it_satisfies "H2-9113-6.9-flow-data", "answers DATA over the stream window with FLOW_CONTROL_ERROR and over the connection window with GOAWAY" do
+      peer = Peer.new(limits: limits(connection_window_size: 131_070))
+      peer.request(1, end_stream: false)
+      peer.send(H2::DataFrame.new(1_u32, Bytes.new(16_384)), H2::DataFrame.new(1_u32, Bytes.new(16_384)),
+        H2::DataFrame.new(1_u32, Bytes.new(16_384)), H2::DataFrame.new(1_u32, Bytes.new(16_383)))
+      peer.connection.stream_receive_window(1).should eq 0
+      peer.frames
+      peer.send(H2::DataFrame.new(1_u32, Bytes.new(1)))
+      peer.frames.should eq [H2::RstStreamFrame.new(1_u32, H2::ErrorCode::FlowControlError),
+                             H2::WindowUpdateFrame.new(0_u32, 65_536_u32)] of H2::Frame
+      # The reset stream's bytes go back to the connection window.
+      peer.connection.connection_receive_window.should eq 131_070
+
+      peer = Peer.new(limits: limits(connection_window_size: 65_535, initial_window_size: 65_535))
+      peer.request(1, end_stream: false)
+      peer.request(3, end_stream: false)
+      peer.send(H2::DataFrame.new(1_u32, Bytes.new(16_384)), H2::DataFrame.new(1_u32, Bytes.new(16_384)),
+        H2::DataFrame.new(1_u32, Bytes.new(16_384)), H2::DataFrame.new(1_u32, Bytes.new(16_383)))
+      C.answer(peer, H2::DataFrame.new(3_u32, Bytes.new(1))).should eq "connection FlowControlError"
+    end
+
+    it_satisfies "H2-9113-6.9-send", "never sends more DATA than the windows allow and splits it to the peer's frame size" do
+      peer = Peer.new
+      connection = peer.connection
+      peer.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::InitialWindowSize, 1_u32)]))
+      peer.request(1)
+      connection.send_headers(1, C.response)
+      peer.frames
+      connection.local_flow_control_window(1).should eq 1
+      connection.send_data(1, "hello".to_slice, end_stream: true).should eq 1
+      list_of_frames = peer.frames
+      list_of_frames.should eq [H2::DataFrame.new(1_u32, "h".to_slice)] of H2::Frame
+      connection.send_data(1, "ello".to_slice, end_stream: true).should eq 0
+      events = peer.send(H2::WindowUpdateFrame.new(1_u32, 100_000_u32))
+      events.should eq [H2::WindowUpdated.new(1, 100_000)] of H2::Event
+      # Now the connection window (65,535 - 1) is the smaller.
+      connection.local_flow_control_window(1).should eq 65_534
+      big = Bytes.new(40_000, 7_u8)
+      connection.send_data(1, big, end_stream: true).should eq 40_000
+      list_of_frames = peer.frames
+      list_of_frames.map(&.payload_size).should eq [16_384, 16_384, 7_232]
+      list_of_frames.last.as(H2::DataFrame).end_stream?.should be_true
+      connection.stream_state(1).should eq H2::StreamState::Closed
+      connection.connection_send_window.should eq 65_535 - 40_001
+      expect_raises(H2::StreamClosedError) { connection.send_data(1, big) }
+    end
+
+    it_satisfies "H2-9113-6.9.1-overflow", "answers a window pushed over 2^31-1 with FLOW_CONTROL_ERROR" do
+      peer = Peer.new
+      C.answer(peer, H2::WindowUpdateFrame.new(0_u32, H2::MAX_WINDOW_SIZE)).should eq "connection FlowControlError"
+      peer = Peer.new
+      peer.request(1)
+      C.answer(peer, H2::WindowUpdateFrame.new(1_u32, H2::MAX_WINDOW_SIZE)).should eq "stream 1 FlowControlError"
+      peer.connection.stream_state(1).should eq H2::StreamState::Closed
+    end
+
+    it_satisfies "H2-9113-6.9.2-initial", "adjusts every open stream by an INITIAL_WINDOW_SIZE change, below zero but never over 2^31-1" do
+      peer = Peer.new
+      connection = peer.connection
+      peer.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::InitialWindowSize, 3_u32)]))
+      peer.request(1)
+      peer.request(3, end_stream: false)
+      connection.send_headers(1, C.response)
+      connection.send_data(1, "hello".to_slice).should eq 3
+      connection.stream_send_window(1).should eq 0
+      events = peer.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::InitialWindowSize, 2_u32)]))
+      connection.stream_send_window(1).should eq -1
+      connection.stream_send_window(3).should eq 2
+      C.names(events).should eq ["SettingsChanged"]
+      connection.local_flow_control_window(1).should eq 0
+      peer.send(H2::WindowUpdateFrame.new(1_u32, 2_u32))
+      connection.local_flow_control_window(1).should eq 1
+      connection.send_data(1, "llo".to_slice).should eq 1
+      # A raise reports a WindowUpdated for each stream we can send on.
+      events = peer.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::InitialWindowSize, 10_u32),
+                                                H2::Setting.new(H2::SettingId::InitialWindowSize, 12_u32)]))
+      C.of_type(events, H2::WindowUpdated).map { |event| {event.stream_id, event.delta} }.should eq [{1, 10}, {3, 10}]
+      connection.stream_send_window(1).should eq 10
+      # Past 2^31-1 is a connection error.
+      peer.send(H2::WindowUpdateFrame.new(3_u32, (H2::MAX_WINDOW_SIZE - 20).to_u32))
+      C.answer(peer, H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::InitialWindowSize, 100_u32)]))
+        .should eq "connection FlowControlError"
+    end
+  end
+
+  describe "header blocks" do
+    it_satisfies "H2-9113-6.10-continuation", "assembles a header block from HEADERS and CONTINUATION frames" do
+      peer = Peer.new
+      block = peer.block(C.request + [C.header("x-long", "v" * 100)])
+      events = peer.send(H2::HeadersFrame.new(1_u32, block[0, 10], end_stream: true, end_headers: false),
+        H2::ContinuationFrame.new(1_u32, block[10, 20], end_headers: false),
+        H2::ContinuationFrame.new(1_u32, Bytes.empty, end_headers: false),
+        H2::ContinuationFrame.new(1_u32, block[30, block.size - 30]))
+      request = events.first.as(H2::RequestReceived)
+      request.headers.last.should eq C.header("x-long", "v" * 100)
+      # Anything else inside a block is a connection error.
+      peer = Peer.new
+      C.answer(peer, H2::HeadersFrame.new(1_u32, block[0, 10], end_headers: false), H2::PingFrame.new(1_u64))
+        .should eq "connection ProtocolError"
+      peer = Peer.new
+      C.answer(peer, H2::HeadersFrame.new(1_u32, block[0, 10], end_headers: false),
+        H2::ContinuationFrame.new(3_u32, block[10, block.size - 10])).should eq "connection ProtocolError"
+      C.answer(Peer.new, H2::ContinuationFrame.new(1_u32, block)).should eq "connection ProtocolError"
+    end
+
+    it_satisfies "H2-9113-8.1-trailers", "takes a trailer block that ends the stream and rejects one that does not" do
+      peer = Peer.new
+      peer.request(1, end_stream: false)
+      peer.send(H2::DataFrame.new(1_u32, "abc".to_slice))
+      events = peer.send(peer.headers(1, [C.header("grpc-status", "0")], end_stream: true))
+      C.names(events).should eq ["TrailersReceived", "StreamEnded"]
+      events.first.as(H2::TrailersReceived).headers.should eq [C.header("grpc-status", "0")]
+      peer = Peer.new
+      peer.request(1, end_stream: false)
+      C.answer(peer, peer.headers(1, [C.header("grpc-status", "0")], end_stream: false)).should eq "stream 1 ProtocolError"
+      peer = Peer.new
+      peer.request(1, end_stream: false)
+      C.answer(peer, peer.headers(1, [C.header(":path", "/")], end_stream: true)).should eq "stream 1 ProtocolError"
+    end
+
+    it_satisfies "H2-9113-8.1.1-content-length", "checks content-length against the DATA bytes of the request" do
+      list = C.request("/upload", "POST") + [C.header("content-length", "5")]
+      peer = Peer.new
+      peer.request(1, list, end_stream: false)
+      C.names(peer.send(H2::DataFrame.new(1_u32, "ab".to_slice), H2::DataFrame.new(1_u32, "cde".to_slice, end_stream: true)))
+        .should eq ["DataReceived", "DataReceived", "StreamEnded"]
+      # Too few bytes at END_STREAM, too many at any point, or none at all.
+      peer = Peer.new
+      peer.request(1, list, end_stream: false)
+      C.answer(peer, H2::DataFrame.new(1_u32, "abcd".to_slice, end_stream: true)).should eq "stream 1 ProtocolError"
+      peer = Peer.new
+      peer.request(1, list, end_stream: false)
+      C.answer(peer, H2::DataFrame.new(1_u32, "abc".to_slice), H2::DataFrame.new(1_u32, "def".to_slice))
+        .should eq "stream 1 ProtocolError"
+      C.answer(Peer.new, Peer.new.headers(1, list, end_stream: true)).should eq "stream 1 ProtocolError"
+      peer = Peer.new
+      peer.request(1, list, end_stream: false)
+      C.answer(peer, peer.headers(1, [C.header("x-t", "1")], end_stream: true)).should eq "stream 1 ProtocolError"
+      # The malformed request reaches the application only as StreamReset.
+      peer = Peer.new
+      events = peer.request(1, C.request + [C.header("content-length", "x")])
+      C.names(events).should eq ["StreamReset"]
+    end
+
+    it_satisfies "H2-9218-priority", "reports an RFC 9218 priority field after the request" do
+      peer = Peer.new
+      events = peer.request(1, C.request + [C.header("priority", "u=1, i")])
+      priority = C.of_type(events, H2::PriorityUpdated).first
+      {priority.stream_id, priority.urgency, priority.incremental?}.should eq({1, 1, true})
+      H2::FieldRules.parse_priority("i=?0, u=9, x=1").should eq({3, false})
+    end
+  end
+
+  describe "sending" do
+    it_satisfies "H2-API-send", "sends informational, final and trailer blocks, splitting a long block into CONTINUATION frames" do
+      peer = Peer.new
+      connection = peer.connection
+      peer.request(1)
+      peer.frames
+      connection.send_headers(1, C.response("103") + [C.header("Link", "</a.css>; rel=preload")])
+      big = "x" * 40_000
+      connection.send_headers(1, C.response + [C.header("x-big", big), C.header("Connection", "close"),
+                                               C.header("Transfer-Encoding", "chunked")])
+      connection.send_data(1, "body".to_slice)
+      connection.send_trailers(1, [C.header("x-checksum", "1")])
+      list_of_frames = peer.frames
+      list_of_frames.map(&.type).should eq [H2::FrameType::Headers, H2::FrameType::Headers, H2::FrameType::Continuation,
+                                            H2::FrameType::Continuation, H2::FrameType::Data, H2::FrameType::Headers]
+      blocks = peer.header_blocks(list_of_frames)
+      blocks[0].should eq C.response("103") + [C.header("link", "</a.css>; rel=preload")]
+      blocks[1].should eq C.response + [C.header("x-big", big)]
+      blocks[2].should eq [C.header("x-checksum", "1")]
+      list_of_frames.last.as(H2::HeadersFrame).end_stream?.should be_true
+      connection.stream_state(1).should eq H2::StreamState::Closed
+      expect_raises(H2::StreamClosedError) { connection.send_trailers(1, [C.header("a", "b")]) }
+      expect_raises(H2::StreamClosedError) { connection.send_headers(9, C.response) }
+      peer.request(3, end_stream: false)
+      expect_raises(H2::ConnectionStateError, /no headers/) { connection.send_data(3, "x".to_slice) }
+      expect_raises(ArgumentError) { connection.send_headers(3, C.response("100"), end_stream: true) }
+      connection.send_headers(3, C.response)
+      expect_raises(H2::ConnectionStateError, /trailers need end_stream/) { connection.send_headers(3, C.response) }
+      connection.end_stream(3)
+      peer.frames.last.should eq H2::DataFrame.new(3_u32, Bytes.empty, end_stream: true)
+      expect_raises(H2::StreamClosedError) { connection.reset_stream(11) }
+      connection.reset_stream(1) # already closed: nothing to do
+    end
+
+    it_satisfies "H2-API-client", "as a client opens streams, reads responses and checks their content-length" do
+      client = Peer.new(role: H2::Role::Client, limits: H2::ConnectionLimits::CLIENT)
+      connection = client.connection
+      connection.next_stream_id.should eq 1
+      connection.send_headers(1, C.request, end_stream: true)
+      connection.next_stream_id.should eq 3
+      connection.stream_state(1).should eq H2::StreamState::HalfClosedLocal
+      client.header_blocks(client.frames).should eq [C.request]
+      events = client.send(client.headers(1, C.response("100"), end_stream: false),
+        client.headers(1, C.response + [C.header("content-length", "2")], end_stream: false),
+        H2::DataFrame.new(1_u32, "ok".to_slice, end_stream: true))
+      C.names(events).should eq ["InformationalResponseReceived", "ResponseReceived", "DataReceived", "StreamEnded"]
+      connection.stream_state(1).should eq H2::StreamState::Closed
+      # A response to HEAD carries content-length without a body.
+      connection.send_headers(3, C.request("/", "HEAD"), end_stream: true)
+      events = client.send(client.headers(3, C.response + [C.header("content-length", "10")], end_stream: true))
+      C.names(events).should eq ["ResponseReceived", "StreamEnded"]
+      # A response without :status is malformed; DATA before headers too.
+      connection.send_headers(5, C.request, end_stream: true)
+      C.answer(client, client.headers(5, [C.header("x", "y")])).should eq "stream 5 ProtocolError"
+      connection.send_headers(7, C.request, end_stream: true)
+      C.answer(client, H2::DataFrame.new(7_u32, "x".to_slice)).should eq "stream 7 ProtocolError"
+      # The server may not open streams.
+      C.answer(client, client.headers(2, C.response)).should eq "connection ProtocolError"
+      expect_raises(H2::StreamClosedError) { Peer.new(role: H2::Role::Client, limits: H2::ConnectionLimits::CLIENT).connection.send_headers(2, C.request) }
+    end
+
+    it_satisfies "H2-API-client", "keeps to the server's SETTINGS_MAX_CONCURRENT_STREAMS" do
+      client = Peer.new(role: H2::Role::Client, limits: H2::ConnectionLimits::CLIENT)
+      client.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::MaxConcurrentStreams, 1_u32)]))
+      client.connection.send_headers(1, C.request, end_stream: true)
+      expect_raises(H2::ConnectionStateError, /1 concurrent/) { client.connection.send_headers(3, C.request) }
+    end
+  end
+end

@@ -33,6 +33,10 @@ module Mica::HTTP2
   DEFAULT_MAX_FRAME_SIZE =     16_384
   LARGEST_MAX_FRAME_SIZE = 16_777_215
 
+  # The flow-control window every stream and the connection start with
+  # (RFC 9113, section 6.9.2).
+  DEFAULT_WINDOW_SIZE = 65_535
+
   # The largest SETTINGS_INITIAL_WINDOW_SIZE (2^31 - 1).
   MAX_WINDOW_SIZE = 0x7fff_ffff_u32
 end
@@ -43,3 +47,9 @@ require "./http2/frame_limits"
 require "./http2/setting"
 require "./http2/frame"
 require "./http2/frame_parser"
+require "./http2/role"
+require "./http2/event"
+require "./http2/connection_limits"
+require "./http2/field_rules"
+require "./http2/stream"
+require "./http2/connection"
