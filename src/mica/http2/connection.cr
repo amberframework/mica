@@ -349,12 +349,14 @@ module Mica::HTTP2
       @streams.size
     end
 
-    # Returns true when the connection is over: a connection error, or
-    # GOAWAY sent or received with every stream finished. Write
-    # `data_to_send` once more, then close the socket.
+    # Returns true when we may close the connection: after a connection
+    # error, or once our final GOAWAY is out and every stream finished.
+    # Write `data_to_send` once more, then close the socket. The peer's
+    # GOAWAY alone does not close it: the peer closes, and frames it sends
+    # meanwhile are still answered (closing first would reset them).
     def closed? : Bool
       return true if @terminated
-      (@goaway_phase.final? || !@peer_goaway_last_stream_id.nil?) && @streams.empty?
+      @goaway_phase.final? && @streams.empty?
     end
 
     # Returns the ids of the streams that are open or half-closed.

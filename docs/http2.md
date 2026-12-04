@@ -178,8 +178,9 @@ end
   `close`, one round trip later (send a `ping` and wait for
   `PingAcknowledged`), sends the highest stream id the peer opened, and
   later streams are ignored while open ones finish. `closed?` turns true
-  when the connection may be closed: after a connection error, or after
-  either side's GOAWAY once no stream is open. `close(error_code)` ends the
+  when we may close the connection: after a connection error, or once our
+  final GOAWAY is out and no stream is open. After the peer's GOAWAY the
+  peer closes, and frames it still sends are answered. `close(error_code)` ends the
   connection at once.
 - **Clients.** `Role::Client` queues the preface, opens a request stream
   with `send_headers(next_stream_id, request)`, keeps to the server's

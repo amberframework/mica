@@ -316,8 +316,9 @@ describe Mica::HTTP2::Connection do
       # An unknown code triggers nothing special: frames are still answered.
       C.names(peer.send(H2::PingFrame.new(1_u64))).should eq ["PingReceived"]
       peer.connection.closed?.should be_false
+      # The peer closes after its GOAWAY; we answer until it does.
       peer.connection.send_headers(1, C.response, end_stream: true)
-      peer.connection.closed?.should be_true
+      peer.connection.closed?.should be_false
     end
 
     it_satisfies "H2-CORE-6.8-goaway", "on a client, resets the streams above the server's last stream id as REFUSED_STREAM" do
