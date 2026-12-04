@@ -237,6 +237,8 @@ HTTP/2, HPACK and the core they use:
 ```
 
 and requires `"<destination>/mica/http2"` (`Amber::Mica::HTTP2::Connection`).
+One destination holds one copy, so a library that also carries the
+compression codecs lists both: `--component compression,http2`.
 
 ## Conformance, differential and fuzzing
 

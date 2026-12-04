@@ -99,7 +99,7 @@ describe "scripts/vendor_into.rb" do
     end
   end
 
-  it "keeps a file one listed component leaves out when another takes it, and refuses an unknown one in a list" do
+  it "refuses an unknown component inside a list" do
     exit_code, output = run_vendor_script("--commit", "HEAD", "--component", "http2,everything", "--namespace", "Carrier",
       "--destination", File.join(Dir.tempdir, "mica-vendor-into-unused"))
     output.should contain("everything is not a component")
