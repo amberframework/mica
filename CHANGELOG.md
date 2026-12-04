@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `HTTP2::Connection#receive_data` and `#data_to_send` take a block that
+  reuses the core's buffers: the block form of `receive_data` yields the
+  events instead of returning a new `Array` per call, and the block form of
+  `data_to_send` yields the queued bytes and then clears its outbound
+  buffer for the next frames instead of making a new `IO::Memory` per write
+  (a buffer grown past `Connection::RETAINED_BUFFER_BYTESIZE`, 16 KiB, is
+  let go). Header blocks are encoded into one reused buffer per connection
+  instead of a new `IO::Memory` per block. The forms without a block are
+  unchanged.
+
 - `Deflate::CRC32::TABLES`, `Core::UTF8`'s validation table,
   `Brotli::Encode::LOG2_TABLE` and `Deflate::BlockWriter::FIXED_TABLES`
   are read-only `Slice`s over their static storage, so a stray write in a

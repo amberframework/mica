@@ -68,3 +68,4 @@ H2-ATTACK-outbound-queue	plan 2.4, CVE-2019-9517	Answers the peer leaves unread 
 H2-ATTACK-stream-lifetime	plan 2.5	The stream that reaches max_streams_per_connection is the last: a graceful GOAWAY names it and later streams are ignored
 H2-CORE-PROPERTY	plan 2.6	Random valid and mutated frame sequences fed in random chunks never raise, give the same events and output as whole feeding, keep every window within bounds, and never reopen a closed stream
 H2-API-partial-frame	contract	partial_frame_buffered? is true while part of the preface or a frame, or a header block waiting for CONTINUATION, is held, and false once every byte was handled, including frames that produce no event
+H2-API-reuse	contract	receive_data and data_to_send with a block give the same events and bytes as without one, reuse their list and outbound buffer from call to call, and let go of a buffer grown past RETAINED_BUFFER_BYTESIZE

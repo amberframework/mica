@@ -627,3 +627,58 @@ describe Mica::HTTP2::Connection do
     end
   end
 end
+
+describe "Mica::HTTP2::Connection with blocks" do
+  it_satisfies "H2-API-reuse", "yields the events and bytes the plain calls return, reusing one list and one outbound buffer" do
+    plain = ConnectionSpec::Peer.new
+    with_blocks = ConnectionSpec::Peer.new
+    plain.frames
+    with_blocks.frames
+    list_of_addresses = [] of UInt64
+    3.times do |index|
+      stream_id = 1 + index * 2
+      request = ConnectionSpec.bytes(plain.headers(stream_id))
+      expected = plain.connection.receive_data(request)
+      list_of_events = [] of Mica::HTTP2::Event
+      with_blocks.connection.receive_data(request) { |event| list_of_events << event }
+      list_of_events.should eq expected
+
+      plain.connection.send_headers(stream_id, ConnectionSpec.response + [ConnectionSpec.header("x-index", index.to_s)])
+      plain.connection.send_data(stream_id, "body".to_slice, end_stream: true)
+      with_blocks.connection.send_headers(stream_id, ConnectionSpec.response + [ConnectionSpec.header("x-index", index.to_s)])
+      with_blocks.connection.send_data(stream_id, "body".to_slice, end_stream: true)
+      expected_bytes = plain.connection.data_to_send
+      yielded = [] of Bytes
+      with_blocks.connection.data_to_send do |bytes|
+        yielded << bytes.dup
+        list_of_addresses << bytes.to_unsafe.address
+      end
+      yielded.should eq [expected_bytes]
+      with_blocks.connection.outbound_bytes.should eq 0
+    end
+    list_of_addresses.uniq.size.should eq 1
+
+    count = 0
+    with_blocks.connection.data_to_send { count += 1 }
+    count.should eq 0
+  end
+
+  it_satisfies "H2-API-reuse", "lets go of an outbound buffer grown past RETAINED_BUFFER_BYTESIZE" do
+    peer = ConnectionSpec::Peer.new
+    peer.frames
+    peer.request(1)
+    peer.frames
+    peer.connection.send_headers(1, ConnectionSpec.response)
+    # Within the default 65,535-byte windows; the core splits it into frames.
+    sent = peer.connection.send_data(1, Bytes.new(Mica::HTTP2::Connection::RETAINED_BUFFER_BYTESIZE + 1), end_stream: true)
+    sent.should eq Mica::HTTP2::Connection::RETAINED_BUFFER_BYTESIZE + 1
+    large_address = 0_u64
+    peer.connection.data_to_send { |bytes| large_address = bytes.to_unsafe.address }
+    peer.request(3)
+    peer.connection.send_headers(3, ConnectionSpec.response, end_stream: true)
+    small_address = 0_u64
+    peer.connection.data_to_send { |bytes| small_address = bytes.to_unsafe.address }
+    small_address.should_not eq 0_u64
+    small_address.should_not eq large_address
+  end
+end
