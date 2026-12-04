@@ -247,7 +247,10 @@ One destination holds one copy, so a library that also carries the
 compression codecs lists both: `--component compression,http2`. The script
 runs `crystal tool format` on the renamed sources before pinning them
 (`MICA_CRYSTAL`, else `crystal-alpha`, else `crystal`), so the copy passes the
-carrier's format check.
+carrier's format check. `MICA_VENDORED.json` records that formatter's command
+and `--version`; a re-run into the same destination with another formatter
+fails, so the pins never change from layout alone. Set `MICA_CRYSTAL` to the
+recorded compiler, or pass `--allow-formatter-change` to re-pin on purpose.
 
 ## Conformance, differential and fuzzing
 

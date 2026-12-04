@@ -43,7 +43,8 @@
 #   mica/**                   the source, under the new namespace and laid
 #                             out by `crystal tool format`
 #   MICA_LICENSE              the license
-#   MICA_VENDORED.json        the commit, the component, the namespace and
+#   MICA_VENDORED.json        the commit, the component, the namespace, the
+#                             formatter (command and --version), and
 #                             each file sha256
 #
 # `--check` recomputes every sha256 in the manifest and exits 1 on the first
@@ -126,7 +127,8 @@ def files_at(commit, list_of_components)
 end
 
 # The Crystal compiler whose formatter lays out the renamed sources:
-# MICA_CRYSTAL, else crystal-alpha, else crystal, whichever is on PATH first.
+# MICA_CRYSTAL when set, else crystal-alpha (the house toolchain), else
+# crystal, whichever answers `--version` first.
 def crystal_command
   @crystal_command ||= begin
     list_of_candidates = [ENV["MICA_CRYSTAL"], "crystal-alpha", "crystal"].compact.reject(&:empty?)
@@ -138,6 +140,30 @@ def crystal_command
     end
     found || fail_with("no Crystal compiler to format the copy: install crystal or set MICA_CRYSTAL")
   end
+end
+
+# The formatter as the manifest records it: the command's name and the
+# first line of its `--version`. Formatters of different versions can lay
+# out the same source differently, so a re-run must use the recorded one.
+def formatter_identity
+  @formatter_identity ||= begin
+    output, _status = Open3.capture2e(crystal_command, "--version")
+    { "command" => File.basename(crystal_command), "version" => output.lines.first.to_s.strip }
+  end
+end
+
+# Fails when *destination* holds a copy laid out by another formatter,
+# unless the caller allows the change.
+def check_formatter(destination, allow_change)
+  manifest_path = File.join(destination, MANIFEST_NAME)
+  return unless File.file?(manifest_path)
+
+  recorded = JSON.parse(File.read(manifest_path))["formatter"]
+  return if recorded.nil? || recorded == formatter_identity || allow_change
+
+  fail_with("the copy in #{destination} was formatted by #{recorded["command"]} (#{recorded["version"]}), " \
+            "this run would use #{formatter_identity["command"]} (#{formatter_identity["version"]}): set MICA_CRYSTAL " \
+            "to the recorded compiler, or pass --allow-formatter-change")
 end
 
 # Returns *source* as `crystal tool format` lays it out. The namespace
@@ -160,7 +186,8 @@ def sha256_of(bytes)
   Digest::SHA256.hexdigest(bytes)
 end
 
-def vendor(commit, list_of_components, namespace, destination)
+def vendor(commit, list_of_components, namespace, destination, allow_formatter_change: false)
+  check_formatter(destination, allow_formatter_change)
   component = list_of_components.join(",")
   full_commit = run_git("rev-parse", "--verify", "#{commit}^{commit}").strip
   files = files_at(full_commit, list_of_components)
@@ -194,6 +221,7 @@ def vendor(commit, list_of_components, namespace, destination)
     "component" => component,
     "namespace" => "#{namespace}::Mica",
     "made_by" => "scripts/vendor_into.rb",
+    "formatter" => formatter_identity,
     "note" => "A pinned copy. Change Mica in its own repository, then run the script again; edits made here fail the check.",
     "list_of_files" => list_of_files,
   }
@@ -230,6 +258,7 @@ OptionParser.new do |parser|
   parser.on("--namespace NAMESPACE") { |value| options[:namespace] = value }
   parser.on("--destination DIRECTORY") { |value| options[:destination] = value }
   parser.on("--check") { options[:check] = true }
+  parser.on("--allow-formatter-change") { options[:allow_formatter_change] = true }
 end.parse!
 
 destination = options[:destination] || fail_with("--destination is required")
@@ -249,5 +278,5 @@ else
   end
   namespace = options[:namespace] || fail_with("--namespace is required")
   fail_with("#{namespace} is not a constant path such as Amber or Amber::Support") unless namespace.match?(NAMESPACE_PATTERN)
-  vendor(commit, list_of_components, namespace, destination)
+  vendor(commit, list_of_components, namespace, destination, allow_formatter_change: options.fetch(:allow_formatter_change, false))
 end

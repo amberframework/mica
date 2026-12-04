@@ -1,5 +1,6 @@
 require "../spec_helper"
 require "file_utils"
+require "json"
 
 private REPOSITORY_ROOT = File.expand_path(File.join(__DIR__, "..", ".."))
 private VENDOR_SCRIPT   = File.join(REPOSITORY_ROOT, "scripts", "vendor_into.rb")
@@ -110,6 +111,29 @@ describe "scripts/vendor_into.rb" do
       "--destination", File.join(Dir.tempdir, "mica-vendor-into-unused"))
     output.should contain("everything is not a component")
     exit_code.should eq(1)
+  end
+
+  it "records the formatter and refuses a re-run whose formatter differs" do
+    with_a_vendored_copy do |destination|
+      manifest_path = File.join(destination, "MICA_VENDORED.json")
+      formatter = JSON.parse(File.read(manifest_path))["formatter"]
+      formatter["command"].as_s.should match(/\Acrystal(-alpha)?\z/)
+      formatter["version"].as_s.should start_with("Crystal ")
+
+      # The same formatter may re-vendor.
+      arguments = {"--commit", "HEAD", "--component", "deflate", "--namespace", "Carrier", "--destination", destination}
+      exit_code, output = run_vendor_script(*arguments)
+      fail "vendor_into.rb failed: #{output}" unless exit_code == 0
+
+      File.write(manifest_path, File.read(manifest_path).sub(formatter["version"].as_s, "Crystal 0.0.1 (2000-01-01)"))
+      exit_code, output = run_vendor_script(*arguments)
+      output.should contain("was formatted by #{formatter["command"].as_s} (Crystal 0.0.1 (2000-01-01))")
+      exit_code.should eq(1)
+
+      exit_code, output = run_vendor_script(*arguments, "--allow-formatter-change")
+      fail "vendor_into.rb failed: #{output}" unless exit_code == 0
+      JSON.parse(File.read(manifest_path))["formatter"].should eq(formatter)
+    end
   end
 
   it "fails the check when a pinned file is edited" do
