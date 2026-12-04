@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `Mica::HTTP2` speaks extended CONNECT (RFC 8441), which carries
+  WebSockets over HTTP/2. `ConnectionLimits#allows_extended_connect?`
+  (off in every preset; set it with `ConnectionLimits.custom`) makes a
+  server send SETTINGS_ENABLE_CONNECT_PROTOCOL 1 and accept a CONNECT
+  request with `:protocol`, which must then carry `:scheme`, `:path` and
+  `:authority` too. `:protocol` on any other method, twice, or to a
+  server that did not send the setting is still a PROTOCOL_ERROR stream
+  reset (`FieldRules.check_request` takes `allows_extended_connect:`). A
+  client connection raises `ConnectionStateError` when asked to send
+  `:protocol` before the server's setting arrived, and a peer that takes
+  the setting back from 1 to 0 ends the connection with PROTOCOL_ERROR.
 - `HTTP2::Connection#receive_data` and `#data_to_send` take a block that
   reuses the core's buffers: the block form of `receive_data` yields the
   events instead of returning a new `Array` per call, and the block form of

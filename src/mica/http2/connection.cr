@@ -70,6 +70,8 @@ module Mica::HTTP2
     getter peer_max_concurrent_streams : UInt32? = nil
     # SETTINGS_MAX_HEADER_LIST_SIZE of the peer, or nil while unlimited.
     getter peer_max_header_list_size : UInt32? = nil
+    # Whether the peer (a server) sent SETTINGS_ENABLE_CONNECT_PROTOCOL 1,
+    # so a client may open extended CONNECT streams (RFC 8441).
     getter? peer_enable_connect_protocol : Bool = false
 
     # The highest stream id the peer opened, and the highest we opened.
@@ -403,6 +405,13 @@ module Mica::HTTP2
       end
     end
 
+    # Whether this connection takes extended CONNECT requests: a server
+    # whose limits allow them, which says so in the SETTINGS it queues at
+    # creation, before any request can arrive.
+    def allows_extended_connect? : Bool
+      @role.server? && @limits.allows_extended_connect?
+    end
+
     # Returns the number of streams that are open or half-closed.
     def open_stream_count : Int32
       @streams.size
@@ -702,7 +711,7 @@ module Mica::HTTP2
         answer_oversized_request(stream)
         return
       end
-      result = FieldRules.check_request(list_of_headers)
+      result = FieldRules.check_request(list_of_headers, allows_extended_connect: allows_extended_connect?)
       if violation = result.violation
         new_stream_error(stream_id, ErrorCode::ProtocolError, violation)
         return
@@ -875,6 +884,11 @@ module Mica::HTTP2
       when .max_header_list_size?
         @peer_max_header_list_size = value
       when .enable_connect_protocol?
+        # RFC 8441 section 3: a peer that sent 1 may not take it back.
+        if @peer_enable_connect_protocol && value == 0
+          connection_error(ErrorCode::ProtocolError, "SETTINGS_ENABLE_CONNECT_PROTOCOL went from 1 to 0")
+          return
+        end
         @peer_enable_connect_protocol = value == 1
       else
         # SETTINGS_NO_RFC7540_PRIORITIES needs no action: Mica ignores
@@ -978,6 +992,9 @@ module Mica::HTTP2
       end
       if (allowed = @peer_max_concurrent_streams) && @streams.size >= allowed
         raise ConnectionStateError.new("The peer allows #{allowed} concurrent streams")
+      end
+      if !@peer_enable_connect_protocol && list_of_headers.any? { |header| header.name == FieldRules::PROTOCOL_PSEUDO_NAME }
+        raise ConnectionStateError.new("The server has not sent SETTINGS_ENABLE_CONNECT_PROTOCOL 1; :protocol cannot be sent")
       end
       @highest_local_stream_id = stream_id
       @streams_opened_in_window += 1
@@ -1113,6 +1130,7 @@ module Mica::HTTP2
         list_of_settings << Setting.new(SettingId::MaxFrameSize, @limits.frame_limits.max_frame_size.to_u32)
       end
       list_of_settings << Setting.new(SettingId::MaxHeaderListSize, @limits.max_header_list_bytes.to_u32)
+      list_of_settings << Setting.new(SettingId::EnableConnectProtocol, 1_u32) if allows_extended_connect?
       list_of_settings
     end
 
