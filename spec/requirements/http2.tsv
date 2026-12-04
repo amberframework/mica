@@ -67,3 +67,4 @@ H2-ATTACK-hpack-bomb	plan 2.4, CVE-2016-6581	A request header list that decodes 
 H2-ATTACK-outbound-queue	plan 2.4, CVE-2019-9517	Answers the peer leaves unread past max_outbound_queue_bytes end the connection with ENHANCE_YOUR_CALM; send_data stops at the room left
 H2-ATTACK-stream-lifetime	plan 2.5	The stream that reaches max_streams_per_connection is the last: a graceful GOAWAY names it and later streams are ignored
 H2-CORE-PROPERTY	plan 2.6	Random valid and mutated frame sequences fed in random chunks never raise, give the same events and output as whole feeding, keep every window within bounds, and never reopen a closed stream
+H2-API-partial-frame	contract	partial_frame_buffered? is true while part of the preface or a frame, or a header block waiting for CONTINUATION, is held, and false once every byte was handled, including frames that produce no event

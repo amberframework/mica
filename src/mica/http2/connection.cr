@@ -359,6 +359,17 @@ module Mica::HTTP2
       @goaway_phase.final? && @streams.empty?
     end
 
+    # Returns true while the connection waits for the rest of something the
+    # peer started: part of the preface or of a frame, or a header block
+    # waiting for CONTINUATION frames. False means every byte received so
+    # far was handled, even when it produced no event (PRIORITY, an unknown
+    # frame type, a WINDOW_UPDATE on a closed stream), so a caller can tell
+    # an idle connection from a stalled one.
+    def partial_frame_buffered? : Bool
+      return false if @terminated
+      @parser.partial_input_buffered? || @parser.inside_header_block?
+    end
+
     # Returns the ids of the streams that are open or half-closed.
     def list_of_open_stream_ids : Array(Int32)
       @streams.keys

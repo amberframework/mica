@@ -40,7 +40,8 @@
 #
 # The destination receives:
 #
-#   mica/**                   the source, under the new namespace
+#   mica/**                   the source, under the new namespace and laid
+#                             out by `crystal tool format`
 #   MICA_LICENSE              the license
 #   MICA_VENDORED.json        the commit, the component, the namespace and
 #                             each file sha256
@@ -124,6 +125,30 @@ def files_at(commit, list_of_components)
   end
 end
 
+# The Crystal compiler whose formatter lays out the renamed sources:
+# MICA_CRYSTAL, else crystal-alpha, else crystal, whichever is on PATH first.
+def crystal_command
+  @crystal_command ||= begin
+    list_of_candidates = [ENV["MICA_CRYSTAL"], "crystal-alpha", "crystal"].compact.reject(&:empty?)
+    found = list_of_candidates.find do |candidate|
+      _output, status = Open3.capture2e(candidate, "--version")
+      status.success?
+    rescue SystemCallError
+      false
+    end
+    found || fail_with("no Crystal compiler to format the copy: install crystal or set MICA_CRYSTAL")
+  end
+end
+
+# Returns *source* as `crystal tool format` lays it out. The namespace
+# rename lengthens lines, which moves aligned `# =>` comments, so the copy
+# is formatted before it is pinned and passes the carrier's format check.
+def formatted(source, path)
+  output, errors, status = Open3.capture3(crystal_command, "tool", "format", "-", stdin_data: source)
+  fail_with("crystal tool format failed on #{path}: #{errors}") unless status.success?
+  output
+end
+
 # Moves every constant of the source under *namespace*.
 def under_namespace(source, namespace)
   source
@@ -155,7 +180,7 @@ def vendor(commit, list_of_components, namespace, destination)
     else
       relative_path = path.delete_prefix("src/")
       # Data files (the Brotli dictionary) are copied byte for byte.
-      written = path.end_with?(".cr") ? under_namespace(contents, namespace) : contents
+      written = path.end_with?(".cr") ? formatted(under_namespace(contents, namespace), path) : contents
     end
     target = File.join(destination, relative_path)
     FileUtils.mkdir_p(File.dirname(target))

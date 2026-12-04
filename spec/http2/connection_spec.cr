@@ -514,6 +514,50 @@ describe Mica::HTTP2::Connection do
     end
   end
 
+  describe "#partial_frame_buffered?" do
+    it_satisfies "H2-API-partial-frame", "is false once every byte was handled, even without events, and true while a frame or block is incomplete" do
+      peer = Peer.new(handshake: false)
+      connection = peer.connection
+      connection.partial_frame_buffered?.should be_false
+      # Half the preface.
+      peer.send_bytes(H2::PREFACE[0, 10])
+      connection.partial_frame_buffered?.should be_true
+      peer.send_bytes(H2::PREFACE[10, H2::PREFACE.size - 10])
+      peer.send(H2::SettingsFrame.new)
+      connection.partial_frame_buffered?.should be_false
+      # Complete frames that produce no event.
+      peer.send(H2::PriorityFrame.new(1_u32, H2::Priority.new(0_u32, 16_u8))).should be_empty
+      connection.partial_frame_buffered?.should be_false
+      peer.send_bytes(HTTP2Spec.raw(0x16, 0, 0_u32, Bytes.new(8))).should be_empty
+      connection.partial_frame_buffered?.should be_false
+      peer.request(1)
+      connection.send_headers(1, C.response, end_stream: true)
+      peer.send(H2::WindowUpdateFrame.new(1_u32, 10_u32)).should be_empty
+      connection.partial_frame_buffered?.should be_false
+      # Half a frame: its header, then part of its payload.
+      ping = C.bytes(H2::PingFrame.new(7_u64))
+      peer.send_bytes(ping[0, 5]).should be_empty
+      connection.partial_frame_buffered?.should be_true
+      peer.send_bytes(ping[5, 7]).should be_empty
+      connection.partial_frame_buffered?.should be_true
+      C.names(peer.send_bytes(ping[12, ping.size - 12])).should eq ["PingReceived"]
+      connection.partial_frame_buffered?.should be_false
+      # A header block waiting for CONTINUATION.
+      block = peer.block(C.request)
+      peer.send(H2::HeadersFrame.new(3_u32, block[0, 2], end_stream: true, end_headers: false)).should be_empty
+      connection.partial_frame_buffered?.should be_true
+      C.names(peer.send(H2::ContinuationFrame.new(3_u32, block[2, block.size - 2]))).should eq ["RequestReceived", "StreamEnded"]
+      connection.partial_frame_buffered?.should be_false
+      # After a connection error nothing more is read.
+      bytes = IO::Memory.new
+      bytes.write(HTTP2Spec.raw(0x6, 0, 3_u32, Bytes.new(8))) # PING on stream 3: a connection error
+      bytes.write(ping[0, 5])
+      peer.send_bytes(bytes.to_slice)
+      connection.closed?.should be_true
+      connection.partial_frame_buffered?.should be_false
+    end
+  end
+
   describe "sending" do
     it_satisfies "H2-API-send", "sends informational, final and trailer blocks, splitting a long block into CONTINUATION frames" do
       peer = Peer.new
