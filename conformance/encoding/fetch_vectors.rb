@@ -11,7 +11,11 @@
 # Files land in conformance/encoding-vectors/whatwg/,
 # conformance/encoding-vectors/wpt/ and conformance/encoding-vectors/glibc/
 # (git-ignored). A file already present is
-# re-verified, not downloaded again. A sha256 mismatch deletes the file and
+# re-verified, not downloaded again. Each file is tried at every URL its
+# source lists, three times each with a growing pause: sourceware.org has
+# answered 403 to CI runners, so glibc files fall back to the bminor/glibc
+# mirror on GitHub at the same commit. The sha256 check is what makes a file
+# acceptable, whichever URL served it. A sha256 mismatch deletes the file and
 # exits non-zero, naming it. The specs and scripts/generate_encoding_tables.rb
 # verify the same hashes again before they read a file (all three read conformance/encoding/MANIFEST).
 #
@@ -35,10 +39,16 @@ USER_AGENT = 'AgentC-Consulting-research/1.0 (+https://agentc.consulting; agent_
 TARGET = File.expand_path('../encoding-vectors', __dir__)
 
 SOURCES = {
-  'whatwg' => "https://raw.githubusercontent.com/whatwg/encoding/#{WHATWG_COMMIT}/",
-  'wpt' => "https://raw.githubusercontent.com/web-platform-tests/wpt/#{WPT_COMMIT}/encoding/",
-  'glibc' => "https://sourceware.org/git/?p=glibc.git;a=blob_plain;hb=#{GLIBC_COMMIT};f="
+  'whatwg' => ["https://raw.githubusercontent.com/whatwg/encoding/#{WHATWG_COMMIT}/"],
+  'wpt' => ["https://raw.githubusercontent.com/web-platform-tests/wpt/#{WPT_COMMIT}/encoding/"],
+  'glibc' => [
+    "https://sourceware.org/git/?p=glibc.git;a=blob_plain;hb=#{GLIBC_COMMIT};f=",
+    "https://raw.githubusercontent.com/bminor/glibc/#{GLIBC_COMMIT}/"
+  ]
 }.freeze
+ATTEMPTS_PER_URL = 3
+
+class DownloadRefused < StandardError; end
 
 # One line per file: source, path, sha256. The table generator and the specs
 # read the same list.
@@ -52,20 +62,39 @@ def download(url, destination, redirects_left = 5)
       when Net::HTTPSuccess
         File.open(destination, 'wb') { |file| response.read_body { |chunk| file.write(chunk) } }
       when Net::HTTPRedirection
-        abort "too many redirects for #{url}" if redirects_left.zero?
+        raise DownloadRefused, "too many redirects for #{url}" if redirects_left.zero?
+
         return download(response['location'], destination, redirects_left - 1)
       else
-        abort "GET #{url}: #{response.code} #{response.message}"
+        raise DownloadRefused, "GET #{url}: #{response.code} #{response.message}"
       end
     end
   end
+end
+
+# Tries each base URL in turn, ATTEMPTS_PER_URL times each, and stops at the
+# first download that completes. Exits non-zero, naming every failure, when
+# none does.
+def download_from_any(bases, path, destination)
+  failures = []
+  bases.each do |base|
+    ATTEMPTS_PER_URL.times do |attempt|
+      download(base + path, destination)
+      return
+    rescue DownloadRefused, SystemCallError, IOError, Timeout::Error, OpenSSL::SSL::SSLError => e
+      File.delete(destination) if File.exist?(destination)
+      failures << e.message
+      sleep(2**attempt) unless attempt == ATTEMPTS_PER_URL - 1
+    end
+  end
+  abort "could not download #{path}:\n  #{failures.join("\n  ")}"
 end
 
 repin = ENV['MICA_REPIN'] == '1'
 FILES.each do |source, path, sha256|
   destination = File.join(TARGET, source, path)
   FileUtils.mkdir_p(File.dirname(destination))
-  download(SOURCES.fetch(source) + path, destination) unless File.exist?(destination)
+  download_from_any(SOURCES.fetch(source), path, destination) unless File.exist?(destination)
   actual = Digest::SHA256.file(destination).hexdigest
   next if actual == sha256
 
