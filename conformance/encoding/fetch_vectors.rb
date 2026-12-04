@@ -18,8 +18,10 @@
 # acceptable, whichever URL served it: a download with other bytes is
 # deleted and the next URL is tried, and when none serves the pinned bytes
 # the script exits non-zero, naming every failure. A file already present
-# with other bytes is deleted and the script exits non-zero, naming it. The specs and scripts/generate_encoding_tables.rb
-# verify the same hashes again before they read a file (all three read conformance/encoding/MANIFEST).
+# with other bytes is deleted and the script exits non-zero, naming it.
+# The specs and scripts/generate_encoding_tables.rb verify the same hashes
+# again before they read a file (all three read
+# conformance/encoding/MANIFEST).
 #
 # To move a pin, change the commit, run this script with MICA_REPIN=1 (it then
 # prints the new hashes instead of failing), and paste them below.

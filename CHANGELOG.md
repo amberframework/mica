@@ -1,7 +1,23 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 (2026-12-04)
 
+Release builds of programs that use CRC-32 on AArch64 (gzip, or
+`Mica::Deflate::CRC32` directly) compile faster and come out smaller, and
+the follow-ups to the 0.4.0 review.
+
+- The CRC-32 fold tables on AArch64 are built as `Slice`s instead of
+  4 KiB `StaticArray` return values. A `StaticArray` returned by value is
+  moved one element at a time in the IR, which gave `shift_tables` and the
+  four constants' initializers basic blocks of thousands of instructions
+  and seconds of instruction selection in every release build. On
+  m4-mini-02 (Apple M4, crystal-alpha 1.22.3), a release build of a small
+  gzip program went from 11.35-13.42 s (median 12.56 s) to 9.43-10.26 s
+  (median 9.98 s) over three alternating cold builds each, and the binary
+  from 1,246,456 to 1,178,920-1,178,936 bytes, with the same output and
+  CRC-32. The tables are still built once, at program start, as before;
+  they are now 16 KiB of heap instead of static data. The compiler fork
+  carried this change as crimson-knight/crystal 9bc18630d.
 - `conformance/encoding/fetch_vectors.rb` checks each download's sha256 at
   the URL that served it and moves to the next URL (the bminor/glibc
   mirror for glibc files) when the bytes differ, so a 200 page that is not
@@ -44,10 +60,11 @@ can depend on Mica as a shard.
   below).
 - `Mica::Encoding` closes the slower rows of the Linux comparison against
   glibc iconv (#40 has the measurements): ASCII runs by words, inline
-  UTF-8 decoding, and table-driven encoders for the CJK encodings. Two chunking bugs fixed on the way: the UTF-16 decoder's
-  offset after an unpaired lead surrogate split across calls (Fatal mode),
-  and EUC-JP input ending inside `8F xx` leaving a reused decoder in JIS X
-  0212 (#40).
+  UTF-8 decoding, and table-driven encoders for the CJK encodings. Two
+  chunking bugs fixed on the way: the UTF-16 decoder's offset after an
+  unpaired lead surrogate split across calls (Fatal mode), and EUC-JP
+  input ending inside `8F xx` leaving a reused decoder in JIS X 0212
+  (#40).
 - The YAML emitter that stdlib `to_yaml` uses under `-Duse_mica` writes in
   bulk and analyzes scalars from a table: 1.29× libyaml 0.2.5's speed on
   Linux aarch64 and x86-64 and 1.62× on macOS arm64 (it was 0.85× on
