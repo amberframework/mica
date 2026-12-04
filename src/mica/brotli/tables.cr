@@ -139,7 +139,9 @@ module Mica::Brotli
     # The literal context lookup table (RFC 7932, section 7.1): for
     # context mode M, the context ID is
     # `CONTEXT_LOOKUP[M * 512 + p1] | CONTEXT_LOOKUP[M * 512 + 256 + p2]`.
-    CONTEXT_LOOKUP = Bytes[
+    # Read-only data: `Bytes[...]` stored its 2,048 bytes one by one at
+    # startup.
+    CONTEXT_LOOKUP = Slice(UInt8).literal(
       0_u8, 1_u8, 2_u8, 3_u8, 4_u8, 5_u8, 6_u8, 7_u8, 8_u8, 9_u8, 10_u8, 11_u8, 12_u8, 13_u8, 14_u8, 15_u8,
       16_u8, 17_u8, 18_u8, 19_u8, 20_u8, 21_u8, 22_u8, 23_u8, 24_u8, 25_u8, 26_u8, 27_u8, 28_u8, 29_u8, 30_u8, 31_u8,
       32_u8, 33_u8, 34_u8, 35_u8, 36_u8, 37_u8, 38_u8, 39_u8, 40_u8, 41_u8, 42_u8, 43_u8, 44_u8, 45_u8, 46_u8, 47_u8,
@@ -268,6 +270,6 @@ module Mica::Brotli
       5_u8, 5_u8, 5_u8, 5_u8, 5_u8, 5_u8, 5_u8, 5_u8, 5_u8, 5_u8, 5_u8, 5_u8, 5_u8, 5_u8, 5_u8, 5_u8,
       5_u8, 5_u8, 5_u8, 5_u8, 5_u8, 5_u8, 5_u8, 5_u8, 5_u8, 5_u8, 5_u8, 5_u8, 5_u8, 5_u8, 5_u8, 5_u8,
       6_u8, 6_u8, 6_u8, 6_u8, 6_u8, 6_u8, 6_u8, 6_u8, 6_u8, 6_u8, 6_u8, 6_u8, 6_u8, 6_u8, 6_u8, 7_u8,
-    ]
+    )
   end
 end

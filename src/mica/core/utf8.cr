@@ -375,7 +375,7 @@ module Mica::Core
     # byte leads to, at bit `6 × state` ("shift DFA": the next state is
     # `(row >> state) & 63`).
     private VALIDATION_TABLE = begin
-      table = StaticArray(UInt64, 256).new(0_u64)
+      table = Slice(UInt64).new(256, 0_u64)
       256.times do |byte|
         row = 0_u64
         ValidationState.each do |state|

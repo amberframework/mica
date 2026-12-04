@@ -254,7 +254,7 @@ module Mica::Brotli::Encode
 
     # google/brotli's frozen_idx (dictionary_hash.c): which word of each
     # bucket slot wins, one bit per word in the order the table is built.
-    FROZEN = StaticArray[
+    FROZEN = Slice(UInt8).literal(
       0_u8, 0_u8, 8_u8, 164_u8, 32_u8, 56_u8, 31_u8, 191_u8, 36_u8, 4_u8, 128_u8, 81_u8, 68_u8, 132_u8, 145_u8, 129_u8, 0_u8, 0_u8, 0_u8, 28_u8, 0_u8, 8_u8, 1_u8, 1_u8,
       64_u8, 3_u8, 1_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 4_u8, 64_u8, 1_u8, 2_u8, 128_u8, 0_u8, 132_u8, 49_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8,
       17_u8, 0_u8, 0_u8, 0_u8, 1_u8, 0_u8, 36_u8, 152_u8, 0_u8, 0_u8, 0_u8, 0_u8, 128_u8, 8_u8, 0_u8, 0_u8, 128_u8, 0_u8, 0_u8, 8_u8, 0_u8, 0_u8, 64_u8, 0_u8,
@@ -326,7 +326,7 @@ module Mica::Brotli::Encode
       0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 16_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8,
       0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8,
       0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8, 0_u8,
-    ]
+    )
   end
 
   @[AlwaysInline]

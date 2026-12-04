@@ -100,17 +100,31 @@ module Mica::Deflate
     # Code lengths of the fixed distance code.
     FIXED_DISTANCE_LENGTHS = StaticArray(UInt8, 30).new(5_u8)
 
-    # The symbol tables of the fixed codes, built once.
-    FIXED_TABLES = begin
-      literal_codes = StaticArray(UInt16, 288).new(0_u16)
-      distance_codes = StaticArray(UInt16, 30).new(0_u16)
-      HuffmanCodeBuilder.assign_canonical_codes(FIXED_LITERAL_LENGTHS.to_unsafe, literal_codes.to_unsafe, 288)
-      HuffmanCodeBuilder.assign_canonical_codes(FIXED_DISTANCE_LENGTHS.to_unsafe, distance_codes.to_unsafe, 30)
-      tables = SymbolTables.new
-      tables.fill(FIXED_LITERAL_LENGTHS.to_unsafe, literal_codes.to_unsafe, 288, FIXED_DISTANCE_LENGTHS.to_unsafe,
-        distance_codes.to_unsafe, DISTANCE_CODES)
-      tables
+    # The symbol tables of the fixed codes, built once, in place. A
+    # `SymbolTables` constant (2,168 bytes) was copied into place one
+    # element at a time at startup, and into a local for every fixed block
+    # (scripts/check_static_array_constants.cr).
+    #
+    # :nodoc:
+    class FixedSymbolTables
+      @tables : SymbolTables
+
+      def initialize
+        @tables = uninitialized SymbolTables
+        literal_codes = StaticArray(UInt16, 288).new(0_u16)
+        distance_codes = StaticArray(UInt16, 30).new(0_u16)
+        HuffmanCodeBuilder.assign_canonical_codes(FIXED_LITERAL_LENGTHS.to_unsafe, literal_codes.to_unsafe, 288)
+        HuffmanCodeBuilder.assign_canonical_codes(FIXED_DISTANCE_LENGTHS.to_unsafe, distance_codes.to_unsafe, 30)
+        @tables.fill(FIXED_LITERAL_LENGTHS.to_unsafe, literal_codes.to_unsafe, 288, FIXED_DISTANCE_LENGTHS.to_unsafe,
+          distance_codes.to_unsafe, DISTANCE_CODES)
+      end
+
+      def to_unsafe : SymbolTables*
+        pointerof(@tables)
+      end
     end
+
+    FIXED_TABLES = FixedSymbolTables.new
 
     # What the symbol loop reads for one block: for each literal byte and
     # each match length the bits to write (the code, then a length's extra
@@ -279,8 +293,7 @@ module Mica::Deflate
       elsif fixed_bytes == smallest_bytes
         reserve(@sink ? 1 : fixed_bytes + 1)
         put_bits((1_u32 << 1) | (is_final ? 1_u32 : 0_u32), 3)
-        tables = FIXED_TABLES
-        write_symbols(symbols, symbol_count, pointerof(tables))
+        write_symbols(symbols, symbol_count, FIXED_TABLES.to_unsafe)
       else
         reserve(@sink ? MAX_DYNAMIC_HEADER_BYTES : dynamic_bytes + 1)
         put_bits((2_u32 << 1) | (is_final ? 1_u32 : 0_u32), 3)

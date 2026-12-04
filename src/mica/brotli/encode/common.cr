@@ -43,7 +43,7 @@ module Mica::Brotli::Encode
   # log2 of 0 to 255 at float precision (google/brotli's kBrotliLog2Table
   # holds float literals), with log2(0) = 0.
   LOG2_TABLE = begin
-    table = StaticArray(Float64, 256).new(0.0)
+    table = Slice(Float64).new(256, 0.0)
     (1...256).each { |value| table[value] = Math.log2(value.to_f64).to_f32.to_f64 }
     table
   end

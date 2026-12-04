@@ -9,7 +9,7 @@ module Mica::HPACK
   # five) and whether the walk reached EOS.
   module Huffman
     # The code of each symbol, right-aligned.
-    CODES = StaticArray[
+    CODES = Slice(UInt32).literal(
       0x1ff8_u32, 0x7fffd8_u32, 0xfffffe2_u32, 0xfffffe3_u32, 0xfffffe4_u32, 0xfffffe5_u32, 0xfffffe6_u32, 0xfffffe7_u32,
       0xfffffe8_u32, 0xffffea_u32, 0x3ffffffc_u32, 0xfffffe9_u32, 0xfffffea_u32, 0x3ffffffd_u32, 0xfffffeb_u32, 0xfffffec_u32,
       0xfffffed_u32, 0xfffffee_u32, 0xfffffef_u32, 0xffffff0_u32, 0xffffff1_u32, 0xffffff2_u32, 0x3ffffffe_u32, 0xffffff3_u32,
@@ -43,7 +43,7 @@ module Mica::HPACK
       0x3ffffeb_u32, 0x7ffffe6_u32, 0x3ffffec_u32, 0x3ffffed_u32, 0x7ffffe7_u32, 0x7ffffe8_u32, 0x7ffffe9_u32, 0x7ffffea_u32,
       0x7ffffeb_u32, 0xffffffe_u32, 0x7ffffec_u32, 0x7ffffed_u32, 0x7ffffee_u32, 0x7ffffef_u32, 0x7fffff0_u32, 0x3ffffee_u32,
       0x3fffffff_u32,
-    ]
+    )
 
     # The length in bits of each symbol's code.
     LENGTHS = StaticArray[
