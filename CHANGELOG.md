@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+- `Deflate::CRC32::TABLES`, `Core::UTF8`'s validation table,
+  `Brotli::Encode::LOG2_TABLE` and `Deflate::BlockWriter::FIXED_TABLES`
+  are read-only `Slice`s over their static storage, so a stray write in a
+  program raises instead of corrupting every CRC-32, gzip trailer or
+  fixed-code block in the process. `FIXED_TABLES` is a `Slice` of one
+  `SymbolTables` instead of a writable pointer. The bytes are unchanged,
+  and `spec/core/startup_tables_spec.cr` checks that each table is
+  read-only and outside the collector's heap.
+- `scripts/check_static_array_constants.cr` also finds a typed class
+  variable with an initializer, a value chosen by `if`, `unless`, `case`
+  or a ternary, a StaticArray in a nested struct field or in a `record`,
+  and tables made by `class_getter`, `class_property` and `class_setter`.
+  It resolves struct, constant and method names through the enclosing
+  namespaces instead of by short name, passes over a line only for a
+  marker on that line or on a comment-only line above it, and names in
+  its header what it still does not see. Its header now recommends the
+  static-storage form.
+- The 0.4.2 entry gives `FIXED_TABLES` as 2,172 bytes (the whole
+  `SymbolTables`), not 2,168.
+
 ## 0.4.2 (2026-12-04)
 
 Release builds of programs that use Mica compile in about half the time
@@ -19,7 +41,7 @@ element at a time at program start any more.
   (`Brotli::Encode::DictionarySearch::FROZEN`, `HPACK::Huffman::CODES`,
   `Brotli::Tables::CONTEXT_LOOKUP`, and
   `XML::ComposingCharacters::RANGES`, now a flat list of first and last
-  code points). `Deflate::BlockWriter::FIXED_TABLES` (2,168 bytes) is
+  code points). `Deflate::BlockWriter::FIXED_TABLES` (2,172 bytes) is
   filled in static storage the same way and is now a pointer to it, so a
   fixed-code block no longer copies it either. The two generators print
   the new forms and reproduce the committed files byte for byte.

@@ -26,3 +26,29 @@ module Clean
     rows[0]
   end
 end
+
+# A small struct named like a large one elsewhere is not mistaken for it.
+module Small
+  struct Pair
+    @data = StaticArray(UInt8, 8).new(0_u8)
+  end
+
+  PAIR = Pair.new
+end
+
+module Large
+  struct Pair
+    @data = uninitialized StaticArray(UInt32, 2048)
+  end
+end
+
+# Static storage filled in place and read through a read-only Slice.
+module InPlace
+  @@storage = uninitialized StaticArray(UInt32, 2048)
+
+  TABLE = begin
+    table = Slice.new(pointerof(@@storage).as(UInt32*), 2048)
+    table[0] = 1_u32
+    Slice.new(table.to_unsafe, table.size, read_only: true)
+  end
+end

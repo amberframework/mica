@@ -9,10 +9,11 @@ module Mica::Deflate
     @@table_storage = uninitialized StaticArray(UInt32, 2048)
 
     # Eight 256-entry tables: table k maps a byte to its CRC contribution
-    # k bytes ahead. Static storage filled in place: an 8 KiB `StaticArray`
-    # constant is copied into place one element at a time, which cost
-    # seconds of every release build (scripts/check_static_array_constants.cr),
-    # and a `Slice` of its own would sit in the collector's heap.
+    # k bytes ahead. Static storage filled in place and read through a
+    # read-only `Slice`: an 8 KiB `StaticArray` constant is copied into place
+    # one element at a time, which cost seconds of every release build
+    # (scripts/check_static_array_constants.cr), and a `Slice` of its own
+    # would sit in the collector's heap.
     TABLES = begin
       tables = Slice.new(pointerof(@@table_storage).as(UInt32*), 2048)
       256.times do |index|
@@ -27,7 +28,7 @@ module Mica::Deflate
           tables[slice * 256 + index] = crc
         end
       end
-      tables
+      Slice.new(tables.to_unsafe, tables.size, read_only: true)
     end
 
     # Returns the CRC-32 of *bytes* continuing from *crc* (0 for a new
