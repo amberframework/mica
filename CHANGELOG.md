@@ -14,7 +14,8 @@ element at a time at program start any more.
   (`Deflate::CRC32::TABLES`, 8 KiB; `Core::UTF8`'s validation table and
   `Brotli::Encode::LOG2_TABLE`, 2 KiB each); literal tables are
   `Slice.literal` read-only data
-  (`Brotli::Encode::DictionarySearch::FROZEN`, `HPACK::Huffman::CODES`, `Brotli::Tables::CONTEXT_LOOKUP`, and
+  (`Brotli::Encode::DictionarySearch::FROZEN`, `HPACK::Huffman::CODES`,
+  `Brotli::Tables::CONTEXT_LOOKUP`, and
   `XML::ComposingCharacters::RANGES`, now a flat list of first and last
   code points). `Deflate::BlockWriter::FIXED_TABLES` (2,168 bytes) is
   built in place inside a class instance, so a fixed-code block no
