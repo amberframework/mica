@@ -26,9 +26,19 @@ module Mica::HTTP2
       end
     end
 
+    # The pseudo-header field of an extended CONNECT request (RFC 8441
+    # section 4), which names the protocol the stream's tunnel carries.
+    PROTOCOL_PSEUDO_NAME = ":protocol"
+
     # Checks a request's header block (section 8.3.1).
-    def self.check_request(list_of_headers : Array(HPACK::Header)) : Result
-      method = scheme = authority = path = host = nil
+    #
+    # With *allows_extended_connect* (a server that sent
+    # SETTINGS_ENABLE_CONNECT_PROTOCOL 1) a CONNECT request may carry
+    # `:protocol`, and then needs `:scheme`, `:path` and `:authority` as
+    # well (RFC 8441 section 4). Without it, or on any other method,
+    # `:protocol` makes the request malformed.
+    def self.check_request(list_of_headers : Array(HPACK::Header), allows_extended_connect : Bool = false) : Result
+      method = scheme = authority = path = host = protocol = nil
       content_length = nil
       regular_seen = false
       list_of_headers.each do |header|
@@ -51,6 +61,12 @@ module Mica::HTTP2
           when ":path"
             return Result.new("Duplicate :path") if path
             path = header.value
+          when PROTOCOL_PSEUDO_NAME
+            unless allows_extended_connect
+              return Result.new(":protocol without SETTINGS_ENABLE_CONNECT_PROTOCOL")
+            end
+            return Result.new("Duplicate :protocol") if protocol
+            protocol = header.value
           else
             return Result.new("Pseudo-header field #{name} is not a request field")
           end
@@ -71,13 +87,15 @@ module Mica::HTTP2
         end
       end
       return Result.new("Request has no :method") unless method
-      if method == "CONNECT"
+      return Result.new(":protocol on a #{method} request") if protocol && method != "CONNECT"
+      if method == "CONNECT" && !protocol
         # Section 8.5: CONNECT carries only :method and :authority.
         return Result.new("CONNECT request has no :authority") unless authority
         return Result.new("CONNECT request carries :scheme or :path") if scheme || path
       else
         return Result.new("Request has no :scheme") unless scheme
         return Result.new("Request has no :path") unless path
+        return Result.new("Extended CONNECT request has no :authority") if protocol && !authority
         if scheme == "http" || scheme == "https"
           return Result.new("Empty :path") if path.empty?
           unless path.starts_with?('/') || (path == "*" && method == "OPTIONS")

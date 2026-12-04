@@ -54,12 +54,17 @@ module Mica::HTTP2
     # The length of an abuse window in received frames, used until the
     # caller first calls `Connection#tick`.
     getter abuse_window_frames : Int32
+    # Whether a server advertises SETTINGS_ENABLE_CONNECT_PROTOCOL 1 and
+    # takes extended CONNECT requests (RFC 8441), such as WebSockets over
+    # HTTP/2. Off in every preset; a client connection ignores it.
+    getter? allows_extended_connect : Bool
 
     def initialize(*, @frame_limits : FrameLimits, @hpack_limits : HPACK::DecodeLimits, @max_concurrent_streams : Int32,
                    @initial_window_size : Int32, @connection_window_size : Int32, @max_header_list_bytes : Int32,
                    @max_resets_per_window : Int32, @reset_ratio_floor : Int32, @max_control_frames_per_window : Int32,
                    @max_streams_per_connection : Int32, @max_outbound_queue_bytes : Int32,
-                   @abuse_window : Time::Span = 10.seconds, @abuse_window_frames : Int32 = 100_000)
+                   @abuse_window : Time::Span = 10.seconds, @abuse_window_frames : Int32 = 100_000,
+                   @allows_extended_connect : Bool = false)
       raise ArgumentError.new("max_concurrent_streams must not be negative") if @max_concurrent_streams < 0
       raise ArgumentError.new("initial_window_size must not be negative") if @initial_window_size < 0
       unless DEFAULT_WINDOW_SIZE <= @connection_window_size
@@ -92,13 +97,15 @@ module Mica::HTTP2
                     max_streams_per_connection : Int32 = PUBLIC_SERVER.max_streams_per_connection,
                     max_outbound_queue_bytes : Int32 = PUBLIC_SERVER.max_outbound_queue_bytes,
                     abuse_window : Time::Span = PUBLIC_SERVER.abuse_window,
-                    abuse_window_frames : Int32 = PUBLIC_SERVER.abuse_window_frames) : self
+                    abuse_window_frames : Int32 = PUBLIC_SERVER.abuse_window_frames,
+                    allows_extended_connect : Bool = PUBLIC_SERVER.allows_extended_connect?) : self
       new(frame_limits: frame_limits, hpack_limits: hpack_limits, max_concurrent_streams: max_concurrent_streams,
         initial_window_size: initial_window_size, connection_window_size: connection_window_size,
         max_header_list_bytes: max_header_list_bytes, max_resets_per_window: max_resets_per_window,
         reset_ratio_floor: reset_ratio_floor, max_control_frames_per_window: max_control_frames_per_window,
         max_streams_per_connection: max_streams_per_connection, max_outbound_queue_bytes: max_outbound_queue_bytes,
-        abuse_window: abuse_window, abuse_window_frames: abuse_window_frames)
+        abuse_window: abuse_window, abuse_window_frames: abuse_window_frames,
+        allows_extended_connect: allows_extended_connect)
     end
 
     # For a server that faces the internet (plan section 2.5): 100
