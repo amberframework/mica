@@ -53,7 +53,9 @@ module Mica::Core
       moving_input(@pos.to_i64) unless io
       discarding_input(@pos)
       rest = @buffer[@pos, @limit - @pos]
-      source = io || IO::Memory.new(rest, writable: false)
+      # Read-only. Positional, because Crystal before 1.21 spells the
+      # keyword `writeable`.
+      source = io || IO::Memory.new(rest, false)
       # Carrying the buffered bytes copies them here and in the transcoder:
       # charged first.
       moving_input(2_i64 * rest.size) if io
