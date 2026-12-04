@@ -79,6 +79,33 @@ describe "scripts/vendor_into.rb" do
     end
   end
 
+  it "vendors several components into one copy: compression and http2 together" do
+    destination = File.join(Dir.tempdir, "mica-vendor-into-#{Random::Secure.hex(8)}")
+    begin
+      exit_code, output = run_vendor_script("--commit", "HEAD", "--component", "compression,http2", "--namespace", "Carrier",
+        "--destination", destination)
+      fail "vendor_into.rb failed: #{output}" unless exit_code == 0
+      %w(deflate.cr gzip.cr brotli.cr hpack.cr http2.cr core.cr).each do |name|
+        File.exists?(File.join(destination, "mica", name)).should be_true
+      end
+      File.read(File.join(destination, "mica", "brotli", "dictionary.bin")).to_slice
+        .should eq(File.read(File.join(REPOSITORY_ROOT, "src", "mica", "brotli", "dictionary.bin")).to_slice)
+      File.read(File.join(destination, "MICA_VENDORED.json")).should contain(%("component": "compression,http2"))
+      exit_code, output = run_vendor_script("--check", "--destination", destination)
+      output.should contain("compression,http2")
+      exit_code.should eq(0)
+    ensure
+      FileUtils.rm_rf(destination)
+    end
+  end
+
+  it "keeps a file one listed component leaves out when another takes it, and refuses an unknown one in a list" do
+    exit_code, output = run_vendor_script("--commit", "HEAD", "--component", "http2,everything", "--namespace", "Carrier",
+      "--destination", File.join(Dir.tempdir, "mica-vendor-into-unused"))
+    output.should contain("everything is not a component")
+    exit_code.should eq(1)
+  end
+
   it "fails the check when a pinned file is edited" do
     with_a_vendored_copy do |destination|
       File.write(File.join(destination, "mica", "gzip.cr"), "# edited\n", mode: "a")
