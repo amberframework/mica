@@ -40,10 +40,14 @@ module Mica::Brotli::Encode
   BLOCK_LENGTH_NBITS = StaticArray[2_u32, 2_u32, 2_u32, 2_u32, 3_u32, 3_u32, 3_u32, 3_u32, 4_u32, 4_u32, 4_u32, 4_u32,
     5_u32, 5_u32, 5_u32, 5_u32, 6_u32, 6_u32, 7_u32, 8_u32, 9_u32, 10_u32, 11_u32, 12_u32, 13_u32, 24_u32]
 
+  @@log2_storage = uninitialized StaticArray(Float64, 256)
+
   # log2 of 0 to 255 at float precision (google/brotli's kBrotliLog2Table
-  # holds float literals), with log2(0) = 0.
+  # holds float literals), with log2(0) = 0. Static storage filled in place
+  # (scripts/check_static_array_constants.cr).
   LOG2_TABLE = begin
-    table = StaticArray(Float64, 256).new(0.0)
+    table = Slice.new(pointerof(@@log2_storage).as(Float64*), 256)
+    table[0] = 0.0
     (1...256).each { |value| table[value] = Math.log2(value.to_f64).to_f32.to_f64 }
     table
   end

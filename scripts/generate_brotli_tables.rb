@@ -124,9 +124,11 @@ source = <<~CRYSTAL
       # The literal context lookup table (RFC 7932, section 7.1): for
       # context mode M, the context ID is
       # `CONTEXT_LOOKUP[M * 512 + p1] | CONTEXT_LOOKUP[M * 512 + 256 + p2]`.
-      CONTEXT_LOOKUP = Bytes[
+      # Read-only data: `Bytes[...]` stored its 2,048 bytes one by one at
+      # startup.
+      CONTEXT_LOOKUP = Slice(UInt8).literal(
   #{crystal_bytes(lut)}
-      ]
+      )
     end
   end
 CRYSTAL
