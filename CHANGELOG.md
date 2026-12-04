@@ -7,32 +7,35 @@ and come out about 69 KiB smaller: no table is copied into place one
 element at a time at program start any more.
 
 - Every constant that held more than 1 KiB as a `StaticArray` or a
-  `Bytes` literal now holds a `Slice`. LLVM copies a large `StaticArray`
-  value one element at a time, and release builds inline those copies
-  into `__crystal_main`, which cost seconds of instruction selection and
-  tens of kilobytes of code. Computed tables are filled in place
-  (`Deflate::CRC32::TABLES`, 8 KiB; `Core::UTF8`'s validation table and
-  `Brotli::Encode::LOG2_TABLE`, 2 KiB each); literal tables are
+  `Bytes` literal is now built in place. LLVM copies a large
+  `StaticArray` value one element at a time, and release builds inline
+  those copies into `__crystal_main`, which cost seconds of instruction
+  selection and tens of kilobytes of code. Computed tables are filled in
+  place in static storage (an uninitialized class variable) and read
+  through a `Slice` (`Deflate::CRC32::TABLES`, 8 KiB; `Core::UTF8`'s
+  validation table and `Brotli::Encode::LOG2_TABLE`, 2 KiB each), so they
+  stay outside the collector's heap as before; literal tables are
   `Slice.literal` read-only data
   (`Brotli::Encode::DictionarySearch::FROZEN`, `HPACK::Huffman::CODES`,
   `Brotli::Tables::CONTEXT_LOOKUP`, and
   `XML::ComposingCharacters::RANGES`, now a flat list of first and last
   code points). `Deflate::BlockWriter::FIXED_TABLES` (2,168 bytes) is
-  built in place inside a class instance, so a fixed-code block no
-  longer copies it either. The two generators print the new forms and
-  reproduce the committed files byte for byte.
+  filled in static storage the same way and is now a pointer to it, so a
+  fixed-code block no longer copies it either. The two generators print
+  the new forms and reproduce the committed files byte for byte.
 - `scripts/check_static_array_constants.cr` reports any constant, class
   variable or return type that builds more than 1,024 bytes of
   `StaticArray` by value, and any `Bytes` or `Slice` literal over the
   same size; a line marked `# mica: static array by value` is exempt. Its
   spec runs it over fixtures and over `src`, so `crystal spec` fails on a
-  new one.
+  new one. `spec/core/startup_tables_spec.cr` checks that the computed
+  tables stay outside the collector's heap.
 - On m4-mini-02 (Apple M4, crystal-alpha 1.22.3), a release build of a
   small program that uses Regex, YAML, an encoding, gzip, CRC-32 and
-  Adler-32 went from 10.96-12.02 s (median 11.35 s) to 5.68-6.02 s
-  (median 5.86 s) over three alternating builds each with an empty
-  cache, and the binary from 2,813,896 to 2,743,016 bytes, with the same
-  output (0.4.1 at ff1d1a55, 0.4.2 at dfb43abf). The bytes of every
+  Adler-32 went from 11.29-11.43 s (median 11.29 s) to 5.71-6.04 s
+  (median 5.78 s) over three alternating builds each with an empty
+  cache, and the binary from 2,813,912 to 2,743,416 bytes, with the same
+  output (0.4.1 at ff1d1a55, 0.4.2 at 31bcc5b4). The bytes of every
   converted table, CRC-32 and Adler-32 at every length up to 4,096 at 16
   offsets, and gzip, zlib, Brotli and HPACK output are identical to
   0.4.1.
