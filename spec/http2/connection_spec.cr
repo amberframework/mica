@@ -692,6 +692,19 @@ describe Mica::HTTP2::Connection do
         peer.frames.should eq [H2::DataFrame.new(1_u32, "late".to_slice, end_stream: true)]
       end
 
+      it_satisfies "H2-API-reuse", "encodes a header block after one larger than RETAINED_BUFFER_BYTESIZE correctly" do
+        peer = Peer.new
+        peer.frames
+        peer.request(1)
+        peer.request(3)
+        peer.frames
+        big = "x" * (H2::Connection::RETAINED_BUFFER_BYTESIZE + 100)
+        peer.connection.send_headers(1, C.response + [C.header("x-big", big)], end_stream: true)
+        peer.connection.send_headers(3, C.response("204") + [C.header("x-small", "1")], end_stream: true)
+        list_of_blocks = peer.header_blocks(peer.frames)
+        list_of_blocks.should eq [C.response + [C.header("x-big", big)], C.response("204") + [C.header("x-small", "1")]]
+      end
+
       it_satisfies "H2-API-reuse", "lets go of an outbound buffer grown past RETAINED_BUFFER_BYTESIZE" do
         peer = Peer.new
         peer.frames

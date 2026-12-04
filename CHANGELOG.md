@@ -19,8 +19,9 @@
   `data_to_send` yields the queued bytes from one of two outbound buffers
   that it reuses in turn instead of making a new `IO::Memory` per write, so
   frames queued from inside the block come out of the next call (a buffer
-  grown past `Connection::RETAINED_BUFFER_BYTESIZE`, 16 KiB, is let go). Header blocks are encoded into one reused buffer per connection
-  instead of a new `IO::Memory` per block. The forms without a block are
+  grown past `Connection::RETAINED_BUFFER_BYTESIZE`, 16 KiB, is let go).
+  Header blocks are encoded into one reused buffer per connection instead
+  of a new `IO::Memory` per block. The forms without a block are
   unchanged.
 
 - `Deflate::CRC32::TABLES`, `Core::UTF8`'s validation table,

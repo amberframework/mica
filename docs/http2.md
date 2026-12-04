@@ -142,8 +142,9 @@ end
   yield when nothing is queued) and then clears that buffer for reuse, so
   the slice is valid only inside the block: write or copy it there. The
   core keeps two outbound buffers, so frames the block queues (it may
-  call back into the connection) come out of the next call. A buffer that grew past `Connection::RETAINED_BUFFER_BYTESIZE`
-  (16 KiB) is let go after use. A server that answers one request per
+  call back into the connection) come out of the next call. A buffer
+  that grew past `Connection::RETAINED_BUFFER_BYTESIZE` (16 KiB) is let
+  go after use. A server that answers one request per
   read makes no new event list and no new outbound buffer per request.
 - **Events** (structs under `Mica::HTTP2::Event`): `RequestReceived`,
   `ResponseReceived` and `InformationalResponseReceived` (client side),
