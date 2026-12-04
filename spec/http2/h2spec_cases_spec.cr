@@ -4,7 +4,7 @@ private alias H2 = Mica::HTTP2
 private alias C = ConnectionSpec
 private alias Peer = ConnectionSpec::Peer
 
-# Every connection-level case of h2spec v2.6.0's "http2" and "hpack" groups
+# Every case of h2spec v2.6.0's "http2" and "hpack" groups
 # (spec/requirements/h2spec.tsv), replayed against the connection core:
 # the same frames, and the answer h2spec accepts (the RFC's error code, as
 # a stream or a connection error). Where h2spec waits for the server's
@@ -681,5 +681,244 @@ describe "h2spec v2.6.0 connection-level cases" do
       io.write(peer.block(C.request))
       C.answer(peer, H2::HeadersFrame.new(1_u32, io.to_slice, end_stream: true)).should eq "connection CompressionError"
     end
+  end
+end
+
+# The generic group: behavior every server must accept, each checked by
+# the response (or acknowledgment) h2spec waits for.
+
+# Sends *list_of_frames* after the handshake, answers every request with a
+# response, and returns the frames the connection sent.
+private def served(peer : Peer, *list_of_frames : H2::Frame) : Array(H2::Frame)
+  peer.frames
+  events = peer.send(*list_of_frames)
+  C.of_type(events, H2::RequestReceived).each do |request|
+    peer.connection.send_headers(request.stream_id, C.response)
+    peer.connection.send_data(request.stream_id, "ok".to_slice, end_stream: true)
+  end
+  peer.frames
+end
+
+private def response_on?(list_of_frames : Array(H2::Frame), stream_id : Int32) : Bool
+  list_of_frames.any? { |frame| frame.is_a?(H2::HeadersFrame) && frame.stream_id == stream_id }
+end
+
+private def generic_hpack_answer(representation : Bytes, prefix : Bool = false) : Array(H2::Frame)
+  peer = Peer.new
+  io = IO::Memory.new
+  io.write(representation) if prefix
+  io.write(peer.block(C.request))
+  io.write(representation) unless prefix
+  served(peer, H2::HeadersFrame.new(1_u32, io.to_slice, end_stream: true))
+end
+
+describe "h2spec v2.6.0 generic cases" do
+  it_satisfies "H2SPEC-generic-1-1", "accepts the client preface and sends SETTINGS without ACK first" do
+    peer = Peer.new(handshake: false)
+    peer.send_bytes(H2::PREFACE)
+    peer.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::InitialWindowSize, 65_535_u32)]))
+    first = peer.frames.first.as(H2::SettingsFrame)
+    first.ack?.should be_false
+  end
+
+  it_satisfies "H2SPEC-generic-2-1", "accepts PRIORITY on an idle stream" do
+    peer = Peer.new
+    served(peer, H2::PriorityFrame.new(1_u32, H2::Priority.new(0_u32, 255_u8)), H2::PingFrame.new(1_u64))
+      .should eq [H2::PingFrame.new(1_u64, ack: true)] of H2::Frame
+  end
+
+  it_satisfies "H2SPEC-generic-2-2", "accepts WINDOW_UPDATE on a half-closed (remote) stream" do
+    peer = Peer.new
+    peer.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::InitialWindowSize, 1_u32)]))
+    peer.request(1)
+    peer.connection.send_headers(1, C.response)
+    peer.connection.send_data(1, "ok".to_slice, end_stream: true).should eq 1
+    peer.frames
+    peer.send(H2::WindowUpdateFrame.new(1_u32, 1_u32))
+    peer.connection.send_data(1, "k".to_slice, end_stream: true).should eq 1
+    peer.frames.select(H2::DataFrame).size.should eq 1
+  end
+
+  it_satisfies "H2SPEC-generic-2-3", "accepts PRIORITY on a half-closed (remote) stream" do
+    peer = Peer.new
+    peer.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::InitialWindowSize, 1_u32)]))
+    peer.request(1)
+    C.answer(peer, H2::PriorityFrame.new(1_u32, H2::Priority.new(0_u32, 255_u8)), H2::WindowUpdateFrame.new(1_u32, 1_u32))
+      .should eq "ok"
+    peer.connection.stream_state(1).should eq H2::StreamState::HalfClosedRemote
+  end
+
+  it_satisfies "H2SPEC-generic-2-4", "accepts RST_STREAM on a half-closed (remote) stream" do
+    peer = Peer.new
+    peer.request(1)
+    served(peer, H2::RstStreamFrame.new(1_u32, H2::ErrorCode::Cancel), H2::PingFrame.new(2_u64))
+      .should eq [H2::PingFrame.new(2_u64, ack: true)] of H2::Frame
+  end
+
+  it_satisfies "H2SPEC-generic-2-5", "accepts PRIORITY on a closed stream" do
+    peer = Peer.new
+    response_on?(served(peer, peer.headers(1)), 1).should be_true
+    served(peer, H2::PriorityFrame.new(1_u32, H2::Priority.new(0_u32, 255_u8)), H2::PingFrame.new(3_u64))
+      .should eq [H2::PingFrame.new(3_u64, ack: true)] of H2::Frame
+  end
+
+  it_satisfies "H2SPEC-generic-3.1-1", "accepts a DATA frame" do
+    peer = Peer.new
+    response_on?(served(peer, peer.headers(1, C.request("/", "POST"), end_stream: false), data(1, "test")), 1).should be_true
+  end
+
+  it_satisfies "H2SPEC-generic-3.1-2", "accepts several DATA frames" do
+    peer = Peer.new
+    response_on?(served(peer, peer.headers(1, C.request("/", "POST"), end_stream: false), data(1, "test", false),
+      data(1, "test")), 1).should be_true
+  end
+
+  it_satisfies "H2SPEC-generic-3.1-3", "accepts a padded DATA frame" do
+    peer = Peer.new
+    response_on?(served(peer, peer.headers(1, C.request("/", "POST"), end_stream: false),
+      H2::DataFrame.new(1_u32, "test".to_slice, end_stream: true, padding: 5_u8)), 1).should be_true
+  end
+
+  it_satisfies "H2SPEC-generic-3.2-1", "accepts a HEADERS frame" do
+    peer = Peer.new
+    response_on?(served(peer, peer.headers(1)), 1).should be_true
+  end
+
+  it_satisfies "H2SPEC-generic-3.2-2", "accepts a padded HEADERS frame" do
+    peer = Peer.new
+    response_on?(served(peer, H2::HeadersFrame.new(1_u32, peer.block(C.request), end_stream: true, padding: 8_u8)), 1)
+      .should be_true
+  end
+
+  it_satisfies "H2SPEC-generic-3.2-3", "accepts a HEADERS frame with priority" do
+    peer = Peer.new
+    response_on?(served(peer, peer.headers(1, priority: H2::Priority.new(0_u32, 255_u8))), 1).should be_true
+  end
+
+  it_satisfies "H2SPEC-generic-3.3-1", "accepts PRIORITY with weight 1" do
+    peer = Peer.new
+    response_on?(served(peer, H2::PriorityFrame.new(1_u32, H2::Priority.new(0_u32, 0_u8)), peer.headers(1)), 1).should be_true
+  end
+
+  it_satisfies "H2SPEC-generic-3.3-2", "accepts PRIORITY with weight 256" do
+    peer = Peer.new
+    response_on?(served(peer, H2::PriorityFrame.new(1_u32, H2::Priority.new(0_u32, 255_u8)), peer.headers(1)), 1).should be_true
+  end
+
+  it_satisfies "H2SPEC-generic-3.3-3", "accepts PRIORITY with a stream dependency" do
+    peer = Peer.new
+    response_on?(served(peer, H2::PriorityFrame.new(3_u32, H2::Priority.new(1_u32, 0_u8)), peer.headers(1)), 1).should be_true
+  end
+
+  it_satisfies "H2SPEC-generic-3.3-4", "accepts an exclusive PRIORITY" do
+    peer = Peer.new
+    response_on?(served(peer, H2::PriorityFrame.new(1_u32, H2::Priority.new(0_u32, 0_u8, true)), peer.headers(1)), 1)
+      .should be_true
+  end
+
+  it_satisfies "H2SPEC-generic-3.3-5", "answers HEADERS on a lower stream id after PRIORITY on an idle one" do
+    peer = Peer.new
+    response_on?(served(peer, H2::PriorityFrame.new(3_u32, H2::Priority.new(0_u32, 255_u8)), peer.headers(1)), 1)
+      .should be_true
+  end
+
+  it_satisfies "H2SPEC-generic-3.4-1", "accepts RST_STREAM" do
+    peer = Peer.new
+    peer.request(1, end_stream: false)
+    served(peer, H2::RstStreamFrame.new(1_u32, H2::ErrorCode::Cancel), H2::PingFrame.new(4_u64))
+      .should eq [H2::PingFrame.new(4_u64, ack: true)] of H2::Frame
+  end
+
+  it_satisfies "H2SPEC-generic-3.5-1", "accepts SETTINGS with every defined parameter" do
+    peer = Peer.new
+    served(peer, H2::SettingsFrame.new([
+      H2::Setting.new(H2::SettingId::HeaderTableSize, 4_096_u32), H2::Setting.new(H2::SettingId::EnablePush, 1_u32),
+      H2::Setting.new(H2::SettingId::MaxConcurrentStreams, 100_u32),
+      H2::Setting.new(H2::SettingId::InitialWindowSize, 65_535_u32),
+      H2::Setting.new(H2::SettingId::MaxFrameSize, 16_384_u32), H2::Setting.new(H2::SettingId::MaxHeaderListSize, 100_u32),
+    ])).should eq [H2::SettingsFrame.new(ack: true)] of H2::Frame
+  end
+
+  it_satisfies "H2SPEC-generic-3.7-1", "accepts PING" do
+    served(Peer.new, H2::PingFrame.new(5_u64)).should eq [H2::PingFrame.new(5_u64, ack: true)] of H2::Frame
+  end
+
+  it_satisfies "H2SPEC-generic-3.8-1", "accepts GOAWAY and still answers PING" do
+    served(Peer.new, H2::GoawayFrame.new(0_u32, H2::ErrorCode::NoError, "h2spec".to_slice), H2::PingFrame.new(6_u64))
+      .should eq [H2::PingFrame.new(6_u64, ack: true)] of H2::Frame
+  end
+
+  it_satisfies "H2SPEC-generic-3.9-1", "accepts WINDOW_UPDATE on stream 0" do
+    served(Peer.new, H2::WindowUpdateFrame.new(0_u32, 1_u32), H2::PingFrame.new(7_u64))
+      .should eq [H2::PingFrame.new(7_u64, ack: true)] of H2::Frame
+  end
+
+  it_satisfies "H2SPEC-generic-3.9-2", "accepts WINDOW_UPDATE on stream 1" do
+    peer = Peer.new
+    response_on?(served(peer, peer.headers(1), H2::WindowUpdateFrame.new(1_u32, 1_u32)), 1).should be_true
+  end
+
+  it_satisfies "H2SPEC-generic-3.10-1", "accepts a CONTINUATION frame" do
+    peer = Peer.new
+    block = peer.block(C.request)
+    response_on?(served(peer, H2::HeadersFrame.new(1_u32, block[0, 5], end_stream: true, end_headers: false),
+      H2::ContinuationFrame.new(1_u32, block[5, block.size - 5])), 1).should be_true
+  end
+
+  it_satisfies "H2SPEC-generic-3.10-2", "accepts several CONTINUATION frames" do
+    peer = Peer.new
+    block = peer.block(C.request)
+    response_on?(served(peer, H2::HeadersFrame.new(1_u32, block[0, 5], end_stream: true, end_headers: false),
+      H2::ContinuationFrame.new(1_u32, block[5, 5], end_headers: false),
+      H2::ContinuationFrame.new(1_u32, block[10, block.size - 10])), 1).should be_true
+  end
+
+  it_satisfies "H2SPEC-generic-4-1", "answers a GET request" do
+    peer = Peer.new
+    response_on?(served(peer, peer.headers(1)), 1).should be_true
+  end
+
+  it_satisfies "H2SPEC-generic-4-2", "answers a HEAD request" do
+    peer = Peer.new
+    response_on?(served(peer, peer.headers(1, C.request("/", "HEAD"))), 1).should be_true
+  end
+
+  it_satisfies "H2SPEC-generic-4-3", "answers a POST request" do
+    peer = Peer.new
+    response_on?(served(peer, peer.headers(1, C.request("/", "POST"), end_stream: false), data(1, "test")), 1).should be_true
+  end
+
+  it_satisfies "H2SPEC-generic-4-4", "answers a POST request with trailers" do
+    peer = Peer.new
+    response_on?(served(peer, peer.headers(1, C.request("/", "POST") + [C.header("trailer", "x-test")],
+      end_stream: false), data(1, "test", false), peer.headers(1, [C.header("x-test", "ok")])), 1).should be_true
+  end
+
+  {
+    "H2SPEC-generic-5-1"  => Bytes[0xba],
+    "H2SPEC-generic-5-2"  => Bytes[0x40, 0x87, 0xb5, 0x05, 0xb1, 0x61, 0xcc, 0x5a, 0x93, 0x84, 0x9c, 0x48, 0xac, 0xa4],
+    "H2SPEC-generic-5-3"  => Bytes[0x40, 0x0a, 0x75, 0x73, 0x65, 0x72, 0x2d, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x06, 0x68, 0x32, 0x73, 0x70, 0x65, 0x63],
+    "H2SPEC-generic-5-4"  => Bytes[0x40, 0x06, 0x78, 0x2d, 0x74, 0x65, 0x73, 0x74, 0x06, 0x68, 0x32, 0x73, 0x70, 0x65, 0x63],
+    "H2SPEC-generic-5-5"  => Bytes[0x40, 0x85, 0xf2, 0xb2, 0x4a, 0x84, 0xff, 0x84, 0x9c, 0x48, 0xac, 0xa4],
+    "H2SPEC-generic-5-6"  => Bytes[0x00, 0x0a, 0x75, 0x73, 0x65, 0x72, 0x2d, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x06, 0x68, 0x32, 0x73, 0x70, 0x65, 0x63],
+    "H2SPEC-generic-5-7"  => Bytes[0x00, 0x87, 0xb5, 0x05, 0xb1, 0x61, 0xcc, 0x5a, 0x93, 0x84, 0x9c, 0x48, 0xac, 0xa4],
+    "H2SPEC-generic-5-8"  => Bytes[0x00, 0x06, 0x78, 0x2d, 0x74, 0x65, 0x73, 0x74, 0x06, 0x68, 0x32, 0x73, 0x70, 0x65, 0x63],
+    "H2SPEC-generic-5-9"  => Bytes[0x00, 0x85, 0xf2, 0xb2, 0x4a, 0x84, 0xff, 0x84, 0x9c, 0x48, 0xac, 0xa4],
+    "H2SPEC-generic-5-10" => Bytes[0x10, 0x0a, 0x75, 0x73, 0x65, 0x72, 0x2d, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x06, 0x68, 0x32, 0x73, 0x70, 0x65, 0x63],
+    "H2SPEC-generic-5-11" => Bytes[0x10, 0x87, 0xb5, 0x05, 0xb1, 0x61, 0xcc, 0x5a, 0x93, 0x84, 0x9c, 0x48, 0xac, 0xa4],
+    "H2SPEC-generic-5-12" => Bytes[0x10, 0x85, 0xf2, 0xb2, 0x4a, 0x84, 0xff, 0x84, 0x9c, 0x48, 0xac, 0xa4],
+    "H2SPEC-generic-5-13" => Bytes[0x10, 0x85, 0xf2, 0xb2, 0x4a, 0x84, 0xff, 0x84, 0x9c, 0x48, 0xac, 0xa4],
+  }.each do |id, representation|
+    it_satisfies id, "accepts the HPACK representation of #{id}" do
+      response_on?(generic_hpack_answer(representation), 1).should be_true
+    end
+  end
+
+  it_satisfies "H2SPEC-generic-5-14", "accepts a dynamic table size update" do
+    response_on?(generic_hpack_answer(Bytes[0x3f, 0x61], prefix: true), 1).should be_true
+  end
+
+  it_satisfies "H2SPEC-generic-5-15", "accepts several dynamic table size updates" do
+    response_on?(generic_hpack_answer(Bytes[0x3f, 0x61, 0x3f, 0xe1, 0x1f], prefix: true), 1).should be_true
   end
 end

@@ -60,6 +60,25 @@ describe "scripts/vendor_into.rb" do
     end
   end
 
+  it "copies the http2 component: HTTP/2, HPACK and the core they use" do
+    destination = File.join(Dir.tempdir, "mica-vendor-into-#{Random::Secure.hex(8)}")
+    begin
+      exit_code, output = run_vendor_script("--commit", "HEAD", "--component", "http2", "--namespace", "Carrier",
+        "--destination", destination)
+      fail "vendor_into.rb failed: #{output}" unless exit_code == 0
+      File.read(File.join(destination, "mica", "http2", "connection.cr")).should contain("module Carrier::Mica::HTTP2")
+      File.read(File.join(destination, "mica", "hpack.cr")).should contain("module Carrier::Mica::HPACK")
+      File.exists?(File.join(destination, "mica", "core.cr")).should be_true
+      File.exists?(File.join(destination, "mica", "deflate.cr")).should be_false
+      File.read(File.join(destination, "MICA_VENDORED.json")).should contain(%("component": "http2"))
+      exit_code, output = run_vendor_script("--check", "--destination", destination)
+      output.should contain("files match")
+      exit_code.should eq(0)
+    ensure
+      FileUtils.rm_rf(destination)
+    end
+  end
+
   it "fails the check when a pinned file is edited" do
     with_a_vendored_copy do |destination|
       File.write(File.join(destination, "mica", "gzip.cr"), "# edited\n", mode: "a")

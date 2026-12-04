@@ -10,7 +10,7 @@ end
 
 describe Mica::HTTP2::Connection do
   describe "#initialize" do
-    it_satisfies "H2-9113-6.5-settings", "queues SETTINGS at once, raises the connection window, and expects SETTINGS first" do
+    it_satisfies "H2-CORE-6.5-settings", "queues SETTINGS at once, raises the connection window, and expects SETTINGS first" do
       connection = H2::Connection.new(H2::Role::Server, H2::ConnectionLimits::PUBLIC_SERVER)
       list_of_frames = C.frames_of(connection.data_to_send)
       settings = list_of_frames[0].as(H2::SettingsFrame)
@@ -194,7 +194,7 @@ describe Mica::HTTP2::Connection do
   end
 
   describe "SETTINGS (RFC 9113 section 6.5)" do
-    it_satisfies "H2-9113-6.5-settings", "acknowledges the peer's SETTINGS and reports ours once acknowledged" do
+    it_satisfies "H2-CORE-6.5-settings", "acknowledges the peer's SETTINGS and reports ours once acknowledged" do
       peer = Peer.new(handshake: false)
       peer.connection.data_to_send
       peer.send_bytes(H2::PREFACE)
@@ -213,7 +213,7 @@ describe Mica::HTTP2::Connection do
       peer.frames.should be_empty
     end
 
-    it_satisfies "H2-9113-6.5-settings", "applies a smaller table size and window we advertise only once acknowledged" do
+    it_satisfies "H2-CORE-6.5-settings", "applies a smaller table size and window we advertise only once acknowledged" do
       hpack = Mica::HPACK::DecodeLimits.custom(max_table_bytes: 0)
       peer = Peer.new(limits: limits(hpack_limits: hpack, initial_window_size: 100), handshake: false)
       peer.send_bytes(H2::PREFACE)
@@ -244,7 +244,7 @@ describe Mica::HTTP2::Connection do
       C.answer(peer, H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::EnablePush, 1_u32)])).should eq "ok"
     end
 
-    it_satisfies "H2-9113-6.5-settings", "resizes the encoder's table to the peer's SETTINGS_HEADER_TABLE_SIZE" do
+    it_satisfies "H2-CORE-6.5-settings", "resizes the encoder's table to the peer's SETTINGS_HEADER_TABLE_SIZE" do
       peer = Peer.new
       peer.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::HeaderTableSize, 0_u32)]))
       peer.request(1)
@@ -257,7 +257,7 @@ describe Mica::HTTP2::Connection do
   end
 
   describe "PING (RFC 9113 section 6.7)" do
-    it_satisfies "H2-9113-6.7-ping", "answers a PING with the same data and reports acknowledgments without answering" do
+    it_satisfies "H2-CORE-6.7-ping", "answers a PING with the same data and reports acknowledgments without answering" do
       peer = Peer.new
       events = peer.send(H2::PingFrame.new(0x0102030405060708_u64))
       events.first.as(H2::PingReceived).opaque.should eq Bytes[1, 2, 3, 4, 5, 6, 7, 8]
@@ -272,7 +272,7 @@ describe Mica::HTTP2::Connection do
   end
 
   describe "GOAWAY (RFC 9113 section 6.8)" do
-    it_satisfies "H2-9113-6.8-goaway", "drains in two phases: 2^31-1 first, then the last stream id, and streams finish" do
+    it_satisfies "H2-CORE-6.8-goaway", "drains in two phases: 2^31-1 first, then the last stream id, and streams finish" do
       peer = Peer.new
       peer.request(1, end_stream: false)
       connection = peer.connection
@@ -297,7 +297,7 @@ describe Mica::HTTP2::Connection do
       connection.closed?.should be_true
     end
 
-    it_satisfies "H2-9113-6.8-goaway", "ends at once on close with an error code, and reports the peer's GOAWAY" do
+    it_satisfies "H2-CORE-6.8-goaway", "ends at once on close with an error code, and reports the peer's GOAWAY" do
       peer = Peer.new
       peer.request(1)
       peer.connection.close(H2::ErrorCode::InternalError)
@@ -320,7 +320,7 @@ describe Mica::HTTP2::Connection do
       peer.connection.closed?.should be_true
     end
 
-    it_satisfies "H2-9113-6.8-goaway", "on a client, resets the streams above the server's last stream id as REFUSED_STREAM" do
+    it_satisfies "H2-CORE-6.8-goaway", "on a client, resets the streams above the server's last stream id as REFUSED_STREAM" do
       client = Peer.new(role: H2::Role::Client, limits: H2::ConnectionLimits::CLIENT)
       connection = client.connection
       connection.send_headers(1, C.request, end_stream: true)
@@ -446,7 +446,7 @@ describe Mica::HTTP2::Connection do
   end
 
   describe "header blocks" do
-    it_satisfies "H2-9113-6.10-continuation", "assembles a header block from HEADERS and CONTINUATION frames" do
+    it_satisfies "H2-CORE-6.10-continuation", "assembles a header block from HEADERS and CONTINUATION frames" do
       peer = Peer.new
       block = peer.block(C.request + [C.header("x-long", "v" * 100)])
       events = peer.send(H2::HeadersFrame.new(1_u32, block[0, 10], end_stream: true, end_headers: false),

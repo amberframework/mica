@@ -175,7 +175,7 @@ module HTTP2ConnectionFuzz
       connection.acknowledge_received_data(event.stream_id, event.flow_controlled_length)
     elsif event.is_a?(H2::WindowUpdated) && event.stream_id != 0
       window = connection.local_flow_control_window(event.stream_id)
-      connection.send_data(event.stream_id, Bytes.new(window)) if window > 0
+      connection.send_data(event.stream_id, Bytes.new(Math.min(window, 100_000))) if window > 0
     end
   rescue error : H2::ConnectionStateError
     # The stream ended between the event and the answer: expected.

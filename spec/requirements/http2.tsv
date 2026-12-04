@@ -35,15 +35,15 @@ H2-9113-5.1.1-ids	RFC 9113 5.1.1	Client streams take odd ids that only increase;
 H2-9113-5.1.2-concurrency	RFC 9113 5.1.2	A stream over our SETTINGS_MAX_CONCURRENT_STREAMS is refused with REFUSED_STREAM
 H2-9113-5.4-errors	RFC 9113 5.4	A connection error queues GOAWAY with the last peer stream id and returns ConnectionTerminated; later calls return no events and sending raises ConnectionClosedError
 H2-9113-4.3-compression	RFC 9113 4.3	A header block the HPACK decoder cannot read is a COMPRESSION_ERROR connection error
-H2-9113-6.5-settings	RFC 9113 6.5	SETTINGS is the peer's first frame and ours is queued at once; the peer's settings apply in order and are acknowledged; ours report SettingsAcknowledged, raises apply at once and cuts (table size, initial window) on acknowledgment
+H2-CORE-6.5-settings	RFC 9113 6.5	SETTINGS is the peer's first frame and ours is queued at once; the peer's settings apply in order and are acknowledged; ours report SettingsAcknowledged, raises apply at once and cuts (table size, initial window) on acknowledgment
 H2-9113-6.5.2-push	RFC 9113 6.5.2, 8.4	Push is off: PUSH_PROMISE is a PROTOCOL_ERROR connection error, and so is a server's SETTINGS_ENABLE_PUSH 1 at a client
-H2-9113-6.7-ping	RFC 9113 6.7	A PING is answered with an acknowledgment carrying the same 8 bytes; an acknowledgment is reported and not answered
-H2-9113-6.8-goaway	RFC 9113 6.8	Graceful drain sends GOAWAY 2^31-1, then the last stream id; later streams are ignored but decoded, open ones finish; an error code ends at once; the peer's GOAWAY is reported, unknown codes trigger nothing special, and our streams above its last id are REFUSED_STREAM
+H2-CORE-6.7-ping	RFC 9113 6.7	A PING is answered with an acknowledgment carrying the same 8 bytes; an acknowledgment is reported and not answered
+H2-CORE-6.8-goaway	RFC 9113 6.8	Graceful drain sends GOAWAY 2^31-1, then the last stream id; later streams are ignored but decoded, open ones finish; an error code ends at once; the peer's GOAWAY is reported, unknown codes trigger nothing special, and our streams above its last id are REFUSED_STREAM
 H2-9113-6.9-flow-data	RFC 9113 6.9	Received DATA, padding included, is charged to the stream and connection windows; over either is FLOW_CONTROL_ERROR (stream or connection); acknowledged bytes come back in WINDOW_UPDATE frames, padding at once, never more than arrived
 H2-9113-6.9-send	RFC 9113 6.9	send_data queues no more than the smaller of the stream and connection windows, split to the peer's SETTINGS_MAX_FRAME_SIZE
 H2-9113-6.9.1-overflow	RFC 9113 6.9.1	A WINDOW_UPDATE that takes a window over 2^31-1 is FLOW_CONTROL_ERROR: a connection error on stream 0, a stream error on a stream
 H2-9113-6.9.2-initial	RFC 9113 6.9.2	A SETTINGS_INITIAL_WINDOW_SIZE change adjusts every open stream's send window, which may go negative; past 2^31-1 is a FLOW_CONTROL_ERROR connection error
-H2-9113-6.10-continuation	RFC 9113 6.10	A header block is assembled from HEADERS and CONTINUATION frames; any other frame inside it, or a CONTINUATION outside one, is a PROTOCOL_ERROR connection error
+H2-CORE-6.10-continuation	RFC 9113 6.10	A header block is assembled from HEADERS and CONTINUATION frames; any other frame inside it, or a CONTINUATION outside one, is a PROTOCOL_ERROR connection error
 H2-9113-8.1-trailers	RFC 9113 8.1	A trailer block must end the stream and holds no pseudo-header fields; otherwise PROTOCOL_ERROR on the stream
 H2-9113-8.1.1-content-length	RFC 9113 8.1.1	content-length is a length (repeats must agree) and must equal the DATA bytes: more at any point, or fewer at END_STREAM, is a PROTOCOL_ERROR stream error
 H2-9113-8.2.1-names	RFC 9113 8.2.1	A field name is not empty and holds no 0x00-0x20, A-Z, 0x7f-0xff, nor a colon past its first byte

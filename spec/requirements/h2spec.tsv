@@ -2,10 +2,56 @@
 # commit 70ac2294010887f48b18e2d64f5cccd48421fad1; source tarball from
 # codeload.github.com, sha256
 # 791b995048c7e2a2895ed2c019eb9abe46015c3a7a6107cb9ea3f5e5f311da39), the
-# "http2" and "hpack" groups, numbered as h2spec numbers them. Each is
+# "generic", "http2" and "hpack" groups (44, 95 and 8: the 146 of a default
+# run plus http2/5.4.1/2, which h2spec runs only with --strict), numbered as
+# h2spec numbers them. Each is
 # replayed against Mica::HTTP2::Connection in spec/http2/h2spec_cases_spec.cr;
 # running h2spec itself over sockets is Amber's H2.4.
 # Format: id<TAB>section<TAB>summary.
+H2SPEC-generic-1-1	h2spec generic/1/1	Sends a client connection preface: The endpoint MUST accept client connection preface.
+H2SPEC-generic-2-1	h2spec generic/2/1	Sends a PRIORITY frame on idle stream: The endpoint MUST accept PRIORITY frame.
+H2SPEC-generic-2-2	h2spec generic/2/2	Sends a WINDOW_UPDATE frame on half-closed (remote) stream: The endpoint MUST accept WINDOW_UPDATE frame.
+H2SPEC-generic-2-3	h2spec generic/2/3	Sends a PRIORITY frame on half-closed (remote) stream: The endpoint MUST accept PRIORITY frame.
+H2SPEC-generic-2-4	h2spec generic/2/4	Sends a RST_STREAM frame on half-closed (remote) stream: The endpoint MUST accept RST_STREAM frame.
+H2SPEC-generic-2-5	h2spec generic/2/5	Sends a PRIORITY frame on closed stream: The endpoint MUST accept PRIORITY frame.
+H2SPEC-generic-3.1-1	h2spec generic/3.1/1	Sends a DATA frame: The endpoint MUST accept DATA frame.
+H2SPEC-generic-3.1-2	h2spec generic/3.1/2	Sends multiple DATA frames: The endpoint MUST accept multiple DATA frames.
+H2SPEC-generic-3.1-3	h2spec generic/3.1/3	Sends a DATA frame with padding: The endpoint MUST accept DATA frame with padding.
+H2SPEC-generic-3.2-1	h2spec generic/3.2/1	Sends a HEADERS frame: The endpoint MUST accept HEADERS frame.
+H2SPEC-generic-3.2-2	h2spec generic/3.2/2	Sends a HEADERS frame with padding: The endpoint MUST accept HEADERS frame with padding.
+H2SPEC-generic-3.2-3	h2spec generic/3.2/3	Sends a HEADERS frame with priority: The endpoint MUST accept HEADERS frame with priority.
+H2SPEC-generic-3.3-1	h2spec generic/3.3/1	Sends a PRIORITY frame with priority 1: The endpoint MUST accept PRIORITY frame with priority 1.
+H2SPEC-generic-3.3-2	h2spec generic/3.3/2	Sends a PRIORITY frame with priority 256: The endpoint MUST accept PRIORITY frame with priority 256.
+H2SPEC-generic-3.3-3	h2spec generic/3.3/3	Sends a PRIORITY frame with stream dependency: The endpoint MUST accept PRIORITY frame with stream dependency.
+H2SPEC-generic-3.3-4	h2spec generic/3.3/4	Sends a PRIORITY frame with exclusive: The endpoint MUST accept PRIORITY frame with exclusive.
+H2SPEC-generic-3.3-5	h2spec generic/3.3/5	Sends a PRIORITY frame for an idle stream, then send a HEADER frame for a lower stream ID: The endpoint MUST respond the HEADER frame.
+H2SPEC-generic-3.4-1	h2spec generic/3.4/1	Sends a RST_STREAM frame: The endpoint MUST accept RST_STREAM frame.
+H2SPEC-generic-3.5-1	h2spec generic/3.5/1	Sends a SETTINGS frame: The endpoint MUST accept SETTINGS frame.
+H2SPEC-generic-3.7-1	h2spec generic/3.7/1	Sends a PING frame: The endpoint MUST accept PING frame.
+H2SPEC-generic-3.8-1	h2spec generic/3.8/1	Sends a GOAWAY frame: The endpoint MUST accept GOAWAY frame.
+H2SPEC-generic-3.9-1	h2spec generic/3.9/1	Sends a WINDOW_UPDATE frame with stream ID 0: The endpoint MUST accept WINDOW_UPDATE frame.
+H2SPEC-generic-3.9-2	h2spec generic/3.9/2	Sends a WINDOW_UPDATE frame with stream ID 1: The endpoint MUST accept WINDOW_UPDATE frame.
+H2SPEC-generic-3.10-1	h2spec generic/3.10/1	Sends a CONTINUATION frame: The endpoint MUST accept CONTINUATION frame.
+H2SPEC-generic-3.10-2	h2spec generic/3.10/2	Sends multiple CONTINUATION frames: The endpoint MUST accept multiple CONTINUATION frames.
+H2SPEC-generic-4-1	h2spec generic/4/1	Sends a GET request: The endpoint MUST respond to the request.
+H2SPEC-generic-4-2	h2spec generic/4/2	Sends a HEAD request: The endpoint MUST respond to the request.
+H2SPEC-generic-4-3	h2spec generic/4/3	Sends a POST request: The endpoint MUST respond to the request.
+H2SPEC-generic-4-4	h2spec generic/4/4	Sends a POST request with trailers: The endpoint MUST respond to the request.
+H2SPEC-generic-5-1	h2spec generic/5/1	Sends a indexed header field representation: The endpoint MUST accept indexed header field representation
+H2SPEC-generic-5-2	h2spec generic/5/2	Sends a literal header field with incremental indexing - indexed name: The endpoint MUST accept literal header field with incremental indexing
+H2SPEC-generic-5-3	h2spec generic/5/3	Sends a literal header field with incremental indexing - indexed name (with Huffman coding): The endpoint MUST accept literal header field with incremental indexing
+H2SPEC-generic-5-4	h2spec generic/5/4	Sends a literal header field with incremental indexing - new name: The endpoint MUST accept literal header field with incremental indexing
+H2SPEC-generic-5-5	h2spec generic/5/5	Sends a literal header field with incremental indexing - new name (with Huffman coding): The endpoint MUST accept literal header field with incremental indexing
+H2SPEC-generic-5-6	h2spec generic/5/6	Sends a literal header field without indexing - indexed name: The endpoint MUST accept literal header field without indexing
+H2SPEC-generic-5-7	h2spec generic/5/7	Sends a literal header field without indexing - indexed name (with Huffman coding): The endpoint MUST accept literal header field without indexing
+H2SPEC-generic-5-8	h2spec generic/5/8	Sends a literal header field without indexing - new name: The endpoint MUST accept literal header field without indexing
+H2SPEC-generic-5-9	h2spec generic/5/9	Sends a literal header field without indexing - new name (huffman encoded): The endpoint MUST accept literal header field without indexing
+H2SPEC-generic-5-10	h2spec generic/5/10	Sends a literal header field never indexed - indexed name: The endpoint MUST accept literal header field never indexed
+H2SPEC-generic-5-11	h2spec generic/5/11	Sends a literal header field never indexed - indexed name (huffman encoded): The endpoint MUST accept literal header field never indexed
+H2SPEC-generic-5-12	h2spec generic/5/12	Sends a literal header field never indexed - new name: The endpoint MUST accept literal header field never indexed
+H2SPEC-generic-5-13	h2spec generic/5/13	Sends a literal header field never indexed - new name (huffman encoded): The endpoint MUST accept literal header field never indexed
+H2SPEC-generic-5-14	h2spec generic/5/14	Sends a dynamic table size update: The endpoint MUST accept dynamic table size update
+H2SPEC-generic-5-15	h2spec generic/5/15	Sends multiple dynamic table size update: The endpoint MUST accept multiple dynamic table size update
 H2SPEC-http2-3.5-1	h2spec http2/3.5/1	Sends client connection preface: The server connection preface MUST be the first frame the server sends in the HTTP/2 connection.
 H2SPEC-http2-3.5-2	h2spec http2/3.5/2	Sends invalid connection preface: The endpoint MUST terminate the TCP connection.
 H2SPEC-http2-4.1-1	h2spec http2/4.1/1	Sends a frame with unknown type: The endpoint MUST ignore and discard any frame that has a type that is unknown.
