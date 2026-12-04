@@ -160,7 +160,9 @@ end
   `ConnectionLimits#allows_extended_connect?` a server also takes an
   extended CONNECT (RFC 8441): `:protocol` on CONNECT only, with
   `:scheme`, `:path` and `:authority`; the stream then carries a tunnel
-  (a WebSocket, for `:protocol websocket`) as DATA both ways. The core
+  (a WebSocket, for `:protocol websocket`) as DATA both ways.
+  `Connection#allows_extended_connect?` is true on a server connection
+  whose limits allow it. The core
   counts DATA bytes against `content-length`. A malformed request becomes
   a PROTOCOL_ERROR stream reset and never a `RequestReceived`. Outgoing
   names are lowercased and connection-specific fields left out.
@@ -221,6 +223,7 @@ section 2.5).
 | `max_streams_per_connection` | 10,000 | 1,000,000 | 1,000,000 |
 | `max_outbound_queue_bytes` | 1,048,576 | 4,194,304 | 1,048,576 |
 | `abuse_window` / `abuse_window_frames` | 10 s / 100,000 | same | same |
+| `allows_extended_connect?` (SETTINGS_ENABLE_CONNECT_PROTOCOL) | `false` | `false` | `false` (ignored by a client) |
 
 How the core answers the attacks of plan section 2.4:
 
