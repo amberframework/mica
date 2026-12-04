@@ -502,7 +502,7 @@ module Mica::Deflate
       end
     {% end %}
 
-    {% if flag?(:x86_64) && compare_versions(Crystal::VERSION, "1.20.0") >= 0 %}
+    {% if flag?(:x86_64) && Core::ProcessorKernels::TARGET_FEATURE_ANNOTATION_AVAILABLE %}
       # :nodoc:
       #
       # The same loop compiled for AVX2, whose 256-bit registers sum twice
@@ -515,8 +515,9 @@ module Mica::Deflate
     {% elsif flag?(:x86_64) %}
       # :nodoc:
       #
-      # Crystal before 1.20.0 has no `TargetFeature` annotation, so there is
-      # no AVX2 build: this is the generic loop, and
+      # This compiler has no `TargetFeature` annotation
+      # (`Core::ProcessorKernels::TARGET_FEATURE_ANNOTATION_AVAILABLE`), so
+      # there is no AVX2 build: this is the generic loop, and
       # `Core::ProcessorKernels::HAS_AVX2` is false.
       def self.update_with_avx2(adler : UInt32, pointer : UInt8*, count : Int32) : UInt32
         update_generic(adler, pointer, count)

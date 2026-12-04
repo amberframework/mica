@@ -34,18 +34,27 @@ jobs:
         run: crystal spec
 
   spec-floor:
-    # The lowest Crystal that shard.yml declares. Keep this entry equal to
-    # that bound, so the declared range is compiled and tested rather than
-    # assumed. The compiler comes from its release tarball, checked by sha256.
-    name: spec (Crystal ${{ matrix.crystal_version }}, the declared floor)
+    # The lowest Crystal that shard.yml declares, and 1.20.0, the first
+    # with the TargetFeature annotation, where
+    # ProcessorKernels::TARGET_FEATURE_ANNOTATION_AVAILABLE turns true and
+    # the AVX2 build of Adler-32 is compiled. Keep the first entry equal to
+    # the declared bound, so the declared range is compiled and tested
+    # rather than assumed. Each compiler comes from its release tarball,
+    # checked by sha256.
+    name: spec (Crystal ${{ matrix.crystal_version }}, ${{ matrix.why }})
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         include:
           - crystal_version: 1.19.0
+            why: the declared floor
             crystal_tarball: crystal-1.19.0-1-linux-x86_64-bundled.tar.gz
             crystal_sha256: ad56c419748b9b289aff61e17c44ff56aebebb14c4798ea0592ebe0ae30a4845
+          - crystal_version: 1.20.0
+            why: the first with TargetFeature
+            crystal_tarball: crystal-1.20.0-1-linux-x86_64-bundled.tar.gz
+            crystal_sha256: 9f6fb0dd6b38daa22b6fba07342ff72390efe533639d181360793a218ca164c9
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Refresh the package index (the runner image's can point at removed packages)
