@@ -156,7 +156,11 @@ end
   control bytes, values without NUL, CR, LF or surrounding whitespace, no
   connection-specific fields, TE only `trailers`, pseudo-header fields
   first and once, `:method`, `:scheme` and an origin-form `:path` (or
-  CONNECT with `:authority` only), `host` equal to `:authority`. The core
+  CONNECT with `:authority` only), `host` equal to `:authority`. With
+  `ConnectionLimits#allows_extended_connect?` a server also takes an
+  extended CONNECT (RFC 8441): `:protocol` on CONNECT only, with
+  `:scheme`, `:path` and `:authority`; the stream then carries a tunnel
+  (a WebSocket, for `:protocol websocket`) as DATA both ways. The core
   counts DATA bytes against `content-length`. A malformed request becomes
   a PROTOCOL_ERROR stream reset and never a `RequestReceived`. Outgoing
   names are lowercased and connection-specific fields left out.
@@ -173,7 +177,10 @@ end
   smaller table or window) when the peer acknowledges it. The peer's
   settings apply in order and are acknowledged; a server's
   SETTINGS_ENABLE_PUSH 1 and any PUSH_PROMISE are PROTOCOL_ERROR (push is
-  off on both sides).
+  off on both sides). A server whose limits allow extended CONNECT sends
+  SETTINGS_ENABLE_CONNECT_PROTOCOL 1; a client sends `:protocol` only
+  once `peer_enable_connect_protocol?` is true, and a peer that turns it
+  from 1 back to 0 is a PROTOCOL_ERROR.
 - **Drain.** `close` with no arguments sends GOAWAY with 2^31-1; a second
   `close`, one round trip later (send a `ping` and wait for
   `PingAcknowledged`), sends the highest stream id the peer opened, and
