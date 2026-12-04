@@ -5,10 +5,10 @@
 - `HTTP2::Connection#receive_data` and `#data_to_send` take a block that
   reuses the core's buffers: the block form of `receive_data` yields the
   events instead of returning a new `Array` per call, and the block form of
-  `data_to_send` yields the queued bytes and then clears its outbound
-  buffer for the next frames instead of making a new `IO::Memory` per write
-  (a buffer grown past `Connection::RETAINED_BUFFER_BYTESIZE`, 16 KiB, is
-  let go). Header blocks are encoded into one reused buffer per connection
+  `data_to_send` yields the queued bytes from one of two outbound buffers
+  that it reuses in turn instead of making a new `IO::Memory` per write, so
+  frames queued from inside the block come out of the next call (a buffer
+  grown past `Connection::RETAINED_BUFFER_BYTESIZE`, 16 KiB, is let go). Header blocks are encoded into one reused buffer per connection
   instead of a new `IO::Memory` per block. The forms without a block are
   unchanged.
 

@@ -84,8 +84,11 @@ module Mica::HTTP2
     # `data_to_send`.
     @response_bytes_pending = 0_i64
     @events = [] of Event
-    # The list `receive_data` with a block fills next.
-    @spare_events = [] of Event
+    # The event list and the outbound buffer the block forms of
+    # `receive_data` and `data_to_send` fill next; nil while that list or
+    # buffer is in use.
+    @list_of_spare_events : Array(Event)? = [] of Event
+    @spare_outbound : IO::Memory? = nil
     # The header block being encoded, reused by `write_header_block`.
     @header_block = IO::Memory.new
 
@@ -153,18 +156,19 @@ module Mica::HTTP2
 
     # Feeds bytes read from the socket and yields the events they complete,
     # in order, as `#receive_data` returns them, without making a new list
-    # for each call. Events the block causes (by sending) come with the next
-    # call.
+    # for each call: the core keeps two lists and fills one while the block
+    # reads the other.
     def receive_data(bytes : Bytes, & : Event ->) : Nil
       return if @terminated
       parse_received(bytes)
       events = @events
-      @events = @spare_events
+      @events = @list_of_spare_events || [] of Event
+      @list_of_spare_events = nil
       begin
         events.each { |event| yield event }
       ensure
         events.clear
-        @spare_events = events
+        @list_of_spare_events = events
       end
     end
 
@@ -205,21 +209,25 @@ module Mica::HTTP2
 
     # Yields the bytes to write to the socket now, then forgets them; does
     # not yield when nothing is queued. The slice is valid only inside the
-    # block: the core reuses its buffer for the next frames, so a caller
-    # that writes or copies the bytes there makes no new buffer per write.
+    # block. The core keeps two outbound buffers: frames the block queues
+    # (it may call back into the connection) go to the other one and come
+    # out of the next call, and the yielded buffer is cleared for reuse, so
+    # a caller that writes or copies the bytes in the block makes no new
+    # buffer per write.
     def data_to_send(& : Bytes ->) : Nil
       return if @outbound.size == 0
-      bytes = @outbound.to_slice
+      taken = @outbound
+      @outbound = @spare_outbound || IO::Memory.new
+      @spare_outbound = nil
+      @response_bytes_pending = 0_i64
       begin
-        yield bytes
+        yield taken.to_slice
       ensure
-        @response_bytes_pending = 0_i64
-        # A buffer grown past `RETAINED_BUFFER_BYTESIZE` is let go, so a burst
-        # does not keep its memory for the life of the connection.
-        if bytes.size > RETAINED_BUFFER_BYTESIZE
-          @outbound = IO::Memory.new
-        else
-          @outbound.clear
+        # A buffer grown past `RETAINED_BUFFER_BYTESIZE` is let go, so a
+        # burst does not keep its memory for the life of the connection.
+        if taken.size <= RETAINED_BUFFER_BYTESIZE
+          taken.clear
+          @spare_outbound = taken
         end
       end
     end

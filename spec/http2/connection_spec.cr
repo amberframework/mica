@@ -628,57 +628,90 @@ describe Mica::HTTP2::Connection do
   end
 end
 
-describe "Mica::HTTP2::Connection with blocks" do
-  it_satisfies "H2-API-reuse", "yields the events and bytes the plain calls return, reusing one list and one outbound buffer" do
-    plain = ConnectionSpec::Peer.new
-    with_blocks = ConnectionSpec::Peer.new
-    plain.frames
-    with_blocks.frames
-    list_of_addresses = [] of UInt64
-    3.times do |index|
-      stream_id = 1 + index * 2
-      request = ConnectionSpec.bytes(plain.headers(stream_id))
-      expected = plain.connection.receive_data(request)
-      list_of_events = [] of Mica::HTTP2::Event
-      with_blocks.connection.receive_data(request) { |event| list_of_events << event }
-      list_of_events.should eq expected
-
-      plain.connection.send_headers(stream_id, ConnectionSpec.response + [ConnectionSpec.header("x-index", index.to_s)])
-      plain.connection.send_data(stream_id, "body".to_slice, end_stream: true)
-      with_blocks.connection.send_headers(stream_id, ConnectionSpec.response + [ConnectionSpec.header("x-index", index.to_s)])
-      with_blocks.connection.send_data(stream_id, "body".to_slice, end_stream: true)
-      expected_bytes = plain.connection.data_to_send
-      yielded = [] of Bytes
-      with_blocks.connection.data_to_send do |bytes|
-        yielded << bytes.dup
-        list_of_addresses << bytes.to_unsafe.address
+describe Mica::HTTP2::Connection do
+  describe "#receive_data" do
+    context "with a block" do
+      it_satisfies "H2-API-reuse", "yields the events the plain call returns, in order" do
+        plain = Peer.new
+        with_block = Peer.new
+        3.times do |index|
+          request = C.bytes(plain.headers(1 + index * 2))
+          expected = plain.connection.receive_data(request)
+          list_of_events = [] of H2::Event
+          with_block.connection.receive_data(request) { |event| list_of_events << event }
+          list_of_events.should eq expected
+        end
       end
-      yielded.should eq [expected_bytes]
-      with_blocks.connection.outbound_bytes.should eq 0
     end
-    list_of_addresses.uniq.size.should eq 1
-
-    count = 0
-    with_blocks.connection.data_to_send { count += 1 }
-    count.should eq 0
   end
 
-  it_satisfies "H2-API-reuse", "lets go of an outbound buffer grown past RETAINED_BUFFER_BYTESIZE" do
-    peer = ConnectionSpec::Peer.new
-    peer.frames
-    peer.request(1)
-    peer.frames
-    peer.connection.send_headers(1, ConnectionSpec.response)
-    # Within the default 65,535-byte windows; the core splits it into frames.
-    sent = peer.connection.send_data(1, Bytes.new(Mica::HTTP2::Connection::RETAINED_BUFFER_BYTESIZE + 1), end_stream: true)
-    sent.should eq Mica::HTTP2::Connection::RETAINED_BUFFER_BYTESIZE + 1
-    large_address = 0_u64
-    peer.connection.data_to_send { |bytes| large_address = bytes.to_unsafe.address }
-    peer.request(3)
-    peer.connection.send_headers(3, ConnectionSpec.response, end_stream: true)
-    small_address = 0_u64
-    peer.connection.data_to_send { |bytes| small_address = bytes.to_unsafe.address }
-    small_address.should_not eq 0_u64
-    small_address.should_not eq large_address
+  describe "#data_to_send" do
+    context "with a block" do
+      it_satisfies "H2-API-reuse", "yields the bytes the plain call returns and reuses two outbound buffers in turn" do
+        plain = Peer.new
+        with_block = Peer.new
+        plain.frames
+        with_block.frames
+        list_of_addresses = [] of UInt64
+        3.times do |index|
+          stream_id = 1 + index * 2
+          [plain, with_block].each do |peer|
+            peer.request(stream_id)
+            peer.connection.send_headers(stream_id, C.response + [C.header("x-index", index.to_s)])
+            peer.connection.send_data(stream_id, "body".to_slice, end_stream: true)
+          end
+          expected = plain.connection.data_to_send
+          list_of_yields = [] of Bytes
+          with_block.connection.data_to_send do |bytes|
+            list_of_yields << bytes.dup
+            list_of_addresses << bytes.to_unsafe.address
+          end
+          list_of_yields.should eq [expected]
+          with_block.connection.outbound_bytes.should eq 0
+        end
+        list_of_addresses.uniq.size.should eq 2
+        list_of_addresses[2].should eq list_of_addresses[0]
+
+        count = 0
+        with_block.connection.data_to_send { count += 1 }
+        count.should eq 0
+      end
+
+      it_satisfies "H2-API-reuse", "sends frames the block queues with the next call" do
+        peer = Peer.new
+        peer.frames
+        peer.request(1)
+        peer.connection.send_headers(1, C.response)
+        list_of_frames = [] of H2::Frame
+        peer.connection.data_to_send do |bytes|
+          # Called back from inside the block: the DATA frame must not be lost.
+          peer.connection.send_data(1, "late".to_slice, end_stream: true)
+          H2::FrameParser.new(limits: C::PEER_FRAME_LIMITS, expect_preface: false).feed(bytes) { |frame| list_of_frames << frame }
+        end
+        list_of_frames.map(&.type).should eq [H2::FrameType::Headers]
+        peer.frames.should eq [H2::DataFrame.new(1_u32, "late".to_slice, end_stream: true)]
+      end
+
+      it_satisfies "H2-API-reuse", "lets go of an outbound buffer grown past RETAINED_BUFFER_BYTESIZE" do
+        peer = Peer.new
+        peer.frames
+        peer.request(1)
+        peer.frames
+        peer.connection.send_headers(1, C.response)
+        # Within the default 65,535-byte windows; the core splits it into frames.
+        large = H2::Connection::RETAINED_BUFFER_BYTESIZE + 1
+        peer.connection.send_data(1, Bytes.new(large), end_stream: true).should eq large
+        list_of_addresses = [] of UInt64
+        peer.connection.data_to_send { |bytes| list_of_addresses << bytes.to_unsafe.address }
+        {3, 5}.each do |stream_id|
+          peer.request(stream_id)
+          peer.connection.send_headers(stream_id, C.response, end_stream: true)
+          peer.connection.data_to_send { |bytes| list_of_addresses << bytes.to_unsafe.address }
+        end
+        # The buffer of the large write would come back third if it were kept.
+        list_of_addresses.size.should eq 3
+        list_of_addresses[2].should_not eq list_of_addresses[0]
+      end
+    end
   end
 end
