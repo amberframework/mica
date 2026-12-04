@@ -1,12 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- `conformance/encoding/fetch_vectors.rb` checks each download's sha256 at
+  the URL that served it and moves to the next URL (the bminor/glibc
+  mirror for glibc files) when the bytes differ, so a 200 page that is not
+  the file no longer ends the run; it also retries on DNS failures
+  (`SocketError`) and malformed HTTP responses (`Net::HTTPBadResponse`).
+- The Crystal 1.20.0 check is written once, as
+  `Core::ProcessorKernels::TARGET_FEATURE_ANNOTATION_AVAILABLE`, which both
+  the AVX2 build of Adler-32 and `HAS_AVX2` read, and CI runs the whole
+  suite on Crystal 1.20.0 again beside the 1.19.0 floor and 1.21.0.
+- The 0.4.0 entry below no longer says that every codec is faster than
+  glibc iconv on Linux, and says what CI showed about the Crystal floor.
+
 ## 0.4.0 (2026-12-04)
 
 Adds the HTTP/2 connection core, exact decimals and money, and three more
 iconv encodings; makes the encodings, the YAML emitter and Brotli faster on
 Linux; picks the CRC-32 and Adler-32 kernels per processor at startup; and
-declares the lowest Crystal the whole spec suite passes on, so Amber and
-Grant can depend on Mica as a shard.
+declares Crystal 1.19.0, the lowest version CI tests, so Amber and Grant
+can depend on Mica as a shard.
 
 - `crystal:` in shard.yml is now `">= 1.19.0, < 2.0.0"` (it was
   `">= 1.21.0, < 2.0.0"`). CI runs the whole spec suite on Crystal 1.19.0,
@@ -28,9 +42,9 @@ Grant can depend on Mica as a shard.
 - `Mica::Decimal128`, `Mica::Currency` and `Mica::Money` (#46, below).
 - CP874, MACCYRILLIC and CP932 for `LabelRule::IconvCompatible` (#47,
   below).
-- Every `Mica::Encoding` codec is faster than glibc iconv on Linux: ASCII
-  runs by words, inline UTF-8 decoding, and table-driven encoders for the
-  CJK encodings. Two chunking bugs fixed on the way: the UTF-16 decoder's
+- `Mica::Encoding` closes the slower rows of the Linux comparison against
+  glibc iconv (#40 has the measurements): ASCII runs by words, inline
+  UTF-8 decoding, and table-driven encoders for the CJK encodings. Two chunking bugs fixed on the way: the UTF-16 decoder's
   offset after an unpaired lead surrogate split across calls (Fatal mode),
   and EUC-JP input ending inside `8F xx` leaving a reused decoder in JIS X
   0212 (#40).
@@ -53,7 +67,8 @@ Grant can depend on Mica as a shard.
   when sourceware.org refuses; the sha256 check is unchanged.
 - `Mica::VERSION` reads 0.4.0.
 
-The entries below give each change with its measurements.
+The entries below cover #47 and #46 in detail; the pull requests give the
+others' measurements.
 
 Adds CP874, MACCYRILLIC and CP932 for `LabelRule::IconvCompatible`, each
 converting exactly as glibc's iconv does (tables generated from glibc
