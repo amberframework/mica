@@ -384,6 +384,10 @@ describe "Mica::Deflate encoders, streaming" do
     it_satisfies "DEFLATE-ENC-MEMORY-bounded", "holds under 384 KiB for a level 9 stream of any size" do
       sink = DiscardingIO.new
       piece = EncoderSamples.text(65_536, 59)
+      # On AArch64, CRC-32's fold tables (16 KiB) are built once per
+      # process, the first time a long input is checksummed. Build them
+      # first, so what is measured is what each stream holds.
+      Mica::Deflate::CRC32.update(0_u32, piece)
       before = allocated_bytes_so_far
       writer = Mica::Gzip::Writer.new(sink, level: 9)
       writer.write(piece[0, 100])

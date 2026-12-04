@@ -1,7 +1,23 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 (2026-12-04)
 
+Release builds of programs that use CRC-32 on AArch64 (gzip, or
+`Mica::Deflate::CRC32` directly) compile faster and come out smaller, and
+the follow-ups to the 0.4.0 review.
+
+- The CRC-32 fold tables on AArch64 are built as `Slice`s instead of
+  4 KiB `StaticArray` return values. A `StaticArray` returned by value is
+  moved one element at a time in the IR, which gave `shift_tables` and the
+  four constants' initializers basic blocks of thousands of instructions
+  and seconds of instruction selection in every release build. On
+  m4-mini-02 (Apple M4, crystal-alpha 1.22.3), a release build of a small
+  gzip program went from 11.35-13.42 s (median 12.56 s) to 9.43-10.26 s
+  (median 9.98 s) over three alternating cold builds each, and the binary
+  from 1,246,456 to 1,178,920 bytes, with the same output and CRC-32. The
+  tables (16 KiB) now live on the heap, built once per process the first
+  time a long input is checksummed. The compiler fork carried this change
+  as crimson-knight/crystal 9bc18630d.
 - `conformance/encoding/fetch_vectors.rb` checks each download's sha256 at
   the URL that served it and moves to the next URL (the bminor/glibc
   mirror for glibc files) when the bytes differ, so a 200 page that is not
