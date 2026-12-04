@@ -1,10 +1,10 @@
-# HTTP/2 frames and HPACK
+# HTTP/2 frames, HPACK and the connection core
 
 `Mica::HTTP2` is the frame layer of HTTP/2 (RFC 9113) and `Mica::HPACK` its
 header compression (RFC 7541), in pure Crystal with no I/O. They are the
-parsing half of HTTP/2: Amber owns sockets, TLS, timers and scheduling, and
-the connection core (stream states, flow-control windows, abuse counters)
-comes next as milestone H2.3.
+parsing half of HTTP/2, and `Connection` is the sans-IO core on top of them
+(stream states, flow-control windows, abuse counters). Amber owns sockets,
+TLS, timers and scheduling.
 
 ## Frames
 
@@ -98,6 +98,160 @@ so the error can be a stream error (HTTP 431). Integers allow at most 5
 continuation octets and values up to 2^31-1; Huffman strings that contain
 EOS, pad with more than 7 bits or pad with anything but ones are rejected.
 
+## Connection core
+
+`Connection` is the sans-IO core of one HTTP/2 connection (milestone H2.3),
+shaped like Python's `h2`: bytes from the socket go in through
+`receive_data` and come out as events; the bytes to write come out of
+`data_to_send`. It keeps the stream states of RFC 9113 section 5.1,
+SETTINGS and their acknowledgments, both directions' flow-control windows,
+GOAWAY bookkeeping, one HPACK decoder and one encoder, and the abuse
+counters. It does no I/O, reads no clock and starts no fibers; Amber owns
+sockets, TLS, timers and scheduling.
+
+```crystal
+limits = Mica::HTTP2::ConnectionLimits::PUBLIC_SERVER
+connection = Mica::HTTP2::Connection.new(Mica::HTTP2::Role::Server, limits)
+socket.write(connection.data_to_send) # our SETTINGS and WINDOW_UPDATE
+
+loop do
+  read = socket.read(buffer)
+  break if read == 0
+  connection.receive_data(buffer[0, read]).each do |event|
+    case event
+    when Mica::HTTP2::RequestReceived
+      response = [Mica::HPACK::Header.new(":status", "200"), Mica::HPACK::Header.new("content-type", "text/plain")]
+      connection.send_headers(event.stream_id, response)
+      # Queues what the windows allow; send the rest after WindowUpdated.
+      connection.send_data(event.stream_id, "hello".to_slice, end_stream: true)
+    when Mica::HTTP2::DataReceived
+      # Credit the peer once the body bytes are consumed.
+      connection.acknowledge_received_data(event.stream_id, event.flow_controlled_length)
+    when Mica::HTTP2::ConnectionTerminated
+      # A connection error (ours, remote? false) or the peer's GOAWAY.
+    end
+  end
+  socket.write(connection.data_to_send)
+  break if connection.closed?
+end
+```
+
+- **Events** (structs under `Mica::HTTP2::Event`): `RequestReceived`,
+  `ResponseReceived` and `InformationalResponseReceived` (client side),
+  `DataReceived`, `TrailersReceived`, `StreamEnded` (the peer half-closed
+  the stream), `StreamReset`, `WindowUpdated`, `SettingsChanged`,
+  `SettingsAcknowledged`, `PingReceived`, `PingAcknowledged`,
+  `PriorityUpdated` (an RFC 9218 `priority` field) and
+  `ConnectionTerminated`.
+- **Errors from the peer never raise.** A stream error queues RST_STREAM
+  and returns `StreamReset` (`remote?` false). A connection error queues
+  GOAWAY with the RFC 9113 code and the last stream id, returns
+  `ConnectionTerminated`, and every later `receive_data` returns nothing.
+  The application's own mistakes (DATA on a closed stream, DATA before
+  HEADERS) raise `ConnectionStateError`, `StreamClosedError` or
+  `ConnectionClosedError`.
+- **Field rules.** Every header block is checked against RFC 9113 sections
+  8.2 and 8.3 before it becomes an event (`FieldRules`, public so an
+  HTTP/1.1 bridge can apply the same rules): lowercase names with no
+  control bytes, values without NUL, CR, LF or surrounding whitespace, no
+  connection-specific fields, TE only `trailers`, pseudo-header fields
+  first and once, `:method`, `:scheme` and an origin-form `:path` (or
+  CONNECT with `:authority` only), `host` equal to `:authority`. The core
+  counts DATA bytes against `content-length`. A malformed request becomes
+  a PROTOCOL_ERROR stream reset and never a `RequestReceived`. Outgoing
+  names are lowercased and connection-specific fields left out.
+- **Flow control.** `send_data` queues at most
+  `local_flow_control_window(stream_id)` bytes, split to the peer's
+  SETTINGS_MAX_FRAME_SIZE, and returns the count; the rest waits for
+  `WindowUpdated`. A SETTINGS_INITIAL_WINDOW_SIZE change moves every open
+  stream's window, below zero if need be. Received DATA (padding included)
+  is charged to the stream and the connection; `acknowledge_received_data`
+  returns the credit in WINDOW_UPDATE frames once half a window is
+  consumed, and the core returns padding and the bytes of reset streams
+  itself.
+- **SETTINGS.** Ours go out at once. A raise applies at once, a cut (a
+  smaller table or window) when the peer acknowledges it. The peer's
+  settings apply in order and are acknowledged; a server's
+  SETTINGS_ENABLE_PUSH 1 and any PUSH_PROMISE are PROTOCOL_ERROR (push is
+  off on both sides).
+- **Drain.** `close` with no arguments sends GOAWAY with 2^31-1; a second
+  `close`, one round trip later (send a `ping` and wait for
+  `PingAcknowledged`), sends the highest stream id the peer opened, and
+  later streams are ignored while open ones finish. `closed?` turns true
+  when we may close the connection: after a connection error, or once our
+  final GOAWAY is out and no stream is open. After the peer's GOAWAY the
+  peer closes, and frames it still sends are answered. `close(error_code)` ends the
+  connection at once.
+- **Clients.** `Role::Client` queues the preface, opens a request stream
+  with `send_headers(next_stream_id, request)`, keeps to the server's
+  SETTINGS_MAX_CONCURRENT_STREAMS, and reports the server's GOAWAY by
+  resetting our streams above its last id with REFUSED_STREAM, which are
+  safe to retry.
+- **Idle or stalled.** `partial_frame_buffered?` is true while the core holds
+  part of a frame (or of the preface) or a header block waits for
+  CONTINUATION. Some complete frames produce no event (PRIORITY, unknown
+  types, WINDOW_UPDATE on a closed stream); false means everything received
+  was handled, so a read timeout can tell an idle connection from one stuck
+  mid-frame.
+- **One owner.** A connection is not concurrency-safe: the reader and the
+  writers hold one lock, or are one fiber.
+
+### Connection limits
+
+`ConnectionLimits` is a required argument, with three presets (plan
+section 2.5).
+
+| Limit | `PUBLIC_SERVER` | `INTERNAL_SERVER` | `CLIENT` |
+|---|---|---|---|
+| `frame_limits`, `hpack_limits` | `PUBLIC_SERVER` | `INTERNAL_SERVER` | `CLIENT` |
+| `max_concurrent_streams` (SETTINGS) | 100 | 250 | 100 |
+| `initial_window_size` (SETTINGS, per stream) | 65,535 | 1,048,576 | 1,048,576 |
+| `connection_window_size` | 1,048,576 | 16,777,216 | 16,777,216 |
+| `max_header_list_bytes` (SETTINGS) | 16,384 | 65,536 | 65,536 |
+| `max_resets_per_window` | 200 | 1,000 | 200 |
+| `reset_ratio_floor` | 100 | 250 | 100 |
+| `max_control_frames_per_window` | 1,000 | 10,000 | 1,000 |
+| `max_streams_per_connection` | 10,000 | 1,000,000 | 1,000,000 |
+| `max_outbound_queue_bytes` | 1,048,576 | 4,194,304 | 1,048,576 |
+| `abuse_window` / `abuse_window_frames` | 10 s / 100,000 | same | same |
+
+How the core answers the attacks of plan section 2.4:
+
+| Attack | Answer |
+|---|---|
+| Rapid Reset (CVE-2023-44487) | The peer's RST_STREAM frames count per window; past `max_resets_per_window`, or past `reset_ratio_floor` while resets are over half the streams opened in the window, GOAWAY ENHANCE_YOUR_CALM |
+| MadeYouReset (CVE-2025-8671) | The resets the core sends for protocol errors count in the same window |
+| Control-frame floods (CVE-2019-9512, 9515, 9518) | PING, SETTINGS, PRIORITY and empty DATA frames past `max_control_frames_per_window`: GOAWAY ENHANCE_YOUR_CALM |
+| CONTINUATION flood (VU#421644) | `FrameLimits`: a header block past its byte or CONTINUATION limit is ENHANCE_YOUR_CALM |
+| HPACK bomb (CVE-2016-6581) | `HPACK::DecodeLimits`: a request header list past the limit is answered 431 and reset with NO_ERROR, the table kept in step; a block the table cannot survive is a connection error |
+| Unread answers (CVE-2019-9517) | Answers the core queues (acknowledgments, resets) past `max_outbound_queue_bytes` since the last `data_to_send`: ENHANCE_YOUR_CALM; `send_data` stops at the room left |
+| Endless connections | The stream that reaches `max_streams_per_connection` is announced as the last with a graceful GOAWAY |
+
+The core reads no clock, so a window ends after `abuse_window` of the time
+the caller passes to `tick(now_monotonic)`, or, until the first `tick`,
+after `abuse_window_frames` received frames. Resets the application asks
+for with `reset_stream` do not count. Timeouts (preface, SETTINGS
+acknowledgment, idle, PING) are the caller's.
+
+### Vendoring
+
+A library that cannot depend on the Mica shard carries a pinned copy of
+HTTP/2, HPACK and the core they use:
+
+```sh
+/usr/bin/ruby scripts/vendor_into.rb --commit COMMIT --component http2 --namespace Amber --destination ../amber/src/amber/vendor
+```
+
+and requires `"<destination>/mica/http2"` (`Amber::Mica::HTTP2::Connection`).
+One destination holds one copy, so a library that also carries the
+compression codecs lists both: `--component compression,http2`. The script
+runs `crystal tool format` on the renamed sources before pinning them
+(`MICA_CRYSTAL`, else `crystal-alpha`, else `crystal`), so the copy passes the
+carrier's format check. `MICA_VENDORED.json` records that formatter's command
+and `--version`; a re-run into the same destination with another formatter
+fails, so the pins never change from layout alone. Set `MICA_CRYSTAL` to the
+recorded compiler, or pass `--allow-formatter-change` to re-pin on purpose.
+
 ## Conformance, differential and fuzzing
 
 - RFC 7541 Appendix C: all 16 examples of C.2 to C.6 decode to their
@@ -110,8 +264,18 @@ EOS, pad with more than 7 bits or pad with anything but ones are rejected.
   stories decode back. `/usr/bin/ruby conformance/hpack/fetch_test_case.rb`
   fetches it (sha256 checked by the script and by the spec; CI fetches it).
   Pin: `spec/vectors/hpack/SOURCES.md`.
-- Requirement catalogs: `spec/requirements/http2.tsv` (frame codec) and
-  `spec/requirements/hpack.tsv`.
+- Requirement catalogs: `spec/requirements/http2.tsv` (frame codec and
+  connection core), `spec/requirements/hpack.tsv` and
+  `spec/requirements/h2spec.tsv`.
+- [h2spec](https://github.com/summerwind/h2spec) v2.6.0
+  (`70ac2294010887f48b18e2d64f5cccd48421fad1`): every case of its
+  `generic`, `http2` and `hpack` groups (44, 95 and 8: the 146 of a default
+  run plus the one `--strict` case) is replayed against the connection core
+  with the same frames and must get the answer h2spec accepts: the response, or
+  the RFC 9113 code as a stream or connection error (`spec/http2/h2spec_cases_spec.cr`).
+  Running h2spec itself over a socket belongs to Amber (H2.4).
+- Attack replays for each attack of plan section 2.4
+  (`spec/http2/attack_replay_spec.cr`).
 - Differential against nghttp2 1.71.0's HPACK, out of tree
   (`fuzz/hpack_nghttp2/build.sh` builds the library from its release
   tarball, checked by sha256, and `harness.c`; `fuzz/hpack_differential.cr`
@@ -120,6 +284,13 @@ EOS, pad with more than 7 bits or pad with anything but ones are rejected.
   (`decode`).
 - `fuzz/http2_campaign.cr`: random and mutated frame streams parsed at once
   and in random chunks, and random header blocks, with allocation bounds.
+- `fuzz/http2_connection_campaign.cr`: random request sequences (valid and
+  malformed requests, bodies, resets, window updates, settings, pings, some
+  bytes mutated) fed to a server connection at once and in random chunks,
+  which must give the same events and output, and again to a connection
+  whose application answers, acknowledges and resets, whose windows must
+  stay within bounds and whose closed streams must stay closed. The same
+  properties run with fixed seeds in `spec/http2/connection_property_spec.cr`.
 
 ```sh
 fuzz/hpack_nghttp2/build.sh /tmp/nghttp2
@@ -127,6 +298,8 @@ crystal-alpha build --release fuzz/hpack_differential.cr -o bin/hpack_differenti
 bin/hpack_differential /tmp/nghttp2/bin/hpack_nghttp2 encode 20261122 1000000
 crystal-alpha build --release fuzz/http2_campaign.cr -o bin/http2_campaign
 bin/http2_campaign 20261122 2000000
+crystal-alpha build --release fuzz/http2_connection_campaign.cr -o bin/http2_connection_campaign
+bin/http2_connection_campaign 20261203 2000000
 ```
 
 ## Speed

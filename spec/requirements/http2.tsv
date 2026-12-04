@@ -1,7 +1,9 @@
-# Requirements for Mica::HTTP2's frame codec (milestone H2.1): the frame
-# layer of RFC 9113 sections 3.4, 4, 6 and 7 (with the SETTINGS of RFC 8441
-# and RFC 9218), and the plan's limits. Stream states and flow-control
-# windows are H2.3. Format: id<TAB>section<TAB>summary.
+# Requirements for Mica::HTTP2: the frame codec (milestone H2.1, the frame
+# layer of RFC 9113 sections 3.4, 4, 6 and 7, with the SETTINGS of RFC 8441
+# and RFC 9218) and the connection core (milestone H2.3: stream states,
+# SETTINGS, flow control, GOAWAY, the section 8 field rules and the plan's
+# abuse limits). h2spec's cases are in h2spec.tsv.
+# Format: id<TAB>section<TAB>summary.
 H2-9113-3.4-preface	RFC 9113 3.4	A server parser accepts the 24-byte client preface in any chunking and rejects a mismatch at its first differing byte (PROTOCOL_ERROR, connection)
 H2-9113-4.1-frame-header	RFC 9113 4.1	The 9-byte header carries a 24-bit length, the type, the flags and a 31-bit stream identifier; the reserved bit is ignored on receipt and cleared on send
 H2-9113-4.1-unknown-type	RFC 9113 4.1, 5.5	Frames of unknown types are skipped
@@ -25,3 +27,44 @@ H2-API-round-trip	plan 2.6	Parsing a serialized frame gives the same frame, for 
 H2-API-trickle	plan 2.6	Bytes fed one at a time, or in random chunks, give the same frames and errors as the same bytes fed at once
 H2-API-errors	RFC 9113 5.4	A connection error sticks; after a stream error the parser goes on with the next frame
 H2-FUZZ	plan 2.6	Random and mutated frame streams only raise Mica errors and the parser holds at most one frame plus the last chunk
+H2-9113-5.1-states	RFC 9113 5.1	A stream moves idle, open, half-closed (remote or local), closed as HEADERS, END_STREAM and RST_STREAM go each way
+H2-9113-5.1-idle-frames	RFC 9113 5.1	DATA, RST_STREAM and WINDOW_UPDATE on an idle stream are PROTOCOL_ERROR connection errors; PRIORITY leaves it idle
+H2-9113-5.1-half-closed	RFC 9113 5.1	DATA and HEADERS on a half-closed (remote) stream are STREAM_CLOSED stream errors; WINDOW_UPDATE, PRIORITY and RST_STREAM are allowed
+H2-9113-5.1-closed	RFC 9113 5.1	A closed stream never reopens: after END_STREAM both ways HEADERS is a STREAM_CLOSED connection error, after the peer's RST_STREAM frames are STREAM_CLOSED stream errors, after ours frames in flight are ignored (DATA still charged to the connection window and returned)
+H2-9113-5.1.1-ids	RFC 9113 5.1.1	Client streams take odd ids that only increase; an even id or one below an earlier stream is a PROTOCOL_ERROR connection error, and skipped ids are closed
+H2-9113-5.1.2-concurrency	RFC 9113 5.1.2	A stream over our SETTINGS_MAX_CONCURRENT_STREAMS is refused with REFUSED_STREAM
+H2-9113-5.4-errors	RFC 9113 5.4	A connection error queues GOAWAY with the last peer stream id and returns ConnectionTerminated; later calls return no events and sending raises ConnectionClosedError
+H2-9113-4.3-compression	RFC 9113 4.3	A header block the HPACK decoder cannot read is a COMPRESSION_ERROR connection error
+H2-CORE-6.5-settings	RFC 9113 6.5	SETTINGS is the peer's first frame and ours is queued at once; the peer's settings apply in order and are acknowledged; ours report SettingsAcknowledged, raises apply at once and cuts (table size, initial window) on acknowledgment
+H2-9113-6.5.2-push	RFC 9113 6.5.2, 8.4	Push is off: PUSH_PROMISE is a PROTOCOL_ERROR connection error, and so is a server's SETTINGS_ENABLE_PUSH 1 at a client
+H2-CORE-6.7-ping	RFC 9113 6.7	A PING is answered with an acknowledgment carrying the same 8 bytes; an acknowledgment is reported and not answered
+H2-CORE-6.8-goaway	RFC 9113 6.8	Graceful drain sends GOAWAY 2^31-1, then the last stream id; later streams are ignored but decoded, open ones finish; an error code ends at once; the peer's GOAWAY is reported, unknown codes trigger nothing special, and our streams above its last id are REFUSED_STREAM
+H2-9113-6.9-flow-data	RFC 9113 6.9	Received DATA, padding included, is charged to the stream and connection windows; over either is FLOW_CONTROL_ERROR (stream or connection); acknowledged bytes come back in WINDOW_UPDATE frames, padding at once, never more than arrived
+H2-9113-6.9-send	RFC 9113 6.9	send_data queues no more than the smaller of the stream and connection windows, split to the peer's SETTINGS_MAX_FRAME_SIZE
+H2-9113-6.9.1-overflow	RFC 9113 6.9.1	A WINDOW_UPDATE that takes a window over 2^31-1 is FLOW_CONTROL_ERROR: a connection error on stream 0, a stream error on a stream
+H2-9113-6.9.2-initial	RFC 9113 6.9.2	A SETTINGS_INITIAL_WINDOW_SIZE change adjusts every open stream's send window, which may go negative; past 2^31-1 is a FLOW_CONTROL_ERROR connection error
+H2-CORE-6.10-continuation	RFC 9113 6.10	A header block is assembled from HEADERS and CONTINUATION frames; any other frame inside it, or a CONTINUATION outside one, is a PROTOCOL_ERROR connection error
+H2-9113-8.1-trailers	RFC 9113 8.1	A trailer block must end the stream and holds no pseudo-header fields; otherwise PROTOCOL_ERROR on the stream
+H2-9113-8.1.1-content-length	RFC 9113 8.1.1	content-length is a length (repeats must agree) and must equal the DATA bytes: more at any point, or fewer at END_STREAM, is a PROTOCOL_ERROR stream error
+H2-9113-8.2.1-names	RFC 9113 8.2.1	A field name is not empty and holds no 0x00-0x20, A-Z, 0x7f-0xff, nor a colon past its first byte
+H2-9113-8.2.1-values	RFC 9113 8.2.1	A field value holds no NUL, CR or LF and neither starts nor ends with SP or HTAB
+H2-9113-8.2.2-connection	RFC 9113 8.2.2	Connection-specific fields (connection, keep-alive, proxy-connection, transfer-encoding, upgrade) make a message malformed
+H2-9113-8.2.2-te	RFC 9113 8.2.2	TE is allowed only with the value trailers
+H2-9113-8.3-pseudo-order	RFC 9113 8.3	Pseudo-header fields come before regular ones, once each, and only those defined for the message (a request carries no :status)
+H2-9113-8.3.1-required	RFC 9113 8.3.1	A request carries :method, :scheme and :path
+H2-9113-8.3.1-path	RFC 9113 8.3.1	For http and https, :path is not empty and is origin-form, or * for OPTIONS
+H2-9113-8.3.1-authority-host	RFC 9113 8.3.1	host agrees with :authority (case-insensitively) and :authority carries no userinfo
+H2-9113-8.3.2-status	RFC 9113 8.3.2	A response carries one three-digit :status and no request pseudo-header fields; 1xx responses come before the final one and do not end the stream
+H2-9113-8.5-connect	RFC 9113 8.5	CONNECT carries :method and :authority and neither :scheme nor :path
+H2-9218-priority	RFC 9218 4	A request's priority field is reported as urgency (0-7, default 3) and incremental, ignoring unknown members
+H2-API-send	contract	send_headers sends informational, final and trailer blocks (lowercase names, no connection-specific fields), long blocks split into CONTINUATION; misuse raises ConnectionStateError
+H2-API-client	contract	A client connection queues the preface, opens odd streams in order within the server's SETTINGS_MAX_CONCURRENT_STREAMS, and reads responses with their checks
+H2-ATTACK-rapid-reset	plan 2.4, CVE-2023-44487	Peer resets past max_resets_per_window, or past reset_ratio_floor and half the streams opened in the window, end the connection with ENHANCE_YOUR_CALM; windows follow tick or the frame count
+H2-ATTACK-made-you-reset	plan 2.4, CVE-2025-8671	Resets the core sends for protocol errors count in the same window as the peer's
+H2-ATTACK-control-flood	plan 2.4, CVE-2019-9512/9515/9518	PING, SETTINGS, PRIORITY and empty DATA frames past max_control_frames_per_window end the connection with ENHANCE_YOUR_CALM
+H2-ATTACK-continuation-flood	plan 2.4, VU#421644	A header block past max_continuation_frames or max_header_block_bytes ends the connection with ENHANCE_YOUR_CALM
+H2-ATTACK-hpack-bomb	plan 2.4, CVE-2016-6581	A request header list that decodes past the limit is answered 431 and reset with NO_ERROR, the table kept in step; a block the table cannot survive ends the connection
+H2-ATTACK-outbound-queue	plan 2.4, CVE-2019-9517	Answers the peer leaves unread past max_outbound_queue_bytes end the connection with ENHANCE_YOUR_CALM; send_data stops at the room left
+H2-ATTACK-stream-lifetime	plan 2.5	The stream that reaches max_streams_per_connection is the last: a graceful GOAWAY names it and later streams are ignored
+H2-CORE-PROPERTY	plan 2.6	Random valid and mutated frame sequences fed in random chunks never raise, give the same events and output as whole feeding, keep every window within bounds, and never reopen a closed stream
+H2-API-partial-frame	contract	partial_frame_buffered? is true while part of the preface or a frame, or a header block waiting for CONTINUATION, is held, and false once every byte was handled, including frames that produce no event

@@ -45,4 +45,22 @@ module Mica::HTTP2
       true
     end
   end
+
+  # Raised when the application asks a `Connection` for something the
+  # connection's or a stream's state does not allow, such as DATA on a
+  # stream that is closed or before its HEADERS. Peer behavior never raises
+  # it: `Connection#receive_data` turns that into events.
+  class ConnectionStateError < Mica::Error
+  end
+
+  # Raised when the application sends on a stream that is closed (reset by
+  # either side, or ended in our direction) or was never opened.
+  class StreamClosedError < ConnectionStateError
+  end
+
+  # Raised when the application sends on a connection that ended with an
+  # error (ours or the peer's), or opens a stream after either side sent
+  # GOAWAY.
+  class ConnectionClosedError < ConnectionStateError
+  end
 end
