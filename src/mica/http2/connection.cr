@@ -54,11 +54,18 @@ module Mica::HTTP2
     # let go after use.
     RETAINED_EVENT_COUNT = 64
 
-    # The most bytes of reused buffers an idle connection keeps: three
-    # buffers of `RETAINED_BUFFER_BYTESIZE` and two event lists (the one
-    # being filled and the spare) with room for `RETAINED_EVENT_COUNT`
-    # events each.
-    MAX_RETAINED_BYTESIZE = 3 * RETAINED_BUFFER_BYTESIZE + 2 * RETAINED_EVENT_COUNT * sizeof(Event)
+    # The most bytes of reused buffers a connection keeps between calls,
+    # with frames of at most the default SETTINGS_MAX_FRAME_SIZE (16,384,
+    # which every `ConnectionLimits` preset advertises): three buffers of
+    # `RETAINED_BUFFER_BYTESIZE`, two event lists (the one being filled
+    # and the spare) with room for `RETAINED_EVENT_COUNT` events each, and
+    # the frame parser's buffer. The parser keeps none once every read held
+    # whole frames, at most `FrameParser::RETAINED_BUFFER_BYTESIZE` after
+    # small frames that arrived in pieces, and while a frame is still
+    # arriving, that one frame: up to `FRAME_HEADER_SIZE` +
+    # `DEFAULT_MAX_FRAME_SIZE` (16,393) bytes. Limits that allow larger
+    # frames raise the parser's share to one frame of their size.
+    MAX_RETAINED_BYTESIZE = 3 * RETAINED_BUFFER_BYTESIZE + 2 * RETAINED_EVENT_COUNT * sizeof(Event) + FRAME_HEADER_SIZE + DEFAULT_MAX_FRAME_SIZE
 
     # The largest dynamic table our HPACK encoder keeps, whatever larger
     # SETTINGS_HEADER_TABLE_SIZE the peer allows.
@@ -204,27 +211,30 @@ module Mica::HTTP2
     end
 
     private def parse_received(bytes : Bytes) : Nil
-      @parser.feed(bytes)
-      until @terminated
-        frame = begin
-          @parser.next_frame
-        rescue error : FrameLimitError
-          connection_error(error.error_code, error.detail)
-          break
-        rescue error : FrameError
-          if error.connection_error?
+      # Parsed where they lie: every frame is handled (a header block decoded,
+      # or a partial one copied) before the parser lets go of *bytes*.
+      @parser.feed_in_place(bytes) do
+        until @terminated
+          frame = begin
+            @parser.next_frame
+          rescue error : FrameLimitError
             connection_error(error.error_code, error.detail)
             break
+          rescue error : FrameError
+            if error.connection_error?
+              connection_error(error.error_code, error.detail)
+              break
+            end
+            count_frame
+            handle_frame_stream_error(error)
+            check_response_bytes
+            next
           end
+          break unless frame
           count_frame
-          handle_frame_stream_error(error)
+          handle_frame(frame)
           check_response_bytes
-          next
         end
-        break unless frame
-        count_frame
-        handle_frame(frame)
-        check_response_bytes
       end
     end
 
@@ -266,9 +276,10 @@ module Mica::HTTP2
     # :nodoc:
     #
     # Returns the capacity, in bytes, of the buffers and event list the
-    # core keeps for reuse; at most `MAX_RETAINED_BYTESIZE` between calls.
+    # core keeps for reuse; at most `#max_retained_bytesize` between calls
+    # on an open connection.
     def retained_bytesize : Int32
-      bytesize = @outbound.@capacity + @header_block.@capacity
+      bytesize = @outbound.@capacity + @header_block.@capacity + @parser.retained_bytesize
       if spare_outbound = @spare_outbound
         bytesize += spare_outbound.@capacity
       end
@@ -277,6 +288,16 @@ module Mica::HTTP2
         bytesize += list_of_spare_events.@capacity * sizeof(Event)
       end
       bytesize
+    end
+
+    # :nodoc:
+    #
+    # Returns the most bytes `#retained_bytesize` reaches between calls on
+    # an open connection with these limits: `MAX_RETAINED_BYTESIZE` with
+    # the default SETTINGS_MAX_FRAME_SIZE, more when the limits allow larger
+    # frames.
+    def max_retained_bytesize : Int32
+      3 * RETAINED_BUFFER_BYTESIZE + 2 * RETAINED_EVENT_COUNT * sizeof(Event) + @parser.max_retained_bytesize
     end
 
     # Returns the number of bytes `data_to_send` would return.

@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+`Mica::HTTP2::Connection` parses each read where it lies instead of
+copying it into the frame parser first, so a connection whose reads hold
+whole frames keeps no parser buffer at all, and one receiving a frame in
+pieces keeps that one frame.
+
+- `HTTP2::FrameParser#feed_in_place(bytes, &)` is new: inside its block,
+  `#next_frame` returns the frames *bytes* complete, viewing *bytes*
+  themselves. Frames, and field blocks lent with `lends_field_blocks`, are
+  valid only inside the block; when it returns (or raises) the bytes of a
+  frame still incomplete are copied into the parser's own buffer, so the
+  caller may reuse *bytes* afterward. When a frame already waits for more
+  bytes, only the bytes that complete it are copied and the rest of the
+  chunk is parsed in place. The parser's buffer is sized to the one frame
+  it waits for (at most `FRAME_HEADER_SIZE` + `FrameLimits#max_frame_size`
+  bytes, 16,393 with the default), not grown by doubling, and `#feed`
+  is unchanged. `HTTP2::Connection#receive_data` uses it.
+- `HTTP2::FrameParser::RETAINED_BUFFER_BYTESIZE` (4,096) is new: a drained
+  parser buffer larger than it is let go. A parser no longer allocates a
+  16,393-byte buffer when it is made.
+- `HTTP2::Connection::MAX_RETAINED_BYTESIZE` changes from 18,432 to 34,825
+  bytes (34 KiB): three outbound and header-block buffers of 4 KiB, two
+  event lists, and now the frame parser's buffer, which holds at most one
+  16,393-byte frame while that frame arrives in pieces (with the default
+  SETTINGS_MAX_FRAME_SIZE every preset advertises). It is the bound between
+  calls on an open connection, the parser's buffer included. With no frame
+  in progress the parser keeps at most 4,096 bytes, so the connection
+  keeps at most 22,528; 0.6.0 counted 18,432 but left out the parser's
+  16,393-byte buffer, which it always kept.
+- `HTTP2::GoawayFrame#debug_data`, like every DATA and PUSH_PROMISE
+  payload, is the frame's own copy, so a `ConnectionTerminated` event's
+  `additional_data` keeps the peer's debug data after the read it came in
+  is reused.
+
 ## 0.6.0 (2026-12-05)
 
 `Mica::HTTP2::Connection` costs less per request. Block forms of
