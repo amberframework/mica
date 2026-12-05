@@ -6,9 +6,11 @@
 `receive_data` and `data_to_send` reuse the core's event lists and
 outbound buffers, keeping at most 18 KiB on an idle connection. A
 connection that serves one stream at a time reuses the closed stream's
-object, decodes header blocks without copying them, and checks each
-header field's syntax once per connection instead of once per request.
-The forms without a block, and every existing behavior, are unchanged.
+object. Every connection decodes a header block straight from the
+parser's buffer when it arrives in one frame, and checks the syntax of a
+field taken from an HPACK table once per connection instead of once per
+request; a literal field is still checked every time. The forms without
+a block, and every existing behavior, are unchanged.
 
 - `HTTP2::Connection#receive_data` and `#data_to_send` take a block that
   reuses the core's buffers: the block form of `receive_data` yields the
