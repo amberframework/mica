@@ -161,30 +161,13 @@ module Mica::HTTP2
     end
 
     # Returns the rule of section 8.2.1 that *header*'s name or value
-    # breaks, or nil. A name is not empty, holds no byte in 0x00 to 0x20,
-    # 'A' to 'Z' or 0x7f to 0xff, and holds a colon only as the first byte
-    # of a pseudo-header field. A value holds no NUL, CR or LF and neither
-    # starts nor ends with a space or tab.
+    # breaks, or nil (`HPACK::Header#syntax_violation`). A field marked
+    # `HPACK::Header#known_well_formed?` (one taken from the static table, or
+    # from the dynamic table after it was checked on the way in) is not
+    # scanned again; a literal field is scanned in full.
     def self.field_violation(header : HPACK::Header) : String?
-      name = header.name
-      return "Empty field name" if name.empty?
-      name.to_slice.each_with_index do |byte, index|
-        if byte <= 0x20 || (0x41 <= byte <= 0x5a) || byte >= 0x7f || (byte == 0x3a && index > 0)
-          return "Field name #{name.inspect} holds byte 0x#{byte.to_s(16).rjust(2, '0')}"
-        end
-      end
-      value = header.value.to_slice
-      value.each do |byte|
-        return "Field #{name} has a NUL, CR or LF in its value" if byte == 0 || byte == 0x0a || byte == 0x0d
-      end
-      unless value.empty?
-        first = value[0]
-        last = value[value.size - 1]
-        if first == 0x20 || first == 0x09 || last == 0x20 || last == 0x09
-          return "Field #{name} value starts or ends with whitespace"
-        end
-      end
-      nil
+      return nil if header.known_well_formed?
+      header.syntax_violation
     end
 
     # Returns the rule of section 8.2.2 a regular field breaks, or nil:
@@ -200,14 +183,34 @@ module Mica::HTTP2
     # Parses a `content-length` value, which may repeat one length in a
     # comma-separated list (RFC 9110, section 8.6), and merges it with an
     # earlier one. Returns nil when it is not a length or disagrees.
+    #
+    # Reads the bytes in place, making no substring.
     def self.merge_content_length(earlier : Int64?, value : String) : Int64?
       length = earlier
-      value.split(',') do |part|
-        digits = part.strip(' ')
-        return nil if digits.empty? || digits.size > 18 || !digits.each_char.all?(&.ascii_number?)
-        parsed = digits.to_i64
+      bytes = value.to_slice
+      part_start = 0
+      loop do
+        part_end = bytes.index(','.ord.to_u8, part_start) || bytes.size
+        digits_start = part_start
+        digits_end = part_end
+        while digits_start < digits_end && bytes[digits_start] == ' '.ord
+          digits_start += 1
+        end
+        while digits_end > digits_start && bytes[digits_end - 1] == ' '.ord
+          digits_end -= 1
+        end
+        digit_count = digits_end - digits_start
+        return nil if digit_count == 0 || digit_count > 18
+        parsed = 0_i64
+        (digits_start...digits_end).each do |index|
+          byte = bytes[index]
+          return nil unless '0'.ord <= byte <= '9'.ord
+          parsed = parsed * 10 + (byte - '0'.ord)
+        end
         return nil if length && length != parsed
         length = parsed
+        break if part_end == bytes.size
+        part_start = part_end + 1
       end
       length
     end

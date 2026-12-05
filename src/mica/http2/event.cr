@@ -42,6 +42,9 @@ module Mica::HTTP2
   # padding too; pass it (or `data.size`) to
   # `Connection#acknowledge_received_data` once the bytes are consumed. The
   # core credits the padding itself and never credits more than arrived.
+  #
+  # *data* is the event's own copy: it stays valid, and unchanged, after
+  # the core reads more bytes, so a receiver may keep it without copying.
   struct DataReceived < Event
     getter stream_id : Int32
     getter data : Bytes

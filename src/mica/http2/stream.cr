@@ -43,6 +43,19 @@ module Mica::HTTP2
     def initialize(@id : Int32, @state : StreamState, @send_window : Int64, @receive_window : Int64)
     end
 
+    # Sets this closed stream up as a new stream *id*, every field as
+    # `.new` leaves it, so the connection reuses the object.
+    def reopen(@id : Int32, @state : StreamState, @send_window : Int64, @receive_window : Int64) : Nil
+      @unacknowledged_bytes = 0_i64
+      @pending_credit = 0_i64
+      @expected_content_length = nil
+      @received_content_bytes = 0_i64
+      @final_headers_received = false
+      @final_headers_sent = false
+      @content_length_unchecked = false
+      @request_method = nil
+    end
+
     # Returns true while the peer may still send on the stream.
     def remote_open? : Bool
       @state.open? || @state.half_closed_local?

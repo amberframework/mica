@@ -111,6 +111,9 @@ module Mica::HPACK
           charge(position - start, start)
         elsif first >= 0x40
           header, position = read_literal(block, position, 6, start)
+          # Scanned once here, so a later block that names the entry by
+          # index is not scanned again (`Header#known_well_formed?`).
+          header = header.with_syntax_checked
           @table.add(header)
         elsif first >= 0x20
           unless at_block_start

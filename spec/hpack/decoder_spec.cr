@@ -59,6 +59,24 @@ describe Mica::HPACK::PrefixInteger do
 end
 
 describe Mica::HPACK::Decoder do
+  it_satisfies "HPACK-7541-6.2.1-incremental-indexing", "marks static entries and checked dynamic entries known well-formed, never a malformed one or a literal" do
+    decoder = HPACKSpec.decoder
+    decoder.decode(Bytes[0x82]).first.known_well_formed?.should be_true
+    Mica::HPACK::StaticTable::ENTRIES.each do |entry|
+      entry.syntax_violation.should be_nil
+      entry.known_well_formed?.should be_true
+    end
+    decoder.decode(indexed_literal("x-good", "v")).first.known_well_formed?.should be_true
+    decoder.decode(Bytes[0xbe]).first.known_well_formed?.should be_true
+    decoder.decode(indexed_literal("x-bad", " v")).first.known_well_formed?.should be_false
+    decoder.decode(Bytes[0xbe]).first.known_well_formed?.should be_false
+    # A literal without indexing, new name "x" and value "y".
+    decoder.decode(Bytes[0x00, 0x01, 0x78, 0x01, 0x79]).first.known_well_formed?.should be_false
+    # The mark is a cache, not part of the field.
+    Header.new("a", "b").should eq Header.new("a", "b").with_syntax_checked
+    Header.new("a", "b").hash.should eq Header.new("a", "b").with_syntax_checked.hash
+  end
+
   it_satisfies "HPACK-7541-2.3.1-static-table", "answers every static index" do
     decoder = HPACKSpec.decoder
     (1..61).each do |index|

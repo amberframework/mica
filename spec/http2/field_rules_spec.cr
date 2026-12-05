@@ -39,6 +39,27 @@ describe Mica::HTTP2::FieldRules do
     end
   end
 
+  describe "with a field taken from an HPACK table" do
+    it_satisfies "H2-9113-8.2.1-values", "scans a marked field again once copy_with changes its name or value" do
+      marked = Mica::HPACK::StaticTable[2]
+      marked.known_well_formed?.should be_true
+      Rules.field_violation(marked).should be_nil
+      list_of_copies = [marked.copy_with(value: "GET\r\nx: y"), marked.copy_with(name: "Bad Name"), marked.copy_with(value: " v")]
+      list_of_copies.each do |copy|
+        copy.known_well_formed?.should be_false
+        Rules.field_violation(copy).should_not be_nil
+      end
+    end
+
+    it_satisfies "H2-9113-8.2.1-values", "refuses a malformed literal, and again when a later request names it by index" do
+      peer = C::Peer.new
+      list = request_with({"x-bad", " v"})
+      C.answer(peer, peer.headers(1, list)).should eq "stream 1 ProtocolError"
+      # The peer's encoder indexed the field, so this block names it by index.
+      C.answer(peer, peer.headers(3, list)).should eq "stream 3 ProtocolError"
+    end
+  end
+
   describe ".check_request" do
     it_satisfies "H2-9113-8.2.2-connection", "rejects every connection-specific field" do
       Rules::CONNECTION_SPECIFIC_NAMES.each do |name|

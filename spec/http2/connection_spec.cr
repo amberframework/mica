@@ -772,6 +772,42 @@ describe Mica::HTTP2::Connection do
           peer.connection.data_to_send { }
           peer.connection.receive_data(C.bytes(peer.headers(301 + index * 2))) { }
         end
+        # The small exchanges after the burst keep less than one buffer's
+        # worth in all, so this also fails if the 8 KiB header block's
+        # buffer were kept.
+        peer.connection.retained_bytesize.should be <= H2::Connection::RETAINED_BUFFER_BYTESIZE
+      end
+
+      it_satisfies "H2-API-reuse", "keeps at most MAX_RETAINED_BYTESIZE when every kept buffer and both event lists are full" do
+        peer = Peer.new
+        peer.frames
+        # Reads of 64 events (32 requests, each RequestReceived and
+        # StreamEnded) grow a list past room for RETAINED_EVENT_COUNT, so
+        # it is let go; reads of 48 events then leave both lists as full as
+        # a kept list gets. Each read's streams are answered and closed,
+        # except the last two, which carry the large responses below.
+        next_stream_id = 1
+        list_of_open_streams = [] of Int32
+        {64, 64, 48, 48}.each_with_index do |event_count, read_index|
+          burst = IO::Memory.new
+          list_of_stream_ids = Array.new(event_count // 2) { |offset| next_stream_id + offset * 2 }
+          next_stream_id += event_count
+          list_of_stream_ids.each { |stream_id| burst.write(C.bytes(peer.headers(stream_id))) }
+          events_seen = 0
+          peer.connection.receive_data(burst.to_slice) { events_seen += 1 }
+          events_seen.should eq event_count
+          list_of_open_streams = list_of_stream_ids.pop(2) if read_index == 3
+          list_of_stream_ids.each { |stream_id| peer.connection.send_headers(stream_id, C.response, end_stream: true) }
+          peer.connection.data_to_send { }
+        end
+        # Two flushes of about 4 KB (header values differ, so neither is
+        # sent as an index), so both outbound buffers and the header block
+        # buffer grow to RETAINED_BUFFER_BYTESIZE.
+        list_of_open_streams.zip({'y', 'z'}) do |stream_id, filler|
+          peer.connection.send_headers(stream_id, C.response + [C.header("x-large", filler.to_s * 3_000)])
+          peer.connection.send_data(stream_id, Bytes.new(1_000), end_stream: true)
+          peer.connection.data_to_send { }
+        end
         peer.connection.retained_bytesize.should be <= H2::Connection::MAX_RETAINED_BYTESIZE
       end
     end
