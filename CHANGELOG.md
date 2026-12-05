@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-05)
 
 `Mica::HTTP2::Connection` parses each read where it lies instead of
 copying it into the frame parser first, so a connection whose reads hold
@@ -34,6 +34,8 @@ pieces keeps that one frame.
   payload, is the frame's own copy, so a `ConnectionTerminated` event's
   `additional_data` keeps the peer's debug data after the read it came in
   is reused.
+
+- `Mica::VERSION` reads 0.7.0.
 
 ## 0.6.0 (2026-12-05)
 
