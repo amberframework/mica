@@ -154,7 +154,7 @@ end
   the default SETTINGS_MAX_FRAME_SIZE (16,384, every preset's), and lets
   a buffer past `FrameParser::RETAINED_BUFFER_BYTESIZE` (4 KiB) go once
   the frame is parsed. A connection therefore holds at most
-  `Connection::MAX_RETAINED_BYTESIZE` (34,825 bytes, 34 KiB) of them
+  `Connection::MAX_RETAINED_BYTESIZE` (34,822 bytes, 34 KiB) of them
   between calls, however large a burst it sent or read before; limits
   that allow larger frames raise the parser's share to one frame of
   their size. A server that answers one small

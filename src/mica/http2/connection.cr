@@ -46,8 +46,11 @@ module Mica::HTTP2
     # three such buffers (two outbound, one header block) between calls,
     # so an idle connection holds at most `MAX_RETAINED_BYTESIZE` of them:
     # enough for the small responses a busy server sends one per read,
-    # while a burst's large buffers go back to the collector.
-    RETAINED_BUFFER_BYTESIZE = 4_096
+    # while a burst's large buffers go back to the collector. It is a byte
+    # under the collector's 4 KiB page: Boehm GC adds a byte to every
+    # object, so a 4,096-byte buffer takes two pages and a 4,095-byte one
+    # takes one.
+    RETAINED_BUFFER_BYTESIZE = 4_095
 
     # The most events an event list the core keeps for reuse has room for;
     # one whose capacity grew past it (a burst of frames in one read) is
@@ -264,13 +267,46 @@ module Mica::HTTP2
       begin
         yield taken.to_slice
       ensure
-        # A buffer grown past `RETAINED_BUFFER_BYTESIZE` is let go, so a
-        # burst does not keep its memory for the life of the connection.
-        if taken.size <= RETAINED_BUFFER_BYTESIZE
-          taken.clear
-          @spare_outbound = taken
-        end
+        @spare_outbound ||= reusable_buffer(taken)
       end
+    end
+
+    # Hands over the buffer of the bytes to write to the socket now, or
+    # returns nil when nothing is queued. The connection forgets the
+    # buffer: frames queued afterward go to another one, so the caller may
+    # write the bytes (`IO::Memory#to_slice`) without holding whatever
+    # guards the connection, and need not copy them. Pass the buffer to
+    # `#give_back_outbound` once it is written, and the connection reuses
+    # it as `#data_to_send` with a block reuses its own.
+    def take_outbound : IO::Memory?
+      return nil if @outbound.size == 0
+      taken = @outbound
+      @outbound = @spare_outbound || IO::Memory.new
+      @spare_outbound = nil
+      @response_bytes_pending = 0_i64
+      taken
+    end
+
+    # Takes back *buffer*, which `#take_outbound` handed over and the caller
+    # no longer reads, as the connection's spare outbound buffer. One grown
+    # past `RETAINED_BUFFER_BYTESIZE` is let go, as is one handed back while
+    # the connection already holds a spare.
+    def give_back_outbound(buffer : IO::Memory) : Nil
+      return if @spare_outbound || buffer.same?(@outbound)
+      @spare_outbound = reusable_buffer(buffer)
+    end
+
+    # Returns *buffer* emptied for reuse, or nil when it grew past
+    # `RETAINED_BUFFER_BYTESIZE`, so a burst does not keep its memory for
+    # the life of the connection. A buffer that fits but has grown to
+    # `IO::Memory`'s next power of two (4,096 bytes, two of the collector's
+    # pages) is swapped once for one of `RETAINED_BUFFER_BYTESIZE` bytes,
+    # which takes one page and never needs to grow while it is kept.
+    private def reusable_buffer(buffer : IO::Memory) : IO::Memory?
+      return nil if buffer.size > RETAINED_BUFFER_BYTESIZE
+      return IO::Memory.new(RETAINED_BUFFER_BYTESIZE) if buffer.@capacity > RETAINED_BUFFER_BYTESIZE
+      buffer.clear
+      buffer
     end
 
     # :nodoc:
@@ -1361,7 +1397,7 @@ module Mica::HTTP2
       @encoder.encode(list_of_headers, header_block)
       block = header_block.to_slice
       queue_header_block(stream_id, block, end_stream)
-      @header_block = IO::Memory.new if block.size > RETAINED_BUFFER_BYTESIZE
+      @header_block = reusable_buffer(header_block) || IO::Memory.new
     end
 
     private def queue_header_block(stream_id : Int32, block : Bytes, end_stream : Bool) : Nil

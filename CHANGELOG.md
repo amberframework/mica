@@ -21,8 +21,16 @@ pieces keeps that one frame.
 - `HTTP2::FrameParser::RETAINED_BUFFER_BYTESIZE` (4,096) is new: a drained
   parser buffer larger than it is let go. A parser no longer allocates a
   16,393-byte buffer when it is made.
-- `HTTP2::Connection::MAX_RETAINED_BYTESIZE` changes from 18,432 to 34,825
-  bytes (34 KiB): three outbound and header-block buffers of 4 KiB, two
+- `HTTP2::Connection#take_outbound` and `#give_back_outbound(buffer)` are
+  new: the caller takes the buffer of queued bytes, writes it without
+  holding its own lock and without a copy, then hands it back as the
+  connection's spare.
+- `HTTP2::Connection::RETAINED_BUFFER_BYTESIZE` changes from 4,096 to
+  4,095 bytes: Boehm GC adds a byte to every object, so a 4,096-byte buffer
+  took two 4 KiB pages. A kept outbound or header-block buffer that grew to
+  4,096 bytes is swapped once for one of 4,095.
+- `HTTP2::Connection::MAX_RETAINED_BYTESIZE` changes from 18,432 to 34,822
+  bytes (34 KiB): three outbound and header-block buffers of 4,095 bytes, two
   event lists, and now the frame parser's buffer, which holds at most one
   16,393-byte frame while that frame arrives in pieces (with the default
   SETTINGS_MAX_FRAME_SIZE every preset advertises). It is the bound between
