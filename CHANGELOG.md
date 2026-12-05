@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- `HTTP2::Connection#receive_data` and `#data_to_send` take a block that
+  reuses the core's buffers: the block form of `receive_data` yields the
+  events instead of returning a new `Array` per call, and the block form of
+  `data_to_send` yields the queued bytes from one of two outbound buffers
+  that it reuses in turn instead of making a new `IO::Memory` per write, so
+  frames queued from inside the block come out of the next call. Header
+  blocks are encoded into one reused buffer per connection instead of a
+  new `IO::Memory` per block. A buffer grown past
+  `Connection::RETAINED_BUFFER_BYTESIZE` (4 KiB), or an event list of more
+  than `Connection::RETAINED_EVENT_COUNT` (64) events, is let go after
+  use, so an idle connection keeps at most
+  `Connection::MAX_RETAINED_BYTESIZE` (about 15 KiB) of them. The forms
+  without a block are unchanged.
+
+## 0.5.0 (2026-12-04)
+
+`Mica::HTTP2` speaks extended CONNECT (RFC 8441), so a server built on
+the core can carry WebSockets over HTTP/2; it stays off until a
+server's `ConnectionLimits` turn it on. The large startup tables are
+now read-only, so a stray write raises instead of corrupting every
+checksum in the process, and the static-array check finds more of the
+forms that would copy a table at startup.
+
 - `Mica::HTTP2` speaks extended CONNECT (RFC 8441), which carries
   WebSockets over HTTP/2. `ConnectionLimits#allows_extended_connect?`
   (off in every preset; set it with `ConnectionLimits.custom`) makes a
@@ -9,21 +32,12 @@
   request with `:protocol`, which must then carry `:scheme`, `:path` and
   `:authority` too. `:protocol` on any other method, twice, or to a
   server that did not send the setting is still a PROTOCOL_ERROR stream
-  reset (`FieldRules.check_request` takes `allows_extended_connect:`). A
-  client connection raises `ConnectionStateError` when asked to send
-  `:protocol` before the server's setting arrived, and a peer that takes
-  the setting back from 1 to 0 ends the connection with PROTOCOL_ERROR.
-- `HTTP2::Connection#receive_data` and `#data_to_send` take a block that
-  reuses the core's buffers: the block form of `receive_data` yields the
-  events instead of returning a new `Array` per call, and the block form of
-  `data_to_send` yields the queued bytes from one of two outbound buffers
-  that it reuses in turn instead of making a new `IO::Memory` per write, so
-  frames queued from inside the block come out of the next call (a buffer
-  grown past `Connection::RETAINED_BUFFER_BYTESIZE`, 16 KiB, is let go).
-  Header blocks are encoded into one reused buffer per connection instead
-  of a new `IO::Memory` per block. The forms without a block are
-  unchanged.
-
+  reset (`FieldRules.check_request` takes `allows_extended_connect:`).
+  `Connection#allows_extended_connect?` is true on a server connection
+  whose limits allow it. A client connection raises
+  `ConnectionStateError` when asked to send `:protocol` before the
+  server's setting arrived, and a peer that takes the setting back from 1
+  to 0 ends the connection with PROTOCOL_ERROR.
 - `Deflate::CRC32::TABLES`, `Core::UTF8`'s validation table,
   `Brotli::Encode::LOG2_TABLE` and `Deflate::BlockWriter::FIXED_TABLES`
   are read-only `Slice`s over their static storage, so a stray write in a
@@ -43,6 +57,7 @@
   static-storage form.
 - The 0.4.2 entry gives `FIXED_TABLES` as 2,172 bytes (the whole
   `SymbolTables`), not 2,168.
+- `Mica::VERSION` reads 0.5.0.
 
 ## 0.4.2 (2026-12-04)
 

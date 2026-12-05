@@ -143,9 +143,15 @@ end
   the slice is valid only inside the block: write or copy it there. The
   core keeps two outbound buffers, so frames the block queues (it may
   call back into the connection) come out of the next call. A buffer
-  that grew past `Connection::RETAINED_BUFFER_BYTESIZE` (16 KiB) is let
-  go after use. A server that answers one request per
-  read makes no new event list and no new outbound buffer per request.
+  that grew past `Connection::RETAINED_BUFFER_BYTESIZE` (4 KiB), or an
+  event list that held more than `Connection::RETAINED_EVENT_COUNT` (64)
+  events, is let go after use. A connection keeps up to three buffers of
+  at most `RETAINED_BUFFER_BYTESIZE` each and two event lists between
+  calls, so an idle connection holds at most
+  `Connection::MAX_RETAINED_BYTESIZE` (about 15 KiB) of them, however
+  large a burst it sent or read before. A server that answers one small
+  request per read makes no new event list and no new outbound buffer
+  per request.
 - **Events** (structs under `Mica::HTTP2::Event`): `RequestReceived`,
   `ResponseReceived` and `InformationalResponseReceived` (client side),
   `DataReceived`, `TrailersReceived`, `StreamEnded` (the peer half-closed
@@ -170,7 +176,9 @@ end
   `ConnectionLimits#allows_extended_connect?` a server also takes an
   extended CONNECT (RFC 8441): `:protocol` on CONNECT only, with
   `:scheme`, `:path` and `:authority`; the stream then carries a tunnel
-  (a WebSocket, for `:protocol websocket`) as DATA both ways. The core
+  (a WebSocket, for `:protocol websocket`) as DATA both ways.
+  `Connection#allows_extended_connect?` is true on a server connection
+  whose limits allow it. The core
   counts DATA bytes against `content-length`. A malformed request becomes
   a PROTOCOL_ERROR stream reset and never a `RequestReceived`. Outgoing
   names are lowercased and connection-specific fields left out.
@@ -231,6 +239,7 @@ section 2.5).
 | `max_streams_per_connection` | 10,000 | 1,000,000 | 1,000,000 |
 | `max_outbound_queue_bytes` | 1,048,576 | 4,194,304 | 1,048,576 |
 | `abuse_window` / `abuse_window_frames` | 10 s / 100,000 | same | same |
+| `allows_extended_connect?` (SETTINGS_ENABLE_CONNECT_PROTOCOL) | `false` | `false` | `false` (ignored by a client) |
 
 How the core answers the attacks of plan section 2.4:
 

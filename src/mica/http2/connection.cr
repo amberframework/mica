@@ -42,8 +42,21 @@ module Mica::HTTP2
     CLOSED_STREAMS_KEPT = 1_024
 
     # The largest outbound or header-block buffer the core keeps for reuse;
-    # one grown past it is let go after use.
-    RETAINED_BUFFER_BYTESIZE = 16_384
+    # one grown past it is let go after use. A connection keeps at most
+    # three such buffers (two outbound, one header block) between calls,
+    # so an idle connection holds at most `MAX_RETAINED_BYTESIZE` of them:
+    # enough for the small responses a busy server sends one per read,
+    # while a burst's large buffers go back to the collector.
+    RETAINED_BUFFER_BYTESIZE = 4_096
+
+    # The most bytes of reused buffers an idle connection keeps: three
+    # buffers of `RETAINED_BUFFER_BYTESIZE` and an event list of
+    # `RETAINED_EVENT_COUNT` events.
+    MAX_RETAINED_BYTESIZE = 3 * RETAINED_BUFFER_BYTESIZE + RETAINED_EVENT_COUNT * sizeof(Event)
+
+    # The longest event list the core keeps for reuse; one that held more
+    # events (a burst of frames in one read) is let go after use.
+    RETAINED_EVENT_COUNT = 64
 
     # The largest dynamic table our HPACK encoder keeps, whatever larger
     # SETTINGS_HEADER_TABLE_SIZE the peer allows.
@@ -169,8 +182,12 @@ module Mica::HTTP2
       begin
         events.each { |event| yield event }
       ensure
-        events.clear
-        @list_of_spare_events = events
+        # A list grown past `RETAINED_EVENT_COUNT` is let go, as a large
+        # outbound buffer is.
+        if events.size <= RETAINED_EVENT_COUNT
+          events.clear
+          @list_of_spare_events = events
+        end
       end
     end
 
@@ -232,6 +249,22 @@ module Mica::HTTP2
           @spare_outbound = taken
         end
       end
+    end
+
+    # :nodoc:
+    #
+    # Returns the capacity, in bytes, of the buffers and event list the
+    # core keeps for reuse; at most `MAX_RETAINED_BYTESIZE` between calls.
+    def retained_bytesize : Int32
+      bytesize = @outbound.@capacity + @header_block.@capacity
+      if spare_outbound = @spare_outbound
+        bytesize += spare_outbound.@capacity
+      end
+      bytesize += @events.@capacity * sizeof(Event)
+      if list_of_spare_events = @list_of_spare_events
+        bytesize += list_of_spare_events.@capacity * sizeof(Event)
+      end
+      bytesize
     end
 
     # Returns the number of bytes `data_to_send` would return.

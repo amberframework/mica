@@ -38,6 +38,7 @@ describe "Mica::HTTP2 extended CONNECT (RFC 8441)" do
       server_settings(H2::ConnectionLimits::PUBLIC_SERVER).map(&.id).should_not contain H2::SettingId::EnableConnectProtocol
       H2::ConnectionLimits::PUBLIC_SERVER.allows_extended_connect?.should be_false
       H2::ConnectionLimits::INTERNAL_SERVER.allows_extended_connect?.should be_false
+      H2::ConnectionLimits::CLIENT.allows_extended_connect?.should be_false
       # A client never advertises it, whatever its limits say.
       client = H2::Connection.new(H2::Role::Client, H2::ConnectionLimits.custom(allows_extended_connect: true))
       client.allows_extended_connect?.should be_false
@@ -51,6 +52,14 @@ describe "Mica::HTTP2 extended CONNECT (RFC 8441)" do
       client.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::EnableConnectProtocol, 1_u32)]))
       client.connection.peer_enable_connect_protocol?.should be_true
       answer = C.answer(client, H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::EnableConnectProtocol, 0_u32)]))
+      answer.should eq "connection ProtocolError"
+    end
+
+    it_satisfies "H2-8441-3-setting", "ends a server's connection with PROTOCOL_ERROR when a client takes 1 back with 0" do
+      server = Peer.new(limits: EXTENDED_CONNECT_LIMITS)
+      server.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::EnableConnectProtocol, 1_u32)]))
+      server.connection.peer_enable_connect_protocol?.should be_true
+      answer = C.answer(server, H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::EnableConnectProtocol, 0_u32)]))
       answer.should eq "connection ProtocolError"
     end
   end
