@@ -16,7 +16,8 @@ module Mica::HTTP2
   # yet turned into frames: at most one frame plus the last chunk.
   # `#feed_in_place` parses a chunk where it lies and keeps only the part
   # of a frame still waiting for bytes, so a parser fed whole frames that
-  # way holds no buffer at all.
+  # way holds no buffer at all, and one fed a frame in pieces holds that
+  # frame alone: at most `#max_retained_bytesize`.
   #
   # Every rule is described with the `FrameError` it raises; see
   # `FrameError` for what the parser does after one.
@@ -39,6 +40,9 @@ module Mica::HTTP2
     @is_parsing_in_place = false
     # True while `@buffer` is the chunk `#feed_in_place` lends.
     @is_lending_input = false
+    # The part of a `#feed_in_place` chunk left after the bytes copied to
+    # complete a frame that was waiting; lent once that frame is parsed.
+    @rest_to_lend : Bytes = Bytes.empty
     @start = 0
     @end = 0
     # Bytes consumed before `@buffer[@start]`, for error offsets.
@@ -106,42 +110,51 @@ module Mica::HTTP2
     # bytes of a frame still incomplete are copied into the parser's own
     # buffer, so the caller may reuse *bytes* afterward; frames, and field
     # blocks lent with *lends_field_blocks*, must not be kept past the block.
-    # When earlier bytes still wait for the rest of their frame, *bytes* are
-    # copied after them, as `#feed` does.
+    # When earlier bytes still wait for the rest of their frame, only the
+    # bytes that complete it are copied after them; that frame is parsed
+    # from the parser's own buffer and the rest of *bytes* where it lies.
     #
-    # A buffer grown past `RETAINED_BUFFER_BYTESIZE` is let go once its
-    # frames are parsed, so a large frame received in pieces does not keep
-    # its memory for the life of the connection.
+    # The parser's own buffer is sized to the one frame it waits for, not
+    # grown by doubling, and one grown past `RETAINED_BUFFER_BYTESIZE` is
+    # let go once its frame is parsed, so a large frame received in pieces
+    # does not keep its memory for the life of the connection. Between
+    # calls the parser keeps at most `#max_retained_bytesize`.
     def feed_in_place(bytes : Bytes, &) : Nil
       raise ArgumentError.new("feed_in_place cannot be nested") if @is_parsing_in_place
-      if @end > @start || bytes.empty?
-        feed(bytes)
-        @is_parsing_in_place = true
-        begin
-          yield
-        ensure
-          @is_parsing_in_place = false
-          release_drained_buffer
+      rest = bytes
+      if @end > @start
+        while !rest.empty? && (missing = bytes_missing_from(@buffer[@start, @end - @start])) > 0
+          count = Math.min(missing, rest.size)
+          hold(rest[0, count], room_for: missing)
+          rest = rest[count, rest.size - count]
         end
-        return
       end
-      @owned_buffer = @buffer
-      @buffer = bytes
-      @start = 0
-      @end = bytes.size
+      @rest_to_lend = rest
       @is_parsing_in_place = true
-      @is_lending_input = true
+      lend_rest_once_drained
       begin
         yield
       ensure
-        leftover = @buffer[@start, @end - @start]
-        @buffer = @owned_buffer
-        @owned_buffer = Bytes.empty
-        @start = 0
-        @end = 0
+        if @is_lending_input
+          leftover = @buffer[@start, @end - @start]
+          @buffer = @owned_buffer
+          @owned_buffer = Bytes.empty
+          @start = 0
+          @end = 0
+        else
+          leftover = @rest_to_lend
+        end
+        @rest_to_lend = Bytes.empty
         @is_parsing_in_place = false
         @is_lending_input = false
-        feed(leftover)
+        unless leftover.empty?
+          room_for = leftover.size + bytes_missing_from(leftover)
+          # A drained buffer larger than the frame now waiting needs is let
+          # go; one big enough for it (an upload's next full-size frame) is
+          # reused.
+          @buffer = Bytes.empty if @start == @end && @buffer.size > Math.max(room_for, RETAINED_BUFFER_BYTESIZE)
+          hold(leftover, room_for: room_for)
+        end
         release_drained_buffer
       end
     end
@@ -152,6 +165,17 @@ module Mica::HTTP2
     # calls: zero once every frame fed through `#feed_in_place` was whole.
     def retained_bytesize : Int32
       (@is_lending_input ? @owned_buffer : @buffer).size
+    end
+
+    # :nodoc:
+    #
+    # Returns the most bytes `#retained_bytesize` reaches between calls of
+    # `#feed_in_place` on a parser that has not failed:
+    # `RETAINED_BUFFER_BYTESIZE`, or one whole frame of the largest size
+    # the limits allow while that frame arrives in pieces, whichever is
+    # larger.
+    def max_retained_bytesize : Int32
+      Math.max(RETAINED_BUFFER_BYTESIZE, FRAME_HEADER_SIZE + @limits.max_frame_size)
     end
 
     # Adds *bytes* to the input and yields every frame now complete.
@@ -168,8 +192,10 @@ module Mica::HTTP2
       if failure = @failure
         raise failure
       end
+      lend_rest_once_drained
       return nil unless check_preface
       loop do
+        lend_rest_once_drained
         available = @end - @start
         return nil if available < FRAME_HEADER_SIZE
         header = @buffer[@start, FRAME_HEADER_SIZE]
@@ -202,6 +228,57 @@ module Mica::HTTP2
         advance(FRAME_HEADER_SIZE + length)
         return frame
       end
+    end
+
+    # Inside `#feed_in_place`, once the frame completed from the parser's
+    # own buffer is parsed, parses the rest of the chunk where it lies.
+    private def lend_rest_once_drained : Nil
+      return if @rest_to_lend.empty? || @end > @start
+      @owned_buffer = @buffer
+      @buffer = @rest_to_lend
+      @rest_to_lend = Bytes.empty
+      @start = 0
+      @end = @buffer.size
+      @is_lending_input = true
+    end
+
+    # Returns how many bytes past *held*, input not yet parsed, complete the
+    # preface or the frame *held* ends inside: 0 when it ends on a frame
+    # boundary, or when its last header declares a frame over
+    # `FrameLimits#max_frame_size` (that frame fails once it is parsed).
+    private def bytes_missing_from(held : Bytes) : Int32
+      return @preface_left - held.size if held.size < @preface_left
+      index = @preface_left
+      loop do
+        left = held.size - index
+        return 0 if left == 0
+        return FRAME_HEADER_SIZE - left if left < FRAME_HEADER_SIZE
+        length = (held[index].to_i32 << 16) | (held[index + 1].to_i32 << 8) | held[index + 2].to_i32
+        return 0 if length > @limits.max_frame_size
+        return FRAME_HEADER_SIZE + length - left if left < FRAME_HEADER_SIZE + length
+        index += FRAME_HEADER_SIZE + length
+      end
+    end
+
+    # Copies *chunk* after the input the parser holds, first making room for
+    # *room_for* bytes there. A buffer too small is replaced by one sized to
+    # what it must hold (at least `RETAINED_BUFFER_BYTESIZE`), not doubled.
+    private def hold(chunk : Bytes, *, room_for : Int32) : Nil
+      kept = @end - @start
+      needed = kept + room_for
+      if @buffer.size < needed
+        grown = Bytes.new(Math.max(needed, RETAINED_BUFFER_BYTESIZE))
+        grown.copy_from(@buffer[@start, kept])
+        @buffer = grown
+        @start = 0
+        @end = kept
+      elsif @buffer.size - @start < needed
+        @buffer.to_unsafe.move_from(@buffer.to_unsafe + @start, kept)
+        @start = 0
+        @end = kept
+      end
+      @buffer[@end, chunk.size].copy_from(chunk)
+      @end += chunk.size
     end
 
     private def release_drained_buffer : Nil

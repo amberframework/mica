@@ -778,7 +778,7 @@ describe Mica::HTTP2::Connection do
         peer.connection.retained_bytesize.should be <= H2::Connection::RETAINED_BUFFER_BYTESIZE
       end
 
-      it_satisfies "H2-API-reuse", "keeps at most MAX_RETAINED_BYTESIZE when every kept buffer and both event lists are full" do
+      it_satisfies "H2-API-reuse", "keeps at most MAX_RETAINED_BYTESIZE when every kept buffer and both event lists are full, also while a full-size frame arrives" do
         peer = Peer.new
         peer.frames
         # Reads of 64 events (32 requests, each RequestReceived and
@@ -808,6 +808,12 @@ describe Mica::HTTP2::Connection do
           peer.connection.send_data(stream_id, Bytes.new(1_000), end_stream: true)
           peer.connection.data_to_send { }
         end
+        peer.connection.retained_bytesize.should be <= H2::Connection::MAX_RETAINED_BYTESIZE
+        # A full-size frame still arriving, one byte short: the parser
+        # holds that whole frame, and the bound still holds.
+        pending = C.bytes(H2::DataFrame.new(next_stream_id.to_u32, Bytes.new(H2::DEFAULT_MAX_FRAME_SIZE)))
+        peer.connection.receive_data(pending[0, pending.size - 1].dup) { }
+        peer.connection.@parser.retained_bytesize.should eq H2::FRAME_HEADER_SIZE + H2::DEFAULT_MAX_FRAME_SIZE
         peer.connection.retained_bytesize.should be <= H2::Connection::MAX_RETAINED_BYTESIZE
       end
     end

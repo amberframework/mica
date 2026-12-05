@@ -146,11 +146,18 @@ end
   that grew past `Connection::RETAINED_BUFFER_BYTESIZE` (4 KiB), or an
   event list with room for more than `Connection::RETAINED_EVENT_COUNT`
   (64) events, is let go after use. A connection keeps up to three
-  buffers of at most `RETAINED_BUFFER_BYTESIZE` each and two event lists
-  of at most `RETAINED_EVENT_COUNT` events each between calls, so an
-  idle connection holds at most `Connection::MAX_RETAINED_BYTESIZE`
-  (18,432 bytes, 18 KiB) of them, however
-  large a burst it sent or read before. A server that answers one small
+  buffers of at most `RETAINED_BUFFER_BYTESIZE` each, two event lists
+  of at most `RETAINED_EVENT_COUNT` events each, and the frame parser's
+  buffer between calls. The core parses each read where it lies, so the
+  parser keeps no buffer while reads hold whole frames; while a frame
+  arrives in pieces it keeps that one frame, at most 16,393 bytes with
+  the default SETTINGS_MAX_FRAME_SIZE (16,384, every preset's), and lets
+  a buffer past `FrameParser::RETAINED_BUFFER_BYTESIZE` (4 KiB) go once
+  the frame is parsed. A connection therefore holds at most
+  `Connection::MAX_RETAINED_BYTESIZE` (34,825 bytes, 34 KiB) of them
+  between calls, however large a burst it sent or read before; limits
+  that allow larger frames raise the parser's share to one frame of
+  their size. A server that answers one small
   request per read makes no new event list and no new outbound buffer
   per request.
 - **Events** (structs under `Mica::HTTP2::Event`): `RequestReceived`,
