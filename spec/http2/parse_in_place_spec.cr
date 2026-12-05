@@ -108,6 +108,48 @@ describe "Mica::HTTP2::FrameParser#feed_in_place with a frame waiting" do
     list_of_frame_sizes.should eq [16_384]
     parser.retained_bytesize.should eq H2::FrameParser::RETAINED_BUFFER_BYTESIZE
   end
+
+  it_satisfies "H2-API-parse-in-place", "keeps no more than max_retained_bytesize for a frame header declaring 16 MiB that arrives in pieces" do
+    parser = H2::FrameParser.new(limits: H2::FrameLimits::PUBLIC_SERVER, expect_preface: false, lends_field_blocks: true)
+    header = Bytes[0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01]
+    list_of_sizes = [] of Int32
+    {header[0, 5], header[5, 4], Bytes.new(100, 7_u8)}.each do |part|
+      chunk = part.dup
+      parser.feed_in_place(chunk) do
+        parser.next_frame
+      rescue H2::FrameError
+      end
+      chunk.fill(0xAA_u8)
+      list_of_sizes << parser.retained_bytesize
+    end
+    # The oversize frame fails; its declared length is never allocated.
+    list_of_sizes.max.should be <= parser.max_retained_bytesize
+  end
+
+  it_satisfies "H2-API-parse-in-place", "keeps the rest of the chunk when the block stops after the waiting frame, and lends no stale view later" do
+    parser = H2::FrameParser.new(limits: H2::FrameLimits::PUBLIC_SERVER, expect_preface: false, lends_field_blocks: true)
+    first = H2::PingFrame.new(1_u64).to_slice(max_frame_size: 16_384)
+    second = H2::PingFrame.new(2_u64).to_slice(max_frame_size: 16_384)
+    third = H2::PingFrame.new(3_u64).to_slice(max_frame_size: 16_384)
+    head = first[0, 5].dup
+    parser.feed_in_place(head) { parser.next_frame.should be_nil }
+    chunk = (first[5, first.size - 5] + second).dup
+    # The block takes only the completed frame, as a caller that stops (or
+    # raises) after one frame does.
+    list_of_opaque = [] of UInt64
+    parser.feed_in_place(chunk) do
+      frame = parser.next_frame
+      list_of_opaque << frame.opaque_data if frame.is_a?(H2::PingFrame)
+    end
+    chunk.fill(0xAA_u8)
+    # Later input arrives through plain feed: the parser must not lend a
+    # view of the reused chunk.
+    parser.feed(third)
+    while frame = parser.next_frame
+      list_of_opaque << frame.opaque_data if frame.is_a?(H2::PingFrame)
+    end
+    list_of_opaque.should eq [1_u64, 2_u64, 3_u64]
+  end
 end
 
 describe "Mica::HTTP2::Connection parses each read in place" do

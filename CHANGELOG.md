@@ -30,9 +30,10 @@ pieces keeps that one frame.
   in progress the parser keeps at most 4,096 bytes, so the connection
   keeps at most 22,528; 0.6.0 counted 18,432 but left out the parser's
   16,393-byte buffer, which it always kept.
-- `HTTP2::GoawayFrame#additional_data`, like every DATA and PUSH_PROMISE
-  payload, is the frame's own copy, so a `ConnectionTerminated` event keeps
-  its debug data after the read it came in is reused.
+- `HTTP2::GoawayFrame#debug_data`, like every DATA and PUSH_PROMISE
+  payload, is the frame's own copy, so a `ConnectionTerminated` event's
+  `additional_data` keeps the peer's debug data after the read it came in
+  is reused.
 
 ## 0.6.0 (2026-12-05)
 
