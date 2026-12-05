@@ -21,6 +21,26 @@ private def goaway_code(list_of_frames : Array(H2::Frame)) : H2::ErrorCode?
 end
 
 describe "Mica::HTTP2::Connection serving one stream at a time" do
+  it_satisfies "H2-API-lone-stream", "gives each DataReceived its own bytes, which later reads into the same buffer leave unchanged" do
+    peer = Peer.new
+    peer.frames
+    peer.request(1, C.request("/upload", "POST"), end_stream: false)
+    # The socket's read buffer, filled with one frame and then the next.
+    first = C.bytes(H2::DataFrame.new(1_u32, "hello".to_slice))
+    second = C.bytes(H2::DataFrame.new(1_u32, "world".to_slice, end_stream: true))
+    buffer = Bytes.new(Math.max(first.size, second.size))
+    list_of_data = [] of Bytes
+    buffer.copy_from(first)
+    peer.connection.receive_data(buffer[0, first.size]) do |event|
+      list_of_data << event.data if event.is_a?(H2::DataReceived)
+    end
+    buffer.copy_from(second)
+    peer.connection.receive_data(buffer[0, second.size]) do |event|
+      list_of_data << event.data if event.is_a?(H2::DataReceived)
+    end
+    list_of_data.map { |data| String.new(data) }.should eq ["hello", "world"]
+  end
+
   it_satisfies "H2-API-lone-stream", "remembers how the last CLOSED_STREAMS_KEPT streams closed and forgets older ones" do
     kept = H2::Connection::CLOSED_STREAMS_KEPT
     peer = Peer.new

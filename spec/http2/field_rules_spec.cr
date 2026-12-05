@@ -39,6 +39,22 @@ describe Mica::HTTP2::FieldRules do
     end
   end
 
+  describe "with a field taken from an HPACK table" do
+    it_satisfies "H2-9113-8.2.1-values", "skips the byte scan for a field already known well-formed" do
+      # Malformed on purpose: only the mark can make it pass.
+      Rules.field_violation(Mica::HPACK::Header.new("Bad Name", " v", known_well_formed: true)).should be_nil
+      Rules.field_violation(Mica::HPACK::Header.new("Bad Name", " v")).should_not be_nil
+    end
+
+    it_satisfies "H2-9113-8.2.1-values", "refuses a malformed literal, and again when a later request names it by index" do
+      peer = C::Peer.new
+      list = request_with({"x-bad", " v"})
+      C.answer(peer, peer.headers(1, list)).should eq "stream 1 ProtocolError"
+      # The peer's encoder indexed the field, so this block names it by index.
+      C.answer(peer, peer.headers(3, list)).should eq "stream 3 ProtocolError"
+    end
+  end
+
   describe ".check_request" do
     it_satisfies "H2-9113-8.2.2-connection", "rejects every connection-specific field" do
       Rules::CONNECTION_SPECIFIC_NAMES.each do |name|

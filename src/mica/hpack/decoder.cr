@@ -4,7 +4,7 @@ module Mica::HPACK
   #
   # ```
   # decoder = Mica::HPACK::Decoder.new(limits: Mica::HPACK::DecodeLimits::PUBLIC_SERVER)
-  # decoder.decode(Bytes[0x82]) # => [Mica::HPACK::Header(@name=":method", @value="GET", @never_indexed=false)]
+  # decoder.decode(Bytes[0x82]) # => [Mica::HPACK::Header(@name=":method", @value="GET", @never_indexed=false, @known_well_formed=true)]
   # ```
   #
   # Any `DecodingError` leaves the table out of step with the peer's, and
@@ -111,6 +111,9 @@ module Mica::HPACK
           charge(position - start, start)
         elsif first >= 0x40
           header, position = read_literal(block, position, 6, start)
+          # Scanned once here, so a later block that names the entry by
+          # index is not scanned again (`Header#known_well_formed?`).
+          header = header.with_syntax_checked
           @table.add(header)
         elsif first >= 0x20
           unless at_block_start

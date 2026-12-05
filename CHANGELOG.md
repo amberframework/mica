@@ -16,6 +16,17 @@
   `Connection::MAX_RETAINED_BYTESIZE` (about 15 KiB) of them. The forms
   without a block are unchanged.
 
+- A header field is scanned for the RFC 9113 section 8.2.1 syntax rules
+  once per connection, not once per request: `HPACK::Header` carries
+  `known_well_formed?`, which every `StaticTable` entry has and a
+  `Decoder` sets on a well-formed field it adds to its dynamic table, and
+  `HTTP2::FieldRules.field_violation` skips the scan for a marked field.
+  A literal field is still scanned in full, and a malformed one is still
+  refused, also when a later block names it by index. The scan itself
+  moved to `HPACK::Header#syntax_violation`. The mark is a cache: `==`
+  and `hash` ignore it. `HTTP2::DataReceived#data` is documented as the
+  event's own copy, which a receiver may keep without copying.
+
 - `HTTP2::Connection` costs less per stream on a connection that runs
   one stream at a time: a closed stream's object opens the next stream
   the peer starts, the last `CLOSED_STREAMS_KEPT` closed streams are
