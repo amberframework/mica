@@ -61,10 +61,13 @@ module Mica::HPACK
       copy_with(known_well_formed: true)
     end
 
+    # Returns true when *other* has the same name, value and
+    # `never_indexed?`; `known_well_formed?` is not compared.
     def ==(other : Header) : Bool
       @name == other.name && @value == other.value && @never_indexed == other.never_indexed?
     end
 
+    # Hashes the name, value and `never_indexed?`, as `==` compares them.
     def hash(hasher)
       hasher = @name.hash(hasher)
       hasher = @value.hash(hasher)
