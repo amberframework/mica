@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- `HTTP2::Connection#receive_data` and `#data_to_send` take a block that
+  reuses the core's buffers: the block form of `receive_data` yields the
+  events instead of returning a new `Array` per call, and the block form of
+  `data_to_send` yields the queued bytes from one of two outbound buffers
+  that it reuses in turn instead of making a new `IO::Memory` per write, so
+  frames queued from inside the block come out of the next call. Header
+  blocks are encoded into one reused buffer per connection instead of a
+  new `IO::Memory` per block. A buffer grown past
+  `Connection::RETAINED_BUFFER_BYTESIZE` (4 KiB), or an event list of more
+  than `Connection::RETAINED_EVENT_COUNT` (64) events, is let go after
+  use, so an idle connection keeps at most
+  `Connection::MAX_RETAINED_BYTESIZE` (about 15 KiB) of them. The forms
+  without a block are unchanged.
+
 ## 0.5.0 (2026-12-04)
 
 `Mica::HTTP2` speaks extended CONNECT (RFC 8441), so a server built on

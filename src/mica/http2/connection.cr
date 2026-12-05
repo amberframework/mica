@@ -41,6 +41,23 @@ module Mica::HTTP2
     # frames on them as section 5.1 requires.
     CLOSED_STREAMS_KEPT = 1_024
 
+    # The largest outbound or header-block buffer the core keeps for reuse;
+    # one grown past it is let go after use. A connection keeps at most
+    # three such buffers (two outbound, one header block) between calls,
+    # so an idle connection holds at most `MAX_RETAINED_BYTESIZE` of them:
+    # enough for the small responses a busy server sends one per read,
+    # while a burst's large buffers go back to the collector.
+    RETAINED_BUFFER_BYTESIZE = 4_096
+
+    # The most bytes of reused buffers an idle connection keeps: three
+    # buffers of `RETAINED_BUFFER_BYTESIZE` and an event list of
+    # `RETAINED_EVENT_COUNT` events.
+    MAX_RETAINED_BYTESIZE = 3 * RETAINED_BUFFER_BYTESIZE + RETAINED_EVENT_COUNT * sizeof(Event)
+
+    # The longest event list the core keeps for reuse; one that held more
+    # events (a burst of frames in one read) is let go after use.
+    RETAINED_EVENT_COUNT = 64
+
     # The largest dynamic table our HPACK encoder keeps, whatever larger
     # SETTINGS_HEADER_TABLE_SIZE the peer allows.
     MAX_ENCODER_TABLE_SIZE = HPACK::DEFAULT_TABLE_SIZE
@@ -82,6 +99,13 @@ module Mica::HTTP2
     # `data_to_send`.
     @response_bytes_pending = 0_i64
     @events = [] of Event
+    # The event list and the outbound buffer the block forms of
+    # `receive_data` and `data_to_send` fill next; nil while that list or
+    # buffer is in use.
+    @list_of_spare_events : Array(Event)? = [] of Event
+    @spare_outbound : IO::Memory? = nil
+    # The header block being encoded, reused by `write_header_block`.
+    @header_block = IO::Memory.new
 
     @streams = {} of Int32 => Stream
     @closed_streams = {} of Int32 => ClosedBy
@@ -139,6 +163,35 @@ module Mica::HTTP2
     # with `ConnectionTerminated`) it returns no events.
     def receive_data(bytes : Bytes) : Array(Event)
       return [] of Event if @terminated
+      parse_received(bytes)
+      events = @events
+      @events = [] of Event
+      events
+    end
+
+    # Feeds bytes read from the socket and yields the events they complete,
+    # in order, as `#receive_data` returns them, without making a new list
+    # for each call: the core keeps two lists and fills one while the block
+    # reads the other.
+    def receive_data(bytes : Bytes, & : Event ->) : Nil
+      return if @terminated
+      parse_received(bytes)
+      events = @events
+      @events = @list_of_spare_events || [] of Event
+      @list_of_spare_events = nil
+      begin
+        events.each { |event| yield event }
+      ensure
+        # A list grown past `RETAINED_EVENT_COUNT` is let go, as a large
+        # outbound buffer is.
+        if events.size <= RETAINED_EVENT_COUNT
+          events.clear
+          @list_of_spare_events = events
+        end
+      end
+    end
+
+    private def parse_received(bytes : Bytes) : Nil
       @parser.feed(bytes)
       until @terminated
         frame = begin
@@ -161,9 +214,6 @@ module Mica::HTTP2
         handle_frame(frame)
         check_response_bytes
       end
-      events = @events
-      @events = [] of Event
-      events
     end
 
     # Returns the bytes to write to the socket now and forgets them; an
@@ -174,6 +224,47 @@ module Mica::HTTP2
       @outbound = IO::Memory.new
       @response_bytes_pending = 0_i64
       bytes
+    end
+
+    # Yields the bytes to write to the socket now, then forgets them; does
+    # not yield when nothing is queued. The slice is valid only inside the
+    # block. The core keeps two outbound buffers: frames the block queues
+    # (it may call back into the connection) go to the other one and come
+    # out of the next call, and the yielded buffer is cleared for reuse, so
+    # a caller that writes or copies the bytes in the block makes no new
+    # buffer per write.
+    def data_to_send(& : Bytes ->) : Nil
+      return if @outbound.size == 0
+      taken = @outbound
+      @outbound = @spare_outbound || IO::Memory.new
+      @spare_outbound = nil
+      @response_bytes_pending = 0_i64
+      begin
+        yield taken.to_slice
+      ensure
+        # A buffer grown past `RETAINED_BUFFER_BYTESIZE` is let go, so a
+        # burst does not keep its memory for the life of the connection.
+        if taken.size <= RETAINED_BUFFER_BYTESIZE
+          taken.clear
+          @spare_outbound = taken
+        end
+      end
+    end
+
+    # :nodoc:
+    #
+    # Returns the capacity, in bytes, of the buffers and event list the
+    # core keeps for reuse; at most `MAX_RETAINED_BYTESIZE` between calls.
+    def retained_bytesize : Int32
+      bytesize = @outbound.@capacity + @header_block.@capacity
+      if spare_outbound = @spare_outbound
+        bytesize += spare_outbound.@capacity
+      end
+      bytesize += @events.@capacity * sizeof(Event)
+      if list_of_spare_events = @list_of_spare_events
+        bytesize += list_of_spare_events.@capacity * sizeof(Event)
+      end
+      bytesize
     end
 
     # Returns the number of bytes `data_to_send` would return.
@@ -1195,8 +1286,18 @@ module Mica::HTTP2
       queue_frame(frame)
     end
 
+    # Encodes the block into the reused `@header_block`; each frame copies
+    # its part into the outbound buffer as it is queued.
     private def write_header_block(stream_id : Int32, list_of_headers : Array(HPACK::Header), end_stream : Bool) : Nil
-      block = @encoder.encode(list_of_headers)
+      header_block = @header_block
+      header_block.clear
+      @encoder.encode(list_of_headers, header_block)
+      block = header_block.to_slice
+      queue_header_block(stream_id, block, end_stream)
+      @header_block = IO::Memory.new if block.size > RETAINED_BUFFER_BYTESIZE
+    end
+
+    private def queue_header_block(stream_id : Int32, block : Bytes, end_stream : Bool) : Nil
       size = @peer_max_frame_size
       if block.size <= size
         queue_frame(HeadersFrame.new(stream_id.to_u32, block, end_stream: end_stream, end_headers: true))

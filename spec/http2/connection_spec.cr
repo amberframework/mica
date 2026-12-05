@@ -627,3 +627,153 @@ describe Mica::HTTP2::Connection do
     end
   end
 end
+
+describe Mica::HTTP2::Connection do
+  describe "#receive_data" do
+    context "with a block" do
+      it_satisfies "H2-API-reuse", "yields the events the plain call returns, in order" do
+        plain = Peer.new
+        with_block = Peer.new
+        3.times do |index|
+          request = C.bytes(plain.headers(1 + index * 2))
+          expected = plain.connection.receive_data(request)
+          list_of_events = [] of H2::Event
+          with_block.connection.receive_data(request) { |event| list_of_events << event }
+          list_of_events.should eq expected
+        end
+      end
+
+      it_satisfies "H2-API-reuse", "keeps a list the plain call returns from inside nested block forms" do
+        peer = Peer.new
+        list_of_kept = [] of Array(H2::Event)
+        list_of_sizes = [] of Int32
+        3.times do |index|
+          first = C.bytes(peer.headers(1 + index * 6))
+          second = C.bytes(peer.headers(3 + index * 6))
+          third = C.bytes(peer.headers(5 + index * 6))
+          is_outer_first = true
+          peer.connection.receive_data(first) do |_event|
+            next unless is_outer_first
+            is_outer_first = false
+            is_inner_first = true
+            peer.connection.receive_data(second) do |_inner_event|
+              next unless is_inner_first
+              is_inner_first = false
+              kept = peer.connection.receive_data(third)
+              list_of_sizes << kept.size
+              list_of_kept << kept
+            end
+          end
+        end
+        # Each kept list still holds its events after the outer calls end.
+        list_of_kept.map(&.size).should eq list_of_sizes
+        list_of_sizes.should eq [2, 2, 2]
+      end
+    end
+  end
+
+  describe "#data_to_send" do
+    context "with a block" do
+      it_satisfies "H2-API-reuse", "yields the bytes the plain call returns and reuses two outbound buffers in turn" do
+        plain = Peer.new
+        with_block = Peer.new
+        plain.frames
+        with_block.frames
+        list_of_addresses = [] of UInt64
+        3.times do |index|
+          stream_id = 1 + index * 2
+          [plain, with_block].each do |peer|
+            peer.request(stream_id)
+            peer.connection.send_headers(stream_id, C.response + [C.header("x-index", index.to_s)])
+            peer.connection.send_data(stream_id, "body".to_slice, end_stream: true)
+          end
+          expected = plain.connection.data_to_send
+          list_of_yields = [] of Bytes
+          with_block.connection.data_to_send do |bytes|
+            list_of_yields << bytes.dup
+            list_of_addresses << bytes.to_unsafe.address
+          end
+          list_of_yields.should eq [expected]
+          with_block.connection.outbound_bytes.should eq 0
+        end
+        list_of_addresses.uniq.size.should eq 2
+        list_of_addresses[2].should eq list_of_addresses[0]
+
+        count = 0
+        with_block.connection.data_to_send { count += 1 }
+        count.should eq 0
+      end
+
+      it_satisfies "H2-API-reuse", "sends frames the block queues with the next call" do
+        peer = Peer.new
+        peer.frames
+        peer.request(1)
+        peer.connection.send_headers(1, C.response)
+        list_of_frames = [] of H2::Frame
+        peer.connection.data_to_send do |bytes|
+          # Called back from inside the block: the DATA frame must not be lost.
+          peer.connection.send_data(1, "late".to_slice, end_stream: true)
+          H2::FrameParser.new(limits: C::PEER_FRAME_LIMITS, expect_preface: false).feed(bytes) { |frame| list_of_frames << frame }
+        end
+        list_of_frames.map(&.type).should eq [H2::FrameType::Headers]
+        peer.frames.should eq [H2::DataFrame.new(1_u32, "late".to_slice, end_stream: true)]
+      end
+
+      it_satisfies "H2-API-reuse", "encodes a header block after one larger than RETAINED_BUFFER_BYTESIZE correctly" do
+        peer = Peer.new
+        peer.frames
+        peer.request(1)
+        peer.request(3)
+        peer.frames
+        big = "x" * (H2::Connection::RETAINED_BUFFER_BYTESIZE + 100)
+        peer.connection.send_headers(1, C.response + [C.header("x-big", big)], end_stream: true)
+        peer.connection.send_headers(3, C.response("204") + [C.header("x-small", "1")], end_stream: true)
+        list_of_blocks = peer.header_blocks(peer.frames)
+        list_of_blocks.should eq [C.response + [C.header("x-big", big)], C.response("204") + [C.header("x-small", "1")]]
+      end
+
+      it_satisfies "H2-API-reuse", "lets go of an outbound buffer grown past RETAINED_BUFFER_BYTESIZE" do
+        peer = Peer.new
+        peer.frames
+        peer.request(1)
+        peer.frames
+        peer.connection.send_headers(1, C.response)
+        # Within the default 65,535-byte windows; the core splits it into frames.
+        large = H2::Connection::RETAINED_BUFFER_BYTESIZE + 1
+        peer.connection.send_data(1, Bytes.new(large), end_stream: true).should eq large
+        list_of_addresses = [] of UInt64
+        peer.connection.data_to_send { |bytes| list_of_addresses << bytes.to_unsafe.address }
+        {3, 5}.each do |stream_id|
+          peer.request(stream_id)
+          peer.connection.send_headers(stream_id, C.response, end_stream: true)
+          peer.connection.data_to_send { |bytes| list_of_addresses << bytes.to_unsafe.address }
+        end
+        # The buffer of the large write would come back third if it were kept.
+        list_of_addresses.size.should eq 3
+        list_of_addresses[2].should_not eq list_of_addresses[0]
+      end
+
+      it_satisfies "H2-API-reuse", "keeps at most MAX_RETAINED_BYTESIZE of buffers once a burst is sent" do
+        peer = Peer.new
+        peer.frames
+        # A burst: 150 requests in one read, a large header block, and
+        # 60,000 bytes of DATA in one write.
+        burst = IO::Memory.new
+        150.times { |index| burst.write(C.bytes(peer.headers(1 + index * 2))) }
+        peer.connection.receive_data(burst.to_slice) { }
+        large_value = "x" * (H2::Connection::RETAINED_BUFFER_BYTESIZE * 2)
+        peer.connection.send_headers(1, C.response + [C.header("x-large", large_value)])
+        peer.connection.send_data(1, Bytes.new(60_000), end_stream: true)
+        peer.connection.data_to_send { }
+        # The next small exchanges, as a connection going idle sends them.
+        2.times do |index|
+          stream_id = 3 + index * 2
+          peer.connection.send_headers(stream_id, C.response, end_stream: true)
+          peer.connection.data_to_send { }
+          peer.connection.receive_data(C.bytes(peer.headers(301 + index * 2))) { }
+        end
+        peer.connection.retained_bytesize.should be <= H2::Connection::MAX_RETAINED_BYTESIZE
+      end
+    end
+  end
+end

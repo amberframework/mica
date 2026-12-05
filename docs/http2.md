@@ -136,6 +136,22 @@ loop do
 end
 ```
 
+- **Block forms that reuse buffers.** `receive_data(bytes) { |event| ... }`
+  yields the events in order instead of returning a new list, and
+  `data_to_send { |bytes| ... }` yields the queued bytes (it does not
+  yield when nothing is queued) and then clears that buffer for reuse, so
+  the slice is valid only inside the block: write or copy it there. The
+  core keeps two outbound buffers, so frames the block queues (it may
+  call back into the connection) come out of the next call. A buffer
+  that grew past `Connection::RETAINED_BUFFER_BYTESIZE` (4 KiB), or an
+  event list that held more than `Connection::RETAINED_EVENT_COUNT` (64)
+  events, is let go after use. A connection keeps up to three buffers of
+  at most `RETAINED_BUFFER_BYTESIZE` each and two event lists between
+  calls, so an idle connection holds at most
+  `Connection::MAX_RETAINED_BYTESIZE` (about 15 KiB) of them, however
+  large a burst it sent or read before. A server that answers one small
+  request per read makes no new event list and no new outbound buffer
+  per request.
 - **Events** (structs under `Mica::HTTP2::Event`): `RequestReceived`,
   `ResponseReceived` and `InformationalResponseReceived` (client side),
   `DataReceived`, `TrailersReceived`, `StreamEnded` (the peer half-closed
