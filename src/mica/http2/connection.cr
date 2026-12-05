@@ -108,7 +108,14 @@ module Mica::HTTP2
     @header_block = IO::Memory.new
 
     @streams = {} of Int32 => Stream
-    @closed_streams = {} of Int32 => ClosedBy
+    # The last `CLOSED_STREAMS_KEPT` streams closed, with how each closed:
+    # a ring whose oldest entry the next close overwrites, so closing a
+    # stream stores one pair instead of a Hash insert and evict.
+    @list_of_closed_streams = [] of {Int32, ClosedBy}
+    @next_closed_stream_slot = 0
+    # A closed stream's object, kept to open the next stream with, so a
+    # connection that runs one stream at a time makes no new one.
+    @spare_stream : Stream? = nil
     # Bytes the application may still acknowledge on streams that ended.
     @closed_unacknowledged = {} of Int32 => Int64
 
@@ -147,7 +154,9 @@ module Mica::HTTP2
     # (and the WINDOW_UPDATE that raises the connection window) at once; a
     # client queues the connection preface before them.
     def initialize(@role : Role, @limits : ConnectionLimits)
-      @parser = FrameParser.new(limits: @limits.frame_limits, expect_preface: @role.server?)
+      # Each field block is decoded, or a partial one copied, before the
+      # parser is fed again, so the parser lends its buffer.
+      @parser = FrameParser.new(limits: @limits.frame_limits, expect_preface: @role.server?, lends_field_blocks: true)
       @decoder = HPACK::Decoder.new(limits: @limits.hpack_limits)
       @encoder = HPACK::Encoder.new(max_table_size: HPACK::DEFAULT_TABLE_SIZE)
       @outbound.write(PREFACE) if @role.client?
@@ -627,7 +636,7 @@ module Mica::HTTP2
         stream_error(stream_id, ErrorCode::StreamClosed, "#{kind} on half-closed stream #{stream_id}")
         return
       end
-      case @closed_streams[stream_id]?
+      case closed_reason(stream_id)
       when ClosedBy::LocalReset
         # In flight when we reset the stream: ignored. A header block was
         # still decoded, so it counts as a control frame.
@@ -738,7 +747,7 @@ module Mica::HTTP2
           "Stream #{stream_id} is over SETTINGS_MAX_CONCURRENT_STREAMS (#{@limits.max_concurrent_streams})")
         return
       end
-      stream = Stream.new(stream_id, end_stream ? StreamState::HalfClosedRemote : StreamState::Open,
+      stream = take_spare_stream(stream_id, end_stream ? StreamState::HalfClosedRemote : StreamState::Open,
         @peer_initial_window_size.to_i64, @local_initial_window_size)
       if too_large
         answer_oversized_request(stream)
@@ -1073,6 +1082,9 @@ module Mica::HTTP2
       @streams.delete(stream.id)
       remember_closed(stream.id, closed_by)
       unacknowledged = stream.unacknowledged_bytes
+      # Nothing outside the core holds a stream object; this one is now
+      # out of every table, so the next stream the peer opens reuses it.
+      @spare_stream = stream
       return if unacknowledged == 0
       if closed_by.end_stream?
         # The application may still acknowledge a body it is reading.
@@ -1088,8 +1100,39 @@ module Mica::HTTP2
     end
 
     private def remember_closed(stream_id : Int32, closed_by : ClosedBy) : Nil
-      @closed_streams[stream_id] = closed_by
-      @closed_streams.delete(@closed_streams.first_key) if @closed_streams.size > CLOSED_STREAMS_KEPT
+      list_of_closed_streams = @list_of_closed_streams
+      if list_of_closed_streams.size < CLOSED_STREAMS_KEPT
+        list_of_closed_streams << {stream_id, closed_by}
+      else
+        list_of_closed_streams[@next_closed_stream_slot] = {stream_id, closed_by}
+        @next_closed_stream_slot = (@next_closed_stream_slot + 1) % CLOSED_STREAMS_KEPT
+      end
+    end
+
+    # Returns how *stream_id* closed, or nil when it is not among the last
+    # `CLOSED_STREAMS_KEPT` streams closed. Looks from the newest entry
+    # back; only frames on a stream that is no longer open come here.
+    private def closed_reason(stream_id : Int32) : ClosedBy?
+      list_of_closed_streams = @list_of_closed_streams
+      count = list_of_closed_streams.size
+      count.times do |step|
+        closed_id, closed_by = list_of_closed_streams.unsafe_fetch((@next_closed_stream_slot - 1 - step) % count)
+        return closed_by if closed_id == stream_id
+      end
+      nil
+    end
+
+    # Returns a stream object for a new peer stream: the spare one, set
+    # up as new, or a new one.
+    private def take_spare_stream(stream_id : Int32, state : StreamState, send_window : Int64,
+                                  receive_window : Int64) : Stream
+      if stream = @spare_stream
+        @spare_stream = nil
+        stream.reopen(stream_id, state, send_window, receive_window)
+        stream
+      else
+        Stream.new(stream_id, state, send_window, receive_window)
+      end
     end
 
     # A stream error the core found: RST_STREAM, a `StreamReset` for a

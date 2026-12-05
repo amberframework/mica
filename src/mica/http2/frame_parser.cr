@@ -36,7 +36,14 @@ module Mica::HTTP2
     @continuation_frames = 0
     @failure : Exception? = nil
 
-    def initialize(*, @limits : FrameLimits, expect_preface : Bool)
+    #
+    # With *lends_field_blocks* the field block of a HEADERS or
+    # CONTINUATION frame is a view of the parser's own buffer instead of a
+    # copy: it is valid only until the next `feed`, so the caller must
+    # decode or copy it first. The connection core, which decodes each
+    # block (or copies a partial one) before it feeds more bytes, lends;
+    # every other caller gets copies.
+    def initialize(*, @limits : FrameLimits, expect_preface : Bool, @lends_field_blocks : Bool = false)
       @preface_left = expect_preface ? PREFACE.size : 0
       @buffer = Bytes.new(FRAME_HEADER_SIZE + DEFAULT_MAX_FRAME_SIZE)
     end
@@ -256,7 +263,7 @@ module Mica::HTTP2
       end
       end_headers = flags & Flags::END_HEADERS != 0
       open_block(stream_id, content.size, end_headers)
-      frame = HeadersFrame.new(stream_id, content.dup, end_stream: flags & Flags::END_STREAM != 0,
+      frame = HeadersFrame.new(stream_id, field_block_of(content), end_stream: flags & Flags::END_STREAM != 0,
         end_headers: end_headers, priority: priority, padding: padding)
       if priority && priority.stream_dependency == stream_id
         raise FrameError.new("HEADERS frame makes stream #{stream_id} depend on itself", position,
@@ -381,7 +388,13 @@ module Mica::HTTP2
       add_block_bytes(payload.size)
       end_headers = flags & Flags::END_HEADERS != 0
       @open_block_stream = nil if end_headers
-      ContinuationFrame.new(stream_id, payload.dup, end_headers: end_headers)
+      ContinuationFrame.new(stream_id, field_block_of(payload), end_headers: end_headers)
+    end
+
+    # Returns *bytes* itself when this parser lends field blocks, otherwise
+    # a copy the frame owns.
+    private def field_block_of(bytes : Bytes) : Bytes
+      @lends_field_blocks ? bytes : bytes.dup
     end
   end
 end

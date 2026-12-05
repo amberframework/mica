@@ -16,6 +16,17 @@
   `Connection::MAX_RETAINED_BYTESIZE` (about 15 KiB) of them. The forms
   without a block are unchanged.
 
+- `HTTP2::Connection` costs less per stream on a connection that runs
+  one stream at a time: a closed stream's object opens the next stream
+  the peer starts, the last `CLOSED_STREAMS_KEPT` closed streams are
+  remembered in a ring instead of a `Hash` (the same RFC 9113 section 5.1
+  answers, the same limit), header blocks are decoded straight from the
+  frame parser's buffer (`FrameParser.new` takes `lends_field_blocks:`;
+  off unless asked), and `FieldRules.check_request` reads
+  `content-length` in place, so a well-formed request is checked without
+  allocating. A server that answers one request per read allocates about
+  half as much in the core per request.
+
 ## 0.5.0 (2026-12-04)
 
 `Mica::HTTP2` speaks extended CONNECT (RFC 8441), so a server built on

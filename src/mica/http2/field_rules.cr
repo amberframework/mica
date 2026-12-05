@@ -200,14 +200,34 @@ module Mica::HTTP2
     # Parses a `content-length` value, which may repeat one length in a
     # comma-separated list (RFC 9110, section 8.6), and merges it with an
     # earlier one. Returns nil when it is not a length or disagrees.
+    #
+    # Reads the bytes in place, making no substring.
     def self.merge_content_length(earlier : Int64?, value : String) : Int64?
       length = earlier
-      value.split(',') do |part|
-        digits = part.strip(' ')
-        return nil if digits.empty? || digits.size > 18 || !digits.each_char.all?(&.ascii_number?)
-        parsed = digits.to_i64
+      bytes = value.to_slice
+      part_start = 0
+      loop do
+        part_end = bytes.index(','.ord.to_u8, part_start) || bytes.size
+        digits_start = part_start
+        digits_end = part_end
+        while digits_start < digits_end && bytes[digits_start] == ' '.ord
+          digits_start += 1
+        end
+        while digits_end > digits_start && bytes[digits_end - 1] == ' '.ord
+          digits_end -= 1
+        end
+        digit_count = digits_end - digits_start
+        return nil if digit_count == 0 || digit_count > 18
+        parsed = 0_i64
+        (digits_start...digits_end).each do |index|
+          byte = bytes[index]
+          return nil unless '0'.ord <= byte <= '9'.ord
+          parsed = parsed * 10 + (byte - '0'.ord)
+        end
         return nil if length && length != parsed
         length = parsed
+        break if part_end == bytes.size
+        part_start = part_end + 1
       end
       length
     end
