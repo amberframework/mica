@@ -14,6 +14,9 @@ module Mica::HTTP2
   # header declares more than `FrameLimits#max_frame_size` fails as soon as
   # its header arrives. The parser holds the bytes it was fed but has not
   # yet turned into frames: at most one frame plus the last chunk.
+  # `#feed_in_place` parses a chunk where it lies and keeps only the part
+  # of a frame still waiting for bytes, so a parser fed whole frames that
+  # way holds no buffer at all.
   #
   # Every rule is described with the `FrameError` it raises; see
   # `FrameError` for what the parser does after one.
@@ -23,7 +26,19 @@ module Mica::HTTP2
     # The limits this parser enforces.
     getter limits : FrameLimits
 
-    @buffer : Bytes
+    # Bytes past which a drained buffer is let go instead of kept for the
+    # next partial frame.
+    RETAINED_BUFFER_BYTESIZE = 4_096
+
+    # The input being parsed: the parser's own storage, or the chunk
+    # `#feed_in_place` lends while its block runs.
+    @buffer : Bytes = Bytes.empty
+    # The parser's own storage, set aside while `#feed_in_place` parses a
+    # lent chunk.
+    @owned_buffer : Bytes = Bytes.empty
+    @is_parsing_in_place = false
+    # True while `@buffer` is the chunk `#feed_in_place` lends.
+    @is_lending_input = false
     @start = 0
     @end = 0
     # Bytes consumed before `@buffer[@start]`, for error offsets.
@@ -45,7 +60,6 @@ module Mica::HTTP2
     # every other caller gets copies.
     def initialize(*, @limits : FrameLimits, expect_preface : Bool, @lends_field_blocks : Bool = false)
       @preface_left = expect_preface ? PREFACE.size : 0
-      @buffer = Bytes.new(FRAME_HEADER_SIZE + DEFAULT_MAX_FRAME_SIZE)
     end
 
     # Returns true once the client preface has arrived (always true for a
@@ -68,6 +82,7 @@ module Mica::HTTP2
 
     # Adds *bytes* to the input.
     def feed(bytes : Bytes) : Nil
+      raise ArgumentError.new("feed cannot run inside feed_in_place") if @is_parsing_in_place
       return if bytes.empty?
       if @buffer.size - @end < bytes.size
         kept = @end - @start
@@ -83,6 +98,60 @@ module Mica::HTTP2
       end
       @buffer[@end, bytes.size].copy_from(bytes)
       @end += bytes.size
+    end
+
+    # Adds *bytes* to the input without copying them, for the length of the
+    # block: inside it, `#next_frame` returns the frames they complete,
+    # viewing *bytes* themselves. When the block returns (or raises), the
+    # bytes of a frame still incomplete are copied into the parser's own
+    # buffer, so the caller may reuse *bytes* afterward; frames, and field
+    # blocks lent with *lends_field_blocks*, must not be kept past the block.
+    # When earlier bytes still wait for the rest of their frame, *bytes* are
+    # copied after them, as `#feed` does.
+    #
+    # A buffer grown past `RETAINED_BUFFER_BYTESIZE` is let go once its
+    # frames are parsed, so a large frame received in pieces does not keep
+    # its memory for the life of the connection.
+    def feed_in_place(bytes : Bytes, &) : Nil
+      raise ArgumentError.new("feed_in_place cannot be nested") if @is_parsing_in_place
+      if @end > @start || bytes.empty?
+        feed(bytes)
+        @is_parsing_in_place = true
+        begin
+          yield
+        ensure
+          @is_parsing_in_place = false
+          release_drained_buffer
+        end
+        return
+      end
+      @owned_buffer = @buffer
+      @buffer = bytes
+      @start = 0
+      @end = bytes.size
+      @is_parsing_in_place = true
+      @is_lending_input = true
+      begin
+        yield
+      ensure
+        leftover = @buffer[@start, @end - @start]
+        @buffer = @owned_buffer
+        @owned_buffer = Bytes.empty
+        @start = 0
+        @end = 0
+        @is_parsing_in_place = false
+        @is_lending_input = false
+        feed(leftover)
+        release_drained_buffer
+      end
+    end
+
+    # :nodoc:
+    #
+    # Returns the capacity, in bytes, of the buffer the parser keeps between
+    # calls: zero once every frame fed through `#feed_in_place` was whole.
+    def retained_bytesize : Int32
+      (@is_lending_input ? @owned_buffer : @buffer).size
     end
 
     # Adds *bytes* to the input and yields every frame now complete.
@@ -133,6 +202,10 @@ module Mica::HTTP2
         advance(FRAME_HEADER_SIZE + length)
         return frame
       end
+    end
+
+    private def release_drained_buffer : Nil
+      @buffer = Bytes.empty if @start == @end && @buffer.size > RETAINED_BUFFER_BYTESIZE
     end
 
     private def advance(count : Int32) : Nil

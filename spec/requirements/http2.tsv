@@ -25,6 +25,7 @@ H2-9113-7-error-codes	RFC 9113 7	All 14 error codes, and every FrameError carrie
 H2-LIMIT-header-block	plan 2.4, 2.5	A header block passing max_header_block_bytes or max_continuation_frames raises FrameLimitError (ENHANCE_YOUR_CALM) when the frame that passes it arrives
 H2-API-round-trip	plan 2.6	Parsing a serialized frame gives the same frame, for random frames of every type
 H2-API-trickle	plan 2.6	Bytes fed one at a time, or in random chunks, give the same frames and errors as the same bytes fed at once
+H2-API-parse-in-place	contract	feed_in_place parses a chunk where it lies and gives the same frames and errors as feed in any chunking; when its block ends the bytes of an incomplete frame are copied, so the caller may reuse the chunk; a parser fed whole frames that way keeps no buffer, and one grown past FrameParser::RETAINED_BUFFER_BYTESIZE is let go once drained
 H2-API-errors	RFC 9113 5.4	A connection error sticks; after a stream error the parser goes on with the next frame
 H2-FUZZ	plan 2.6	Random and mutated frame streams only raise Mica errors and the parser holds at most one frame plus the last chunk
 H2-9113-5.1-states	RFC 9113 5.1	A stream moves idle, open, half-closed (remote or local), closed as HEADERS, END_STREAM and RST_STREAM go each way

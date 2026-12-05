@@ -55,10 +55,12 @@ module Mica::HTTP2
     RETAINED_EVENT_COUNT = 64
 
     # The most bytes of reused buffers an idle connection keeps: three
-    # buffers of `RETAINED_BUFFER_BYTESIZE` and two event lists (the one
-    # being filled and the spare) with room for `RETAINED_EVENT_COUNT`
-    # events each.
-    MAX_RETAINED_BYTESIZE = 3 * RETAINED_BUFFER_BYTESIZE + 2 * RETAINED_EVENT_COUNT * sizeof(Event)
+    # buffers of `RETAINED_BUFFER_BYTESIZE`, the frame parser's buffer
+    # (none once every read held whole frames; at most
+    # `FrameParser::RETAINED_BUFFER_BYTESIZE` after frames that arrived in
+    # pieces) and two event lists (the one being filled and the spare) with
+    # room for `RETAINED_EVENT_COUNT` events each.
+    MAX_RETAINED_BYTESIZE = 3 * RETAINED_BUFFER_BYTESIZE + FrameParser::RETAINED_BUFFER_BYTESIZE + 2 * RETAINED_EVENT_COUNT * sizeof(Event)
 
     # The largest dynamic table our HPACK encoder keeps, whatever larger
     # SETTINGS_HEADER_TABLE_SIZE the peer allows.
@@ -204,27 +206,30 @@ module Mica::HTTP2
     end
 
     private def parse_received(bytes : Bytes) : Nil
-      @parser.feed(bytes)
-      until @terminated
-        frame = begin
-          @parser.next_frame
-        rescue error : FrameLimitError
-          connection_error(error.error_code, error.detail)
-          break
-        rescue error : FrameError
-          if error.connection_error?
+      # Parsed where they lie: every frame is handled (a header block decoded,
+      # or a partial one copied) before the parser lets go of *bytes*.
+      @parser.feed_in_place(bytes) do
+        until @terminated
+          frame = begin
+            @parser.next_frame
+          rescue error : FrameLimitError
             connection_error(error.error_code, error.detail)
             break
+          rescue error : FrameError
+            if error.connection_error?
+              connection_error(error.error_code, error.detail)
+              break
+            end
+            count_frame
+            handle_frame_stream_error(error)
+            check_response_bytes
+            next
           end
+          break unless frame
           count_frame
-          handle_frame_stream_error(error)
+          handle_frame(frame)
           check_response_bytes
-          next
         end
-        break unless frame
-        count_frame
-        handle_frame(frame)
-        check_response_bytes
       end
     end
 
@@ -268,7 +273,7 @@ module Mica::HTTP2
     # Returns the capacity, in bytes, of the buffers and event list the
     # core keeps for reuse; at most `MAX_RETAINED_BYTESIZE` between calls.
     def retained_bytesize : Int32
-      bytesize = @outbound.@capacity + @header_block.@capacity
+      bytesize = @outbound.@capacity + @header_block.@capacity + @parser.retained_bytesize
       if spare_outbound = @spare_outbound
         bytesize += spare_outbound.@capacity
       end
