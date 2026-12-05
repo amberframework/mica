@@ -3,14 +3,17 @@ module Mica::HPACK
   # never-indexed literal (RFC 7541, section 6.2.3): an intermediary must
   # forward it the same way, and an encoder never adds it to a table.
   #
-  # *known_well_formed* records that the field already passed
+  # `#known_well_formed?` records that the field already passed
   # `#syntax_violation`, so `HTTP2::FieldRules` need not scan its bytes
-  # again. `StaticTable` entries carry it, and a `Decoder` sets it on a
-  # well-formed field it adds to its dynamic table, so a field a later
-  # block takes from either table by index is scanned at most once per
-  # connection. It is a cache, not part of the field: `==` and `hash`
-  # ignore it. A caller that builds a `Header` leaves it false.
-  record Header, name : String, value : String, never_indexed : Bool = false, known_well_formed : Bool = false do
+  # again. Only `#with_syntax_checked` sets it: `StaticTable` entries carry
+  # it, and a `Decoder` sets it on a well-formed field it adds to its
+  # dynamic table, so a field a later block takes from either table by
+  # index is scanned at most once per connection. The mark is internal,
+  # not a record field: `.new`, `#copy_with` and `#clone` return an
+  # unmarked field, and `==` and `hash` ignore it.
+  record Header, name : String, value : String, never_indexed : Bool = false do
+    @known_well_formed = false
+
     # Returns true for a never-indexed field.
     def never_indexed? : Bool
       @never_indexed
@@ -58,7 +61,13 @@ module Mica::HPACK
     # of `#syntax_violation`, otherwise the field unchanged.
     def with_syntax_checked : Header
       return self if @known_well_formed || syntax_violation
-      copy_with(known_well_formed: true)
+      checked = Header.new(@name, @value, @never_indexed)
+      checked.mark_known_well_formed
+      checked
+    end
+
+    protected def mark_known_well_formed : Nil
+      @known_well_formed = true
     end
 
     # Returns true when *other* has the same name, value and

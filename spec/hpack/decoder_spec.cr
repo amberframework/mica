@@ -73,8 +73,8 @@ describe Mica::HPACK::Decoder do
     # A literal without indexing, new name "x" and value "y".
     decoder.decode(Bytes[0x00, 0x01, 0x78, 0x01, 0x79]).first.known_well_formed?.should be_false
     # The mark is a cache, not part of the field.
-    Header.new("a", "b").should eq Header.new("a", "b", known_well_formed: true)
-    Header.new("a", "b").hash.should eq Header.new("a", "b", known_well_formed: true).hash
+    Header.new("a", "b").should eq Header.new("a", "b").with_syntax_checked
+    Header.new("a", "b").hash.should eq Header.new("a", "b").with_syntax_checked.hash
   end
 
   it_satisfies "HPACK-7541-2.3.1-static-table", "answers every static index" do

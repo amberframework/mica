@@ -20,6 +20,34 @@ private def goaway_code(list_of_frames : Array(H2::Frame)) : H2::ErrorCode?
   nil
 end
 
+# Serves the second half of *list_of_requests*, one request per read, after
+# the first half warmed up, and returns the bytes allocated meanwhile.
+private def bytes_allocated_serving(peer : Peer, list_of_requests : Array(Bytes)) : UInt64
+  response = C.response
+  connection = peer.connection
+  half = list_of_requests.size // 2
+  serve = ->(range : Range(Int32, Int32)) do
+    range.each do |index|
+      connection.receive_data(list_of_requests[index]) { }
+      connection.send_headers(1 + index * 2, response, end_stream: true)
+      connection.data_to_send { }
+    end
+  end
+  serve.call(0...half)
+  before = GC.stats.total_bytes
+  serve.call(half...list_of_requests.size)
+  GC.stats.total_bytes - before
+end
+
+# Returns each instance variable of *stream* by name, as text.
+private def field_values(stream : T) : Hash(String, String) forall T
+  values = {} of String => String
+  {% for ivar in T.instance_vars %}
+    values[{{ ivar.name.stringify }}] = stream.@{{ ivar.name }}.inspect
+  {% end %}
+  values
+end
+
 describe "Mica::HTTP2::Connection serving one stream at a time" do
   it_satisfies "H2-API-lone-stream", "gives each DataReceived its own bytes, which later reads into the same buffer leave unchanged" do
     peer = Peer.new
@@ -60,43 +88,82 @@ describe "Mica::HTTP2::Connection serving one stream at a time" do
   end
 
   it_satisfies "H2-API-lone-stream", "starts each stream with fresh state after the one before it closed" do
-    peer = Peer.new
+    # A window of 100 bytes: the core sends WINDOW_UPDATE once 50 are
+    # acknowledged.
+    peer = Peer.new(limits: H2::ConnectionLimits.custom(initial_window_size: 100))
     peer.frames
-    # Stream 1 declares a content-length, takes body bytes against its
-    # window and ends.
-    peer.request(1, C.request("/upload", "POST") + [C.header("content-length", "5")], end_stream: false)
-    peer.send(H2::DataFrame.new(1_u32, "hello".to_slice, end_stream: true))
+    # Stream 1 declares content-length 30, has 20 bytes acknowledged (the
+    # credit still pending, under 50) and 10 left unacknowledged, and ends.
+    peer.request(1, C.request("/upload", "POST") + [C.header("content-length", "30")], end_stream: false)
+    peer.send(H2::DataFrame.new(1_u32, Bytes.new(20)))
+    peer.connection.acknowledge_received_data(1, 20)
+    peer.send(H2::DataFrame.new(1_u32, Bytes.new(10), end_stream: true))
     peer.connection.send_headers(1, C.response, end_stream: true)
-    peer.frames
-    # Stream 3 declares none: a 7-byte body is valid, and its window is
-    # the whole initial window.
-    peer.request(3, C.request("/upload", "POST"), end_stream: false)
-    peer.connection.stream_receive_window(3).should eq H2::DEFAULT_WINDOW_SIZE
-    events = peer.send(H2::DataFrame.new(3_u32, "goodbye".to_slice, end_stream: true))
+    peer.frames.any?(H2::WindowUpdateFrame).should be_false
+    # Stream 3 reuses stream 1's object. It declares content-length 45 and
+    # gets the whole window.
+    peer.request(3, C.request("/upload", "POST") + [C.header("content-length", "45")], end_stream: false)
+    peer.connection.stream_receive_window(3).should eq 100
+    events = peer.send(H2::DataFrame.new(3_u32, Bytes.new(45)))
     events.any?(H2::StreamReset).should be_false
-    events.select(H2::DataReceived).map(&.data).should eq ["goodbye".to_slice]
+    events.select(H2::DataReceived).map(&.data.size).should eq [45]
+    peer.connection.stream_receive_window(3).should eq 55
+    # Only the 45 bytes stream 3 received are credited, under the 50 that
+    # sends WINDOW_UPDATE; stream 1's unacknowledged or pending bytes would
+    # push it over.
+    peer.connection.acknowledge_received_data(3, 50)
+    peer.frames.select(H2::WindowUpdateFrame).map(&.stream_id).should_not contain 3_u32
+    peer.connection.stream_receive_window(3).should eq 55
+    # 45 bytes match the declared length, so the body ends cleanly.
+    ended = peer.send(H2::DataFrame.new(3_u32, Bytes.empty, end_stream: true))
+    ended.any?(H2::StreamReset).should be_false
+    ended.any?(H2::StreamEnded).should be_true
     peer.connection.stream_state(3).should eq H2::StreamState::HalfClosedRemote
   end
 
-  it_satisfies "H2-API-lone-stream", "allocates under 450 bytes per request when it serves one request per read" do
+  it_satisfies "H2-API-lone-stream", "allocates under 360 bytes per request when it serves one request per read" do
     peer = Peer.new
     peer.frames
     list_of_requests = Array(Bytes).new(2_000) do |index|
       C.bytes(peer.headers(1 + index * 2, C.request("/items", "POST") + [C.header("content-length", "0")]))
     end
-    response = C.response
-    connection = peer.connection
-    serve = ->(range : Range(Int32, Int32)) do
-      range.each do |index|
-        connection.receive_data(list_of_requests[index]) { }
-        connection.send_headers(1 + index * 2, response, end_stream: true)
-        connection.data_to_send { }
-      end
+    (bytes_allocated_serving(peer, list_of_requests) / 1_000).should be < 360
+  end
+
+  it_satisfies "H2-API-lone-stream", "decodes a large header block from the parser's buffer without copying the block" do
+    peer = Peer.new
+    peer.frames
+    large_value = "a" * 4_000
+    large = Mica::HPACK::Header.new("x-large", large_value, never_indexed: true)
+    list_of_requests = Array(Bytes).new(2_000) do |index|
+      C.bytes(peer.headers(1 + index * 2, C.request("/items", "POST") + [C.header("content-length", "0"), large]))
     end
-    serve.call(0...1_000)
-    before = GC.stats.total_bytes
-    serve.call(1_000...2_000)
-    ((GC.stats.total_bytes - before) / 1_000).should be < 450
+    # The decoded value is the one copy a field needs; copying the 4 KB
+    # block before decoding it would add about as much again.
+    (bytes_allocated_serving(peer, list_of_requests) / 1_000).should be < large_value.bytesize + 1_500
+  end
+end
+
+describe Mica::HTTP2::Stream do
+  it_satisfies "H2-API-lone-stream", "reopens with every field as .new leaves it" do
+    used = H2::Stream.new(1, H2::StreamState::HalfClosedRemote, 10_i64, 20_i64)
+    used.state = H2::StreamState::Closed
+    used.unacknowledged_bytes = 5_i64
+    used.pending_credit = 6_i64
+    used.expected_content_length = 7_i64
+    used.received_content_bytes = 8_i64
+    used.final_headers_received = true
+    used.final_headers_sent = true
+    used.content_length_unchecked = true
+    used.request_method = "HEAD"
+    used.reopen(3, H2::StreamState::Open, 30_i64, 40_i64)
+    fresh = H2::Stream.new(3, H2::StreamState::Open, 30_i64, 40_i64)
+    # Every instance variable, so a field added to Stream without a reset
+    # in #reopen, or without a line above, fails here.
+    field_values(used).keys.sort.should eq %w[id state send_window receive_window unacknowledged_bytes pending_credit
+      expected_content_length received_content_bytes final_headers_received final_headers_sent
+      content_length_unchecked request_method].sort
+    field_values(used).should eq field_values(fresh)
   end
 end
 

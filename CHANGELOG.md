@@ -10,11 +10,11 @@
   frames queued from inside the block come out of the next call. Header
   blocks are encoded into one reused buffer per connection instead of a
   new `IO::Memory` per block. A buffer grown past
-  `Connection::RETAINED_BUFFER_BYTESIZE` (4 KiB), or an event list of more
-  than `Connection::RETAINED_EVENT_COUNT` (64) events, is let go after
-  use, so an idle connection keeps at most
-  `Connection::MAX_RETAINED_BYTESIZE` (about 15 KiB) of them. The forms
-  without a block are unchanged.
+  `Connection::RETAINED_BUFFER_BYTESIZE` (4 KiB), or an event list with room
+  for more than `Connection::RETAINED_EVENT_COUNT` (64) events, is let go
+  after use, so an idle connection keeps at most
+  `Connection::MAX_RETAINED_BYTESIZE` (18 KiB: three buffers and two event
+  lists) of them. The forms without a block are unchanged.
 
 - A header field is scanned for the RFC 9113 section 8.2.1 syntax rules
   once per connection, not once per request: `HPACK::Header` carries
@@ -23,9 +23,11 @@
   `HTTP2::FieldRules.field_violation` skips the scan for a marked field.
   A literal field is still scanned in full, and a malformed one is still
   refused, also when a later block names it by index. The scan itself
-  moved to `HPACK::Header#syntax_violation`. The mark is a cache: `==`
-  and `hash` ignore it. `HTTP2::DataReceived#data` is documented as the
-  event's own copy, which a receiver may keep without copying.
+  moved to `HPACK::Header#syntax_violation`. The mark is internal and set
+  only by `HPACK::Header#with_syntax_checked`: `.new` and `#copy_with`
+  return an unmarked field, and `==` and `hash` ignore it.
+  `HTTP2::DataReceived#data` is documented as the event's own copy, which
+  a receiver may keep without copying.
 
 - `HTTP2::Connection` costs less per stream on a connection that runs
   one stream at a time: a closed stream's object opens the next stream

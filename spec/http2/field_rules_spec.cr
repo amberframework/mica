@@ -40,10 +40,15 @@ describe Mica::HTTP2::FieldRules do
   end
 
   describe "with a field taken from an HPACK table" do
-    it_satisfies "H2-9113-8.2.1-values", "skips the byte scan for a field already known well-formed" do
-      # Malformed on purpose: only the mark can make it pass.
-      Rules.field_violation(Mica::HPACK::Header.new("Bad Name", " v", known_well_formed: true)).should be_nil
-      Rules.field_violation(Mica::HPACK::Header.new("Bad Name", " v")).should_not be_nil
+    it_satisfies "H2-9113-8.2.1-values", "scans a marked field again once copy_with changes its name or value" do
+      marked = Mica::HPACK::StaticTable[2]
+      marked.known_well_formed?.should be_true
+      Rules.field_violation(marked).should be_nil
+      list_of_copies = [marked.copy_with(value: "GET\r\nx: y"), marked.copy_with(name: "Bad Name"), marked.copy_with(value: " v")]
+      list_of_copies.each do |copy|
+        copy.known_well_formed?.should be_false
+        Rules.field_violation(copy).should_not be_nil
+      end
     end
 
     it_satisfies "H2-9113-8.2.1-values", "refuses a malformed literal, and again when a later request names it by index" do

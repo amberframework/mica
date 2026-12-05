@@ -49,14 +49,16 @@ module Mica::HTTP2
     # while a burst's large buffers go back to the collector.
     RETAINED_BUFFER_BYTESIZE = 4_096
 
-    # The most bytes of reused buffers an idle connection keeps: three
-    # buffers of `RETAINED_BUFFER_BYTESIZE` and an event list of
-    # `RETAINED_EVENT_COUNT` events.
-    MAX_RETAINED_BYTESIZE = 3 * RETAINED_BUFFER_BYTESIZE + RETAINED_EVENT_COUNT * sizeof(Event)
-
-    # The longest event list the core keeps for reuse; one that held more
-    # events (a burst of frames in one read) is let go after use.
+    # The most events an event list the core keeps for reuse has room for;
+    # one whose capacity grew past it (a burst of frames in one read) is
+    # let go after use.
     RETAINED_EVENT_COUNT = 64
+
+    # The most bytes of reused buffers an idle connection keeps: three
+    # buffers of `RETAINED_BUFFER_BYTESIZE` and two event lists (the one
+    # being filled and the spare) with room for `RETAINED_EVENT_COUNT`
+    # events each.
+    MAX_RETAINED_BYTESIZE = 3 * RETAINED_BUFFER_BYTESIZE + 2 * RETAINED_EVENT_COUNT * sizeof(Event)
 
     # The largest dynamic table our HPACK encoder keeps, whatever larger
     # SETTINGS_HEADER_TABLE_SIZE the peer allows.
@@ -191,9 +193,10 @@ module Mica::HTTP2
       begin
         events.each { |event| yield event }
       ensure
-        # A list grown past `RETAINED_EVENT_COUNT` is let go, as a large
-        # outbound buffer is.
-        if events.size <= RETAINED_EVENT_COUNT
+        # A list whose capacity grew past `RETAINED_EVENT_COUNT` is let go,
+        # as a large outbound buffer is: the capacity, not the count of
+        # events, is the memory it holds.
+        if events.@capacity <= RETAINED_EVENT_COUNT
           events.clear
           @list_of_spare_events = events
         end

@@ -4,7 +4,7 @@ module Mica::HPACK
   #
   # ```
   # decoder = Mica::HPACK::Decoder.new(limits: Mica::HPACK::DecodeLimits::PUBLIC_SERVER)
-  # decoder.decode(Bytes[0x82]) # => [Mica::HPACK::Header(@name=":method", @value="GET", @never_indexed=false, @known_well_formed=true)]
+  # decoder.decode(Bytes[0x82]) # => [Mica::HPACK::Header(@name=":method", @value="GET", @never_indexed=false)]
   # ```
   #
   # Any `DecodingError` leaves the table out of step with the peer's, and

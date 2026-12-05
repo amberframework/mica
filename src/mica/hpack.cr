@@ -17,7 +17,7 @@ require "./core"
 # encoder = Mica::HPACK::Encoder.new
 # block = encoder.encode([Mica::HPACK::Header.new(":method", "GET")])
 # decoder = Mica::HPACK::Decoder.new(limits: Mica::HPACK::DecodeLimits::PUBLIC_SERVER)
-# decoder.decode(block) # => [Mica::HPACK::Header(@name=":method", @value="GET", @never_indexed=false, @known_well_formed=true)]
+# decoder.decode(block) # => [Mica::HPACK::Header(@name=":method", @value="GET", @never_indexed=false)]
 # ```
 module Mica::HPACK
   # The bytes RFC 7541 section 4.1 adds to every entry when it sizes the
