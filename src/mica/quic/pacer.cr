@@ -27,7 +27,8 @@ module Mica::QUIC
     # refill. A probe sent past the pacer can leave it below zero.
     getter available_bytes : Float64
 
-    # When the bucket was last refilled, and the rate it fills at from then.
+    # When the bucket was last refilled (the latest refill time seen, so the
+    # clock never moves backward), and the rate it fills at from then.
     @updated_at : Time::Span = Time::Span.zero
     @bytes_per_second = 0.0
 
@@ -56,7 +57,10 @@ module Mica::QUIC
       raise ArgumentError.new("bytes_per_second must be positive") unless bytes_per_second > 0
       elapsed_seconds = {(now - @updated_at).total_seconds, 0.0}.max
       @available_bytes = {@available_bytes + elapsed_seconds * @bytes_per_second, burst_bytesize.to_f64}.min
-      @updated_at = now
+      # A refill dated before the last one adds nothing and leaves the clock
+      # where it was; otherwise the next refill would credit the same
+      # interval twice.
+      @updated_at = now if now > @updated_at
       @bytes_per_second = bytes_per_second
     end
 

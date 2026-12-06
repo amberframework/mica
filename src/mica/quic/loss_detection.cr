@@ -26,8 +26,20 @@ module Mica::QUIC
     # max_ack_delay until the peer's transport parameters say otherwise
     # (RFC 9000, section 18.2).
     DEFAULT_MAX_ACK_DELAY = 25.milliseconds
-    # The PTO backoff stops doubling past 2^16; the idle timeout ends the
-    # connection long before.
+    # The PTO backoff stops doubling past 2^16. Without a cap the
+    # multiplier `1 << pto_count` overflows Int64 at pto_count 63, and the
+    # PTO times it overflows Time::Span long before that. Reaching the cap
+    # takes 2^16 - 1 PTOs of waiting (16 unanswered probes), at least 65 s
+    # because a PTO is at least kGranularity (1 ms). An idle timeout
+    # normally ends the connection first: the handshake timeout (10 s)
+    # before the handshake completes, and after it each PTO carries the
+    # peer's max_ack_delay (25 ms by default, about an hour of probes). The
+    # cap is reached only on a connection with no idle timeout (neither
+    # endpoint sets max_idle_timeout, RFC 9000 section 10.1) or with one
+    # longer than the probes take (a peer sending max_ack_delay 0 on a
+    # sub-millisecond path, INTERNAL_SERVER's 2 minutes); its backoff then
+    # stops doubling, a deliberate departure from RFC 9002 section 6.2.1
+    # ("the PTO backoff MUST be increased") that keeps the arithmetic finite.
     private MAXIMUM_BACKOFF_EXPONENT = 16
 
     # When the timer of one packet number space expires, and which space.
@@ -194,6 +206,16 @@ module Mica::QUIC
     # Handshake keys at confirmation, which resets it there).
     def confirm_handshake : Nil
       @handshake_confirmed = true
+    end
+
+    # Returns the current PTO period without backoff (RFC 9002, section
+    # 6.2.1): smoothed_rtt + max(4 * rttvar, kGranularity), plus the peer's
+    # max_ack_delay once the handshake is confirmed. The idle timeout is
+    # held to at least three times this (RFC 9000, section 10.1).
+    def current_probe_timeout : Time::Span
+      probe_timeout = @round_trip_time_estimator.probe_timeout_base
+      probe_timeout += @peer_max_ack_delay if @handshake_confirmed
+      probe_timeout
     end
 
     # Returns (smoothed_rtt + max(4 * rttvar, kGranularity) + max_ack_delay)

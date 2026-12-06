@@ -262,9 +262,13 @@ describe Mica::QUIC::Pacer do
     pacer.refill_bucket_until(4.milliseconds, 300_000.0)
     pacer.available_bytes.should eq 600.0
     pacer.time_when_bucket_holds(1_200).should eq 6.milliseconds
-    # A refill dated before the last one adds nothing.
+    # A refill dated before the last one adds nothing, and the clock stays
+    # at 4 ms: a refill at 5 ms then adds 1 ms at 300,000 bytes per second,
+    # 300 bytes, not the 2 ms a clock moved back to 3 ms would credit.
     pacer.refill_bucket_until(3.milliseconds, 300_000.0)
     pacer.available_bytes.should eq 600.0
+    pacer.refill_bucket_until(5.milliseconds, 300_000.0)
+    pacer.available_bytes.should eq 900.0
   end
 
   it_satisfies "QUIC-9002-7.7-pacing", "refuses a rate that is not positive and a packet larger than one burst" do
