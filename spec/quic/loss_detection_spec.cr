@@ -88,6 +88,8 @@ describe Mica::QUIC::LossDetection do
     detection.loss_detection_deadline(does_the_amplification_limit_block_sending: false).should eq 12_250.microseconds
     expired = detection.handle_loss_detection_timeout(12_250.microseconds, does_the_amplification_limit_block_sending: false).should_not be_nil
     expired.list_of_lost_packets.map(&.packet_number).should eq [1_u64]
+    # The lost packet leaves flight: packet 2 alone remains.
+    detection.congestion_controller.bytes_in_flight.should eq 1_200
   end
 
   it_satisfies "QUIC-9002-6.1.2-time-threshold", "arms the loss timer for the space whose loss time comes first" do
@@ -106,6 +108,28 @@ describe Mica::QUIC::LossDetection do
     expired = detection.handle_loss_detection_timeout(25_250.microseconds, does_the_amplification_limit_block_sending: false).should_not be_nil
     expired.level.should eq Level::Handshake
     expired.list_of_lost_packets.map(&.packet_number).should eq [1_u64]
+  end
+
+  it_satisfies({"QUIC-9002-6.1.2-time-threshold", "QUIC-9002-6.2.1-pto-spaces"}, "breaks a tie between spaces in favor of the earlier space, for the loss time and for the PTO") do
+    # PTO: Initial and Handshake packets sent at the same time expire
+    # together; GetPtoTimeAndSpace keeps the first space (Appendix A.8).
+    probe_detection = new_loss_detection
+    probe_detection.record_packet_sent(Level::Initial, sent_packet(0, 0.seconds))
+    probe_detection.record_packet_sent(Level::Handshake, sent_packet(0, 0.seconds))
+    probe_expired = probe_detection.handle_loss_detection_timeout(999.milliseconds, does_the_amplification_limit_block_sending: false).should_not be_nil
+    probe_expired.level.should eq Level::Initial
+    # Loss time: the same packets and acknowledgments in both spaces give
+    # the same loss time; GetLossTimeAndSpace keeps the first space.
+    detection = new_loss_detection
+    {Level::Initial, Level::Handshake}.each do |level|
+      detection.record_packet_sent(level, sent_packet(0, 0.seconds))
+      3.times { |index| detection.record_packet_sent(level, sent_packet(index + 1, 15.milliseconds)) }
+    end
+    detection.process_acknowledgment(Level::Initial, ack_of({3, 3}), 0.seconds, 25.milliseconds)
+    detection.process_acknowledgment(Level::Handshake, ack_of({3, 3}), 0.seconds, 25.milliseconds)
+    loss_expired = detection.handle_loss_detection_timeout(26_250.microseconds, does_the_amplification_limit_block_sending: false).should_not be_nil
+    loss_expired.has_the_probe_timeout_expired?.should be_false
+    loss_expired.level.should eq Level::Initial
   end
 
   it_satisfies({"QUIC-9002-6.2.1-pto-backoff", "QUIC-9002-6.2.1-pto-spaces"}, "arms the PTO on the earliest space, doubles it on each expiry and resets it on an acknowledgment") do
@@ -304,6 +328,26 @@ describe Mica::QUIC::LossDetection do
     controller.congestion_recovery_started_at.should eq seconds(6.1)
   end
 
+  it_satisfies "QUIC-9002-7.6-persistent-congestion", "counts only packets sent after the first RTT sample, not one sent at the same instant" do
+    controller = QUIC::NewRenoCongestionController.new
+    detection = new_loss_detection(controller: controller)
+    detection.peer_max_ack_delay = 100.milliseconds
+    detection.confirm_handshake
+    # The first sample is taken at 1.0 s; the duration is 3.9 s.
+    detection.record_packet_sent(Level::Application, sent_packet(0, seconds(0.6)))
+    detection.process_acknowledgment(Level::Application, ack_of({0, 0}), 0.seconds, seconds(1.0))
+    # Packet 1 leaves at 1.0 s, as the sample is taken; packet 2 4 s later.
+    detection.record_packet_sent(Level::Application, sent_packet(1, seconds(1.0)))
+    detection.record_packet_sent(Level::Application, sent_packet(2, seconds(5.0)))
+    detection.record_packet_sent(Level::Application, sent_packet(3, seconds(6.0)))
+    detection.record_packet_sent(Level::Application, sent_packet(4, seconds(6.0)))
+    detection.record_packet_sent(Level::Application, sent_packet(5, seconds(6.0), ack_eliciting: false))
+    result = detection.process_acknowledgment(Level::Application, ack_of({5, 5}), 0.seconds, seconds(6.1))
+    result.list_of_lost_packets.map(&.packet_number).should eq [1_u64, 2_u64]
+    # Packet 1 was not sent after the sample: no persistent congestion.
+    controller.congestion_window.should eq 6_600
+  end
+
   it_satisfies "QUIC-9002-7.6-persistent-congestion", "does not establish persistent congestion across a packet the same ACK frame acknowledges" do
     detection, controller = persistent_congestion_example
     # One ACK frame acknowledges packet 5 between the lost packets 2 to 4
@@ -350,8 +394,8 @@ describe Mica::QUIC::LossDetection do
     detection.process_acknowledgment(Level::Handshake, ack_of({0, 0}, ecn_counts: QUIC::EcnCounts.new(1_u64, 0_u64, 1_u64)), 0.seconds, 11.milliseconds)
     detection.ecn_validation_outcome.should eq QUIC::EcnValidationOutcome::NotMarking
     # This end sends only not-ECT packets, so an ECT(0) count fails it.
-    detection.process_acknowledgment(Level::Handshake, ack_of({3, 3}, ecn_counts: QUIC::EcnCounts.new(2_u64, 0_u64, 1_u64)), 0.seconds, 12.milliseconds)
-    detection.ecn_counts(Level::Handshake).should eq QUIC::EcnCounts.new(2_u64, 0_u64, 1_u64)
+    detection.process_acknowledgment(Level::Handshake, ack_of({3, 3}, ecn_counts: QUIC::EcnCounts.new(1_u64, 0_u64, 2_u64)), 0.seconds, 12.milliseconds)
+    detection.ecn_counts(Level::Handshake).should eq QUIC::EcnCounts.new(1_u64, 0_u64, 2_u64)
     detection.ecn_validation_outcome.should eq QUIC::EcnValidationOutcome::Failed
   end
 
@@ -383,5 +427,16 @@ describe Mica::QUIC::LossDetection do
     detection.process_acknowledgment(Level::Handshake, ack_of({3, 3}, ecn_counts: newer_counts), 0.seconds, 10.milliseconds)
     detection.process_acknowledgment(Level::Handshake, ack_of({1, 1}, ecn_counts: QUIC::EcnCounts.new(0_u64, 0_u64, 1_u64)), 0.seconds, 11.milliseconds)
     detection.ecn_counts(Level::Handshake).should eq newer_counts
+  end
+  it_satisfies "QUIC-9000-13.4.2.1-reordered-ack-ecn", "does not validate the ECN counts of an ACK frame whose largest acknowledged equals the one before" do
+    detection = new_loss_detection
+    4.times { |packet_number| detection.record_packet_sent(Level::Handshake, sent_packet(packet_number, 0.seconds)) }
+    first_counts = QUIC::EcnCounts.new(0_u64, 0_u64, 0_u64)
+    detection.process_acknowledgment(Level::Handshake, ack_of({3, 3}, ecn_counts: first_counts), 0.seconds, 10.milliseconds)
+    # The same largest, 3, newly acknowledging packet 1: not an increase,
+    # so its ECT(0) count is neither recorded nor validated.
+    detection.process_acknowledgment(Level::Handshake, ack_of({3, 3}, {1, 1}, ecn_counts: QUIC::EcnCounts.new(1_u64, 0_u64, 0_u64)), 0.seconds, 11.milliseconds)
+    detection.ecn_counts(Level::Handshake).should eq first_counts
+    detection.ecn_validation_outcome.should eq QUIC::EcnValidationOutcome::NotMarking
   end
 end

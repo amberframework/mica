@@ -184,10 +184,15 @@ describe "Mica::QUIC::ServerConnection loss recovery" do
     controller.can_send?(1_200).should be_false
     client.list_of_received_crypto_bytes[Level::Handshake].size.should be < 30_004
     # A client PING is acknowledged at once, in a packet with only an ACK.
+    in_flight_before = controller.bytes_in_flight
     connection.receive_datagram(handshake_datagram(client, [QUIC::PingFrame.new] of QUIC::Frame), 6.milliseconds)
-    ack_only = open_all(client, QUICSpec.datagrams(connection, 6.milliseconds))
+    ack_only_datagrams = QUICSpec.datagrams(connection, 6.milliseconds)
+    ack_only = open_all(client, ack_only_datagrams)
     ack_only.size.should eq 1
     ack_only.first.list_of_frames.all?(QUIC::AckFrame).should be_true
+    # Its ACK frame fills the header protection sample, so it carries no
+    # PADDING and is not in flight (RFC 9002, section 2).
+    controller.bytes_in_flight.should eq in_flight_before
     # A PTO's probes go out although the window is full.
     deadline = connection.next_deadline.should_not be_nil
     connection.handle_deadline(deadline)
@@ -438,7 +443,7 @@ describe "Mica::QUIC::ServerConnection loss recovery" do
     spacing = Time::Span.new(nanoseconds: (paced_datagrams.first.size / rate * 1_000_000_000).round.to_i64)
     next_deadline = connection.next_deadline.should_not be_nil
     (next_deadline - deadline - spacing).abs.should be <= 1.microsecond
-    connection.handle_deadline(next_deadline)
+    # A send opportunity at that time, with no event before it, sends.
     QUICSpec.datagrams(connection, next_deadline).size.should eq 1
   end
 
@@ -503,6 +508,17 @@ describe "Mica::QUIC::ServerConnection loss recovery" do
     connection.receive_datagram(client.packet(Level::Application, [QUIC::AckFrame.new(0_u64, 0_u64, 0_u64)] of QUIC::Frame), deadline)
     list_of_frames = open_all(client, QUICSpec.datagrams(connection, deadline)).flat_map(&.list_of_frames)
     list_of_frames.any?(QUIC::HandshakeDoneFrame).should be_false
+  end
+
+  it_satisfies "QUIC-9000-10.1-idle-timeout", "restarts the idle timer when it sends an ack-eliciting packet" do
+    limits = QUIC::ConnectionLimits.custom(max_idle_timeout: 300.milliseconds)
+    client, connection, _ = QUICSpec.start(limits, client: reordering_client)
+    open_all(client, QUICSpec.datagrams(connection))
+    finish_handshake(client, connection, 100.milliseconds)
+    # HANDSHAKE_DONE, ack-eliciting, goes at 150 ms: the idle timer runs
+    # from then, and the 300 ms idle timeout comes before the PTO.
+    QUICSpec.datagrams(connection, 150.milliseconds).size.should eq 1
+    connection.next_deadline.should eq 450.milliseconds
   end
 
   it_satisfies "QUIC-9000-13.4-ecn-counts", "records the ECN counts a client reports, fails validation on ECT(0) counts, and keeps the connection open" do

@@ -245,8 +245,10 @@ describe Mica::QUIC::ServerConnection do
 
   it_satisfies "QUIC-9000-13.1-ack-unsent", "closes with PROTOCOL_VIOLATION for an ACK of a packet never sent" do
     client, connection, _ = QUICSpec.start
-    QUICSpec.datagrams(connection).each { |datagram| client.open_datagram(datagram) }
-    connection.receive_datagram(handshake_packet(client, [QUIC::AckFrame.new(50_u64, 0_u64, 0_u64)] of QUIC::Frame), 10.milliseconds)
+    list_of_packets = QUICSpec.datagrams(connection).flat_map { |datagram| client.open_datagram(datagram) }
+    # The packet number after the last Handshake packet sent: one past the end.
+    unsent_packet_number = list_of_packets.select { |packet| packet.packet_type == QUIC::PacketType::Handshake }.max_of(&.packet_number) + 1
+    connection.receive_datagram(handshake_packet(client, [QUIC::AckFrame.new(unsent_packet_number, 0_u64, 0_u64)] of QUIC::Frame), 10.milliseconds)
     expect_closed_with(connection, client, QUIC::TransportErrorCode::ProtocolViolation)
   end
 

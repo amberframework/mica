@@ -11,6 +11,7 @@ describe Mica::QUIC::NewRenoCongestionController do
     QUIC::NewRenoCongestionController.new(1_500).congestion_window.should eq 14_720
     QUIC::NewRenoCongestionController.new(9_000).congestion_window.should eq 18_000
     QUIC::NewRenoCongestionController.new(1_200).minimum_window.should eq 2_400
+    QUIC::NewRenoCongestionController.new(1_200).bytes_acknowledged_toward_window_growth.should eq 0
     expect_raises(ArgumentError) { QUIC::NewRenoCongestionController.new(1_000) }
   end
 
@@ -26,6 +27,10 @@ describe Mica::QUIC::NewRenoCongestionController do
     controller.bytes_in_flight.should eq 0
     controller.congestion_window.should eq 13_200
     controller.in_slow_start?.should be_true
+    # A probe can take bytes in flight past the window; none are left then.
+    12.times { |packet_number| controller.on_packet_sent(sent_packet(packet_number + 2, 20.milliseconds)) }
+    controller.bytes_in_flight.should eq 14_400
+    controller.bytes_available.should eq 0
   end
 
   it_satisfies({"QUIC-9002-7.3.2-recovery", "QUIC-9002-7.3.3-congestion-avoidance"}, "halves the window once per recovery period keyed on send time, then grows by one datagram per window") do
@@ -92,6 +97,13 @@ describe Mica::QUIC::NewRenoCongestionController do
     # A new congestion event counts again from zero (section 7.3.3).
     controller.on_packets_lost([sent_packet(2, 4.seconds)], 5.seconds)
     controller.congestion_window.should eq 3_000
+    controller.bytes_acknowledged_toward_window_growth.should eq 0
+    # So does persistent congestion: slow start back from the minimum
+    # window must not reach congestion avoidance with bytes already counted.
+    controller.on_packet_sent(sent_packet(3, 6.seconds))
+    controller.on_packets_acknowledged([sent_packet(3, 6.seconds)], 6_500.milliseconds)
+    controller.bytes_acknowledged_toward_window_growth.should eq 1_200
+    controller.on_persistent_congestion
     controller.bytes_acknowledged_toward_window_growth.should eq 0
   end
 
@@ -261,6 +273,16 @@ describe Mica::QUIC::Pacer do
     expect_raises(ArgumentError, /one burst/) { pacer.time_when_bucket_holds(12_001) }
     expect_raises(ArgumentError, /burst_packet_count/) { QUIC::Pacer.new(burst_packet_count: 0) }
     QUIC::Pacer.new(burst_packet_count: 1).burst_bytesize.should eq 1_200
+    # The first refill, however late, finds the bucket full and no fuller.
+    late_pacer = QUIC::Pacer.new(max_datagram_size: 1_200)
+    late_pacer.refill_bucket_until(3_600.seconds, 150_000.0)
+    late_pacer.available_bytes.should eq 12_000.0
+    # Any positive rate is accepted, and a wait converts to whole nanoseconds:
+    # 1,200 bytes at 1,200 bytes per second is exactly one second.
+    slow_pacer = QUIC::Pacer.new(max_datagram_size: 1_200)
+    slow_pacer.record_packet_sent(12_000, 0.seconds, 0.5)
+    slow_pacer.refill_bucket_until(0.seconds, 1_200.0)
+    slow_pacer.time_when_bucket_holds(1_200).should eq 1.second
   end
 
   it_satisfies "QUIC-9002-7.7-pacer-burst", "limits a burst to the initial congestion window" do
