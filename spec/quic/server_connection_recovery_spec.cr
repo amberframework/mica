@@ -194,18 +194,21 @@ describe "Mica::QUIC::ServerConnection loss recovery" do
   it_satisfies "QUIC-9002-7.3.2-recovery-allowance", "lets one packet past a full window at the send opportunity that follows entering recovery, and no more" do
     client, connection, _ = start_with_validated_address(certificate_bytesize: 30_000)
     controller = connection.congestion_controller
-    # Packet 3 is acknowledged at 30 ms (the pacer has refilled): packet 0
-    # is lost, the window halves to 6,000 and bytes in flight stay above it.
-    connection.receive_datagram(handshake_datagram(client, [ack_of_handshake({3, 3})] of QUIC::Frame), 30.milliseconds)
+    # Packet 3 is acknowledged at 300 ms, when the pacer holds a full burst
+    # again: packet 0 is lost, the window halves to 6,000 and bytes in
+    # flight stay above it.
+    connection.receive_datagram(handshake_datagram(client, [ack_of_handshake({3, 3})] of QUIC::Frame), 300.milliseconds)
     controller.congestion_window.should eq 6_000
     controller.can_send?(1_200).should be_false
     controller.has_a_recovery_packet_allowance?.should be_true
     in_flight_before = controller.bytes_in_flight
-    past_the_window = open_all(client, QUICSpec.datagrams(connection, 30.milliseconds))
-    past_the_window.count(&.list_of_frames.any?(&.ack_eliciting?)).should eq 1
-    controller.bytes_in_flight.should eq in_flight_before + 1_200
+    list_of_datagrams = QUICSpec.datagrams(connection, 300.milliseconds)
+    list_of_datagrams.size.should eq 1
+    open_all(client, list_of_datagrams).count(&.list_of_frames.any?(&.ack_eliciting?)).should eq 1
+    controller.bytes_in_flight.should eq in_flight_before + list_of_datagrams.first.size
+    controller.bytes_in_flight.should be > controller.congestion_window
     controller.has_a_recovery_packet_allowance?.should be_false
-    QUICSpec.datagrams(connection, 30.milliseconds).should be_empty
+    QUICSpec.datagrams(connection, 300.milliseconds).should be_empty
   end
 
   it_satisfies({"QUIC-9002-7.3.2-recovery-allowance", "QUIC-9002-7.7-pacing"},

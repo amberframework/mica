@@ -79,6 +79,22 @@ describe Mica::QUIC::NewRenoCongestionController do
     controller.bytes_acknowledged_toward_window_growth.should eq 0
   end
 
+  it_satisfies "QUIC-9002-7.3.3-byte-counting", "carries the bytes acknowledged past a full window toward the next one" do
+    controller = QUIC::NewRenoCongestionController.new
+    controller.on_packets_lost([sent_packet(0, 0.seconds)], 10.milliseconds)
+    controller.congestion_window.should eq 6_000
+    # Six 1,100-byte packets: 6,600 bytes, one window of 6,000 and 600 over.
+    list_of_packets = (1..12).map { |packet_number| sent_packet(packet_number, 20.milliseconds, sent_bytes: 1_100) }
+    list_of_packets.each { |packet| controller.on_packet_sent(packet) }
+    controller.on_packets_acknowledged(list_of_packets[0, 6], 30.milliseconds)
+    controller.congestion_window.should eq 7_200
+    controller.bytes_acknowledged_toward_window_growth.should eq 600
+    # Six more: 600 + 6,600 = 7,200 bytes, exactly the new window.
+    controller.on_packets_acknowledged(list_of_packets[6, 6], 40.milliseconds)
+    controller.congestion_window.should eq 8_400
+    controller.bytes_acknowledged_toward_window_growth.should eq 0
+  end
+
   it_satisfies "QUIC-9002-7.3.2-recovery-allowance", "allows one packet only from entering recovery until it is spent, the recovery period ends, or persistent congestion" do
     controller = QUIC::NewRenoCongestionController.new
     controller.has_a_recovery_packet_allowance?.should be_false
