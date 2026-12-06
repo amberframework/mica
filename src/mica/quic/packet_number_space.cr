@@ -1,15 +1,8 @@
 module Mica::QUIC
-  # One ack-eliciting packet the connection sent and still waits to see
-  # acknowledged, with what it would need to send again if it was lost.
-  #
-  # :nodoc:
-  record SentPacket, packet_number : UInt64, time_sent : Time::Span,
-    list_of_crypto_ranges : Array({UInt64, Int32}), carries_handshake_done : Bool
-
   # The state of one packet number space (RFC 9000, section 12.3): its keys,
   # the packet numbers received and waiting to be acknowledged, the CRYPTO
-  # stream in each direction, and the packets sent and not yet
-  # acknowledged.
+  # stream in each direction, and the CRYPTO ranges waiting to be sent
+  # again. The packets sent and not yet acknowledged are `LossDetection`'s.
   #
   # :nodoc:
   class PacketNumberSpace
@@ -22,6 +15,9 @@ module Mica::QUIC
     getter? acknowledgment_pending : Bool = false
     getter next_packet_number : UInt64 = 0_u64
     getter largest_acknowledged_by_peer : UInt64?
+    # True when a PTO asked for a probe in this space and nothing else
+    # ack-eliciting waits to be sent: the next packet carries a PING.
+    property? has_a_probe_ping_waiting : Bool = false
 
     def initialize(@level : EncryptionLevel, *, max_crypto_buffer_bytes : Int32, @max_ack_ranges : Int32)
       @crypto_stream_reassembly = CryptoStreamReassembly.new(max_crypto_buffer_bytes)
@@ -34,7 +30,6 @@ module Mica::QUIC
       @crypto_send_buffer = IO::Memory.new
       @crypto_bytes_sent_once = 0_u64
       @list_of_crypto_ranges_to_resend = [] of {UInt64, Int32}
-      @sent_packets_by_packet_number = {} of UInt64 => SentPacket
     end
 
     def install(read_protector : PacketProtector, write_protector : PacketProtector) : Nil
@@ -52,7 +47,7 @@ module Mica::QUIC
       @acknowledgment_pending = false
       @list_of_crypto_ranges_to_resend.clear
       @crypto_bytes_sent_once = @crypto_send_buffer.size.to_u64
-      @sent_packets_by_packet_number.clear
+      @has_a_probe_ping_waiting = false
     end
 
     # Returns true when *packet_number* was received before (or is older
@@ -139,19 +134,14 @@ module Mica::QUIC
       Math.max(chunk_bytesize, 0)
     end
 
-    # Records a packet sent and moves to the next packet number.
-    def record_sent(packet_number : UInt64, sent_packet : SentPacket?) : Nil
+    # Moves to the packet number after *packet_number*, which was just
+    # sent.
+    def record_sent(packet_number : UInt64) : Nil
       @next_packet_number = packet_number + 1
-      if sent_packet
-        @sent_packets_by_packet_number[packet_number] = sent_packet
-      end
     end
 
-    def has_unacknowledged_packets? : Bool
-      !@sent_packets_by_packet_number.empty?
-    end
-
-    # Forgets the packets *ack_frame* acknowledges. Raises `TransportError`
+    # Checks *ack_frame* and records its largest acknowledged packet
+    # number, which later packet numbers are encoded against. Raises `TransportError`
     # (PROTOCOL_VIOLATION) when it acknowledges a packet number never sent
     # (RFC 9000, section 13.1).
     def process_ack_frame(ack_frame : AckFrame) : Nil
@@ -163,23 +153,50 @@ module Mica::QUIC
       if largest_so_far.nil? || ack_frame.largest_acknowledged > largest_so_far
         @largest_acknowledged_by_peer = ack_frame.largest_acknowledged
       end
-      ack_frame.each_acknowledged_range do |smallest, largest|
-        @sent_packets_by_packet_number.reject! { |packet_number, _| smallest <= packet_number <= largest }
-      end
     end
 
-    # Treats every unacknowledged packet as lost: queues its CRYPTO data to
-    # be sent again and returns true when one of them carried
-    # HANDSHAKE_DONE.
-    def requeue_unacknowledged_packets : Bool
-      handshake_done_lost = false
-      @sent_packets_by_packet_number.each_value do |sent_packet|
-        @list_of_crypto_ranges_to_resend.concat(sent_packet.list_of_crypto_ranges)
-        handshake_done_lost ||= sent_packet.carries_handshake_done
-      end
+    # Queues a CRYPTO range sent in a packet that was lost (or that a PTO
+    # probes) to go out again in a new CRYPTO frame (RFC 9000, section
+    # 13.3). Overlapping and touching ranges merge, so data queued twice
+    # goes out once.
+    def queue_crypto_range_to_resend(offset : UInt64, length : Int32) : Nil
+      return if @discarded || length < 1
+      @list_of_crypto_ranges_to_resend << {offset, length}
       @list_of_crypto_ranges_to_resend.sort_by!(&.[0])
-      @sent_packets_by_packet_number.clear
-      handshake_done_lost
+      list_of_merged_ranges = [] of {UInt64, Int32}
+      @list_of_crypto_ranges_to_resend.each do |(range_offset, range_length)|
+        previous = list_of_merged_ranges.last?
+        if previous && range_offset <= previous[0] + previous[1]
+          merged_end = {previous[0] + previous[1], range_offset + range_length}.max
+          list_of_merged_ranges[-1] = {previous[0], (merged_end - previous[0]).to_i32}
+        else
+          list_of_merged_ranges << {range_offset, range_length}
+        end
+      end
+      @list_of_crypto_ranges_to_resend = list_of_merged_ranges
+    end
+
+    # Takes a CRYPTO range the peer acknowledged out of the ranges waiting
+    # to be resent, so a range a probe queued is not sent after the
+    # original arrived.
+    def forget_acknowledged_crypto_range(offset : UInt64, length : Int32) : Nil
+      acknowledged_end = offset + length
+      list_of_remaining_ranges = [] of {UInt64, Int32}
+      @list_of_crypto_ranges_to_resend.each do |(range_offset, range_length)|
+        range_end = range_offset + range_length
+        if range_end <= offset || range_offset >= acknowledged_end
+          list_of_remaining_ranges << {range_offset, range_length}
+          next
+        end
+        list_of_remaining_ranges << {range_offset, (offset - range_offset).to_i32} if range_offset < offset
+        list_of_remaining_ranges << {acknowledged_end, (range_end - acknowledged_end).to_i32} if range_end > acknowledged_end
+      end
+      @list_of_crypto_ranges_to_resend = list_of_remaining_ranges
+    end
+
+    # Returns true when CRYPTO data sent once is waiting to be sent again.
+    def has_crypto_data_to_resend? : Bool
+      !@list_of_crypto_ranges_to_resend.empty?
     end
   end
 end

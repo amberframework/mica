@@ -1,0 +1,85 @@
+module Mica::QUIC
+  # Decides how many bytes a connection may have in flight (RFC 9002,
+  # section 7). `LossDetection` feeds it every packet sent, acknowledged,
+  # lost or discarded; `ServerConnection` asks it before sending an
+  # ack-eliciting packet and reads its pacing rate. `NewRenoCongestionController`
+  # is the first implementation; a delay-based one subclasses this too.
+  #
+  # Packets that carry only ACK frames (or CONNECTION_CLOSE) are never held
+  # back by it, and probe packets sent on a PTO may exceed its window
+  # (section 7.5).
+  abstract class CongestionController
+    # The largest datagram this end sends, which the window is counted in
+    # (max_datagram_size, RFC 9002 Appendix B.2).
+    getter max_datagram_size : Int32
+
+    # True while the sender is application limited: it stopped sending for
+    # lack of data, not for lack of window or pacing. The window does not
+    # grow on acknowledgments while it is (RFC 9002, section 7.8). The
+    # connection sets it after each round of sending.
+    property? application_limited : Bool = false
+
+    # True from a congestion event until one ack-eliciting packet has gone
+    # past the window: entering recovery lets a single packet out to speed
+    # up loss recovery (RFC 9002, section 7, and MaybeSendOnePacket in
+    # Appendix B.6).
+    getter? has_a_recovery_packet_allowance : Bool = false
+
+    def initialize(@max_datagram_size : Int32 = MINIMUM_INITIAL_DATAGRAM_BYTESIZE)
+      raise ArgumentError.new("max_datagram_size must be at least 1200") if @max_datagram_size < MINIMUM_INITIAL_DATAGRAM_BYTESIZE
+    end
+
+    # Returns the congestion window in bytes.
+    abstract def congestion_window : Int64
+
+    # Returns the bytes of in-flight packets not yet acknowledged, declared
+    # lost or discarded.
+    abstract def bytes_in_flight : Int64
+
+    # Records an in-flight packet that was sent (OnPacketSentCC, Appendix
+    # B.4).
+    abstract def on_packet_sent(sent_packet : SentPacket) : Nil
+
+    # Records packets newly acknowledged by one ACK frame (OnPacketsAcked,
+    # Appendix B.5).
+    abstract def on_packets_acknowledged(list_of_acknowledged_packets : Array(SentPacket), now : Time::Span) : Nil
+
+    # Records packets declared lost by one detection pass (OnPacketsLost,
+    # Appendix B.8), a congestion event when any was in flight.
+    abstract def on_packets_lost(list_of_lost_packets : Array(SentPacket), now : Time::Span) : Nil
+
+    # Collapses the window after `LossDetection` establishes persistent
+    # congestion (RFC 9002, section 7.6.2).
+    abstract def on_persistent_congestion : Nil
+
+    # Takes packets of a discarded packet number space out of bytes in
+    # flight without treating them as acknowledged or lost (Appendix B.9).
+    abstract def remove_discarded_packets(list_of_discarded_packets : Array(SentPacket)) : Nil
+
+    # Spends the single packet entering recovery allows past the window.
+    def use_recovery_packet_allowance : Nil
+      @has_a_recovery_packet_allowance = false
+    end
+
+    # Returns the window left: the congestion window less bytes in flight,
+    # never negative.
+    def bytes_available : Int64
+      {congestion_window - bytes_in_flight, 0_i64}.max
+    end
+
+    # Returns true when an in-flight packet of *packet_bytesize* fits in the
+    # window (RFC 9002, section 7: bytes in flight never exceed it, except
+    # for probes).
+    def can_send?(packet_bytesize : Int32) : Bool
+      bytes_in_flight + packet_bytesize <= congestion_window
+    end
+
+    # The pacing hook (RFC 9002, section 7.7): the rate, in bytes per
+    # second, `Pacer` spreads in-flight packets at, N * congestion_window /
+    # smoothed_rtt with N = 1.25.
+    def pacing_rate_in_bytes_per_second(smoothed_round_trip_time : Time::Span) : Float64
+      round_trip_seconds = {smoothed_round_trip_time, RoundTripTimeEstimator::TIMER_GRANULARITY}.max.total_seconds
+      Pacer::RATE_MULTIPLIER * congestion_window / round_trip_seconds
+    end
+  end
+end

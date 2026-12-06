@@ -1,0 +1,108 @@
+require "./support"
+
+private def sent_packet(packet_number : Int, time_sent : Time::Span, sent_bytes : Int32 = 1_200,
+                        in_flight : Bool = true) : QUIC::SentPacket
+  QUIC::SentPacket.new(packet_number.to_u64, time_sent, sent_bytes, ack_eliciting: in_flight, in_flight: in_flight)
+end
+
+describe Mica::QUIC::NewRenoCongestionController do
+  it_satisfies "QUIC-9002-7.2-initial-window", "starts at min(10 * max_datagram_size, max(14720, 2 * max_datagram_size)) with a minimum of two datagrams" do
+    QUIC::NewRenoCongestionController.new(1_200).congestion_window.should eq 12_000
+    QUIC::NewRenoCongestionController.new(1_500).congestion_window.should eq 14_720
+    QUIC::NewRenoCongestionController.new(9_000).congestion_window.should eq 18_000
+    QUIC::NewRenoCongestionController.new(1_200).minimum_window.should eq 2_400
+    expect_raises(ArgumentError) { QUIC::NewRenoCongestionController.new(1_000) }
+  end
+
+  it_satisfies "QUIC-9002-7.3.1-slow-start", "grows the window by the bytes acknowledged in slow start and counts only in-flight packets" do
+    controller = QUIC::NewRenoCongestionController.new
+    controller.on_packet_sent(sent_packet(0, 0.seconds))
+    controller.on_packet_sent(sent_packet(1, 0.seconds, sent_bytes: 50, in_flight: false))
+    controller.bytes_in_flight.should eq 1_200
+    controller.bytes_available.should eq 10_800
+    controller.can_send?(10_800).should be_true
+    controller.can_send?(10_801).should be_false
+    controller.on_packets_acknowledged([sent_packet(0, 0.seconds), sent_packet(1, 0.seconds, sent_bytes: 50, in_flight: false)], 10.milliseconds)
+    controller.bytes_in_flight.should eq 0
+    controller.congestion_window.should eq 13_200
+    controller.in_slow_start?.should be_true
+  end
+
+  it_satisfies({"QUIC-9002-7.3.2-recovery", "QUIC-9002-7.3.3-congestion-avoidance"}, "halves the window once per recovery period keyed on send time, then grows by one datagram per window") do
+    controller = QUIC::NewRenoCongestionController.new
+    4.times { |packet_number| controller.on_packet_sent(sent_packet(packet_number, 1.second)) }
+    controller.on_packets_lost([sent_packet(0, 1.second)], 2.seconds)
+    controller.slow_start_threshold.should eq 6_000
+    controller.congestion_window.should eq 6_000
+    controller.congestion_recovery_started_at.should eq 2.seconds
+    # Entering recovery lets one packet past the window (Appendix B.6).
+    controller.has_a_recovery_packet_allowance?.should be_true
+    controller.use_recovery_packet_allowance
+    controller.has_a_recovery_packet_allowance?.should be_false
+    # A loss of a packet sent before the recovery period began is part of
+    # the same event.
+    controller.on_packets_lost([sent_packet(1, 1.second)], 2_500.milliseconds)
+    controller.congestion_window.should eq 6_000
+    # Acknowledgments of packets sent before it do not grow the window.
+    controller.on_packets_acknowledged([sent_packet(2, 1.second)], 3.seconds)
+    controller.congestion_window.should eq 6_000
+    # After recovery: congestion avoidance, 1,200 * 1,200 / 6,000 = 240 bytes.
+    controller.on_packet_sent(sent_packet(4, 3.seconds))
+    controller.on_packets_acknowledged([sent_packet(4, 3.seconds)], 3_100.milliseconds)
+    controller.in_slow_start?.should be_false
+    controller.congestion_window.should eq 6_240
+    # A loss after recovery is a new event, floored at the minimum window.
+    small = QUIC::NewRenoCongestionController.new
+    small.on_persistent_congestion
+    small.on_packets_lost([sent_packet(9, 5.seconds)], 6.seconds)
+    small.congestion_window.should eq 2_400
+  end
+
+  it_satisfies "QUIC-9002-7.8-application-limited", "does not grow the window while the sender is application limited" do
+    controller = QUIC::NewRenoCongestionController.new
+    controller.on_packet_sent(sent_packet(0, 0.seconds))
+    controller.application_limited = true
+    controller.on_packets_acknowledged([sent_packet(0, 0.seconds)], 10.milliseconds)
+    controller.bytes_in_flight.should eq 0
+    controller.congestion_window.should eq 12_000
+  end
+
+  it_satisfies "QUIC-9002-7.6-persistent-congestion", "collapses the window to the minimum and ends the recovery period on persistent congestion" do
+    controller = QUIC::NewRenoCongestionController.new
+    controller.on_packets_lost([sent_packet(0, 1.second)], 2.seconds)
+    controller.on_persistent_congestion
+    controller.congestion_window.should eq 2_400
+    controller.congestion_recovery_started_at.should be_nil
+  end
+
+  it_satisfies "QUIC-9002-6.4-discard-space", "removes discarded packets from bytes in flight without a congestion event" do
+    controller = QUIC::NewRenoCongestionController.new
+    controller.on_packet_sent(sent_packet(0, 0.seconds))
+    controller.remove_discarded_packets([sent_packet(0, 0.seconds)])
+    controller.bytes_in_flight.should eq 0
+    controller.congestion_window.should eq 12_000
+    controller.congestion_recovery_started_at.should be_nil
+  end
+end
+
+describe Mica::QUIC::Pacer do
+  it_satisfies "QUIC-9002-7.7-pacing", "lets a burst of ten packets go, then spaces packets at 1.25 * cwnd / smoothed_rtt" do
+    controller = QUIC::NewRenoCongestionController.new
+    # 1.25 * 12,000 bytes / 100 ms = 150,000 bytes per second.
+    rate = controller.pacing_rate_in_bytes_per_second(100.milliseconds)
+    rate.should eq 150_000.0
+    pacer = QUIC::Pacer.new(max_datagram_size: 1_200)
+    pacer.burst_bytesize.should eq 12_000
+    10.times do
+      pacer.earliest_send_time(0.seconds, 1_200, rate).should eq 0.seconds
+      pacer.record_packet_sent(1_200, 0.seconds, rate)
+    end
+    # 1,200 bytes at 150,000 bytes per second: 8 ms.
+    pacer.earliest_send_time(0.seconds, 1_200, rate).should eq 8.milliseconds
+    pacer.time_when_bucket_holds(1_200).should eq 8.milliseconds
+    pacer.earliest_send_time(8.milliseconds, 1_200, rate).should eq 8.milliseconds
+    # After a long idle period the bucket holds one burst, no more.
+    pacer.earliest_send_time(10.seconds, 1_200, rate)
+    pacer.available_bytes.should eq 12_000.0
+  end
+end

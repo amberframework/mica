@@ -25,10 +25,17 @@ module Mica::QUIC
   #   4.9);
   # - holds 1-RTT packets that arrive before the handshake completes and
   #   opens them after (RFC 9001, section 5.7);
-  # - sends CRYPTO data again when it is not acknowledged within a fixed
-  #   probe timeout (three times an initial RTT of 333 ms; RFC 9002's full
-  #   loss recovery is a later step), and closes silently at the idle or
-  #   handshake timeout.
+  # - recovers from loss as RFC 9002 describes (`LossDetection`): RTT
+  #   samples from ACK frames, loss by packet and time threshold, a probe
+  #   timeout with exponential backoff, and the CRYPTO ranges and
+  #   HANDSHAKE_DONE of lost packets sent again as new frames in new
+  #   packets (RFC 9000, section 13.3);
+  # - holds ack-eliciting packets to a `CongestionController`'s window
+  #   (`NewRenoCongestionController` unless another is given) and spreads
+  #   them with a `Pacer`; packets that carry only ACK frames or
+  #   CONNECTION_CLOSE are never held back, and probe packets may exceed
+  #   the window (RFC 9002, sections 7.5 and 7.7);
+  # - closes silently at the idle or handshake timeout.
   #
   # 1-RTT frames other than ACK, CRYPTO and CONNECTION_CLOSE are parsed and
   # checked, then ignored; their packets are acknowledged.
@@ -44,12 +51,18 @@ module Mica::QUIC
   # connection.take_list_of_events
   # ```
   class ServerConnection
-    # The RTT assumed before any is measured (RFC 9002, section 6.2.2).
-    INITIAL_ROUND_TRIP_TIME = 333.milliseconds
+    # Ack-eliciting datagrams a PTO lets out past the congestion window,
+    # the pacer and the sent-packet record bound (RFC 9002, section 6.2.4:
+    # one or two).
+    PROBE_DATAGRAMS_PER_TIMEOUT = 2
 
-    # How long a CRYPTO or HANDSHAKE_DONE frame waits for its
-    # acknowledgment before it is sent again.
-    PROBE_TIMEOUT = INITIAL_ROUND_TRIP_TIME * 3
+    # The ack_delay_exponent assumed for the peer until its transport
+    # parameters are read (RFC 9000, section 18.2).
+    private DEFAULT_PEER_ACK_DELAY_EXPONENT = 3
+
+    # ACK Delay values are capped at 2^40 microseconds before they are
+    # scaled, so the shift cannot overflow.
+    private MAXIMUM_ACK_DELAY_MICROSECONDS = 1_u64 << 40
 
     # The ack_delay_exponent this end uses (the protocol default, so it is
     # not sent as a transport parameter).
@@ -81,8 +94,12 @@ module Mica::QUIC
     @bytes_sent = 0_i64
     @created_at : Time::Span
     @last_activity_at : Time::Span
-    @last_ack_eliciting_sent_at : Time::Span? = nil
     @handshake_done_pending = false
+    @handshake_done_acknowledged = false
+    @loss_detection : LossDetection
+    @pacer : Pacer
+    @probe_datagrams_owed = 0
+    @peer_ack_delay_exponent = DEFAULT_PEER_ACK_DELAY_EXPONENT
     @pending_close_frame : ConnectionCloseFrame? = nil
     @list_of_early_one_rtt_packets = [] of Bytes
     @header_protection_mask = Bytes.new(5)
@@ -97,9 +114,13 @@ module Mica::QUIC
     # this end's encoded transport parameters (with
     # original_destination_connection_id and initial_source_connection_id,
     # RFC 9000 section 7.3) and returns the `HandshakeDriver` to use; the
-    # first datagram is then processed.
+    # first datagram is then processed. *congestion_controller* holds
+    # ack-eliciting packets to its window; it starts empty and is this
+    # connection's alone.
     def initialize(first_datagram : Bytes, *, @limits : ConnectionLimits, now : Time::Span, local_connection_id : Bytes,
-                   initial_keys_provider : InitialKeysProvider, & : Bytes -> HandshakeDriver)
+                   initial_keys_provider : InitialKeysProvider,
+                   congestion_controller : CongestionController = NewRenoCongestionController.new,
+                   & : Bytes -> HandshakeDriver)
       if first_datagram.size < MINIMUM_INITIAL_DATAGRAM_BYTESIZE
         raise MalformedPacketError.new("a client's first datagram is #{first_datagram.size} bytes, under 1200")
       end
@@ -117,6 +138,8 @@ module Mica::QUIC
       @peer_connection_id = first_header.source_connection_id.dup
       @created_at = now
       @last_activity_at = now
+      @loss_detection = LossDetection.new(congestion_controller, max_sent_packet_records: @limits.max_sent_packet_records)
+      @pacer = Pacer.new(max_datagram_size: congestion_controller.max_datagram_size)
       @list_of_spaces = EncryptionLevel.values.map do |level|
         PacketNumberSpace.new(level, max_crypto_buffer_bytes: @limits.max_crypto_buffer_bytes,
           max_ack_ranges: @limits.max_ack_ranges)
@@ -154,6 +177,34 @@ module Mica::QUIC
         max_datagram_frame_size: datagram_frame_size > 0 ? datagram_frame_size.to_u64 : nil)
     end
 
+    # Returns the congestion controller that holds this connection's
+    # ack-eliciting packets to its window.
+    def congestion_controller : CongestionController
+      @loss_detection.congestion_controller
+    end
+
+    # Returns the connection's RTT estimate (RFC 9002, section 5).
+    def round_trip_time_estimator : RoundTripTimeEstimator
+      @loss_detection.round_trip_time_estimator
+    end
+
+    # Returns the PTO backoff exponent, pto_count (RFC 9002, section 6.2.1).
+    def probe_timeout_count : Int32
+      @loss_detection.probe_timeout_count
+    end
+
+    # Returns the ECN counts the client last reported in *level* (RFC 9000,
+    # section 13.4.1), nil before it reported any.
+    def ecn_counts(level : EncryptionLevel) : EcnCounts?
+      @loss_detection.ecn_counts(level)
+    end
+
+    # Returns what the connection has concluded about ECN on its path
+    # (RFC 9000, section 13.4.2).
+    def ecn_validation_outcome : EcnValidationOutcome
+      @loss_detection.ecn_validation_outcome
+    end
+
     # Returns the ALPN protocol the handshake chose, nil before.
     def alpn_protocol : String?
       @handshake_driver.alpn_protocol
@@ -164,7 +215,6 @@ module Mica::QUIC
       return if @closed || @pending_close_frame
       was_amplification_blocked = amplification_blocked?
       @bytes_received += bytes.size
-      @last_ack_eliciting_sent_at = now if was_amplification_blocked && @last_ack_eliciting_sent_at
       list_of_packets = PacketHeader.parse_list_of_coalesced_packets(bytes,
         short_header_connection_id_bytesize: @local_connection_id.size)
       list_of_packets.each do |packet|
@@ -172,6 +222,10 @@ module Mica::QUIC
         break if @closed || @pending_close_frame
       end
       process_early_one_rtt_packets(now)
+      # RFC 9002, Appendix A.6: bytes that lift the anti-amplification
+      # limit rearm the PTO, and a PTO that would have expired while the
+      # limit held runs now.
+      run_loss_detection_timer(now) if was_amplification_blocked && !amplification_blocked?
     rescue error : TransportError
       close_for_local_error(ConnectionCloseFrame.for_transport_error(error))
     rescue failure : HandshakeFailure
@@ -192,7 +246,12 @@ module Mica::QUIC
       if @pending_close_frame
         @closed = true
         wipe_handshake_driver
+        return
       end
+      # RFC 9002, section 7.8: stopping for lack of data (not of window or
+      # pacing) leaves the window underused, and it must not grow then.
+      congestion_controller.application_limited = !has_ack_eliciting_data_waiting?
+      @probe_datagrams_owed = 0
     end
 
     # Returns and forgets the events since the last call.
@@ -211,15 +270,20 @@ module Mica::QUIC
       if idle_timeout = effective_idle_timeout
         list_of_deadlines << @last_activity_at + idle_timeout
       end
-      if probe_deadline = next_probe_deadline
-        list_of_deadlines << probe_deadline
+      if loss_detection_deadline = @loss_detection.loss_detection_deadline(is_amplification_blocked: amplification_blocked?)
+        list_of_deadlines << loss_detection_deadline
+      end
+      if pacing_deadline = next_pacing_deadline
+        list_of_deadlines << pacing_deadline
       end
       list_of_deadlines.min?
     end
 
     # Runs the timers due at *now*: the handshake and idle timeouts (the
-    # connection closes silently) and the probe timeout (unacknowledged
-    # CRYPTO data and HANDSHAKE_DONE are queued again).
+    # connection closes silently) and the loss detection timer (packets
+    # lost by the time threshold have their frames queued again; a PTO
+    # queues one or two probe packets). A pacing deadline needs nothing
+    # here: the next `each_datagram_to_send` sends what it held back.
     def handle_deadline(now : Time::Span) : Nil
       return if @closed
       if !@handshake_complete && now >= @created_at + @limits.handshake_timeout
@@ -231,13 +295,7 @@ module Mica::QUIC
         close_silently("idle timeout")
         return
       end
-      probe_deadline = next_probe_deadline
-      if probe_deadline && now >= probe_deadline
-        @list_of_spaces.each do |space|
-          @handshake_done_pending = true if space.requeue_unacknowledged_packets
-        end
-        @last_ack_eliciting_sent_at = nil
-      end
+      run_loss_detection_timer(now)
     end
 
     private def effective_idle_timeout : Time::Span?
@@ -248,14 +306,94 @@ module Mica::QUIC
       list_of_timeouts.min?
     end
 
-    private def next_probe_deadline : Time::Span?
-      sent_at = @last_ack_eliciting_sent_at
-      return nil unless sent_at
-      return nil unless @list_of_spaces.any?(&.has_unacknowledged_packets?)
-      # RFC 9002, section 6.2.2.1: no probe timer while the anti-amplification
-      # limit blocks a full-size probe; it restarts when bytes arrive.
-      return nil if amplification_blocked?
-      sent_at + PROBE_TIMEOUT
+    # Returns when the pacer lets the next ack-eliciting datagram go, when
+    # one waits for it alone (not for the window or a record).
+    private def next_pacing_deadline : Time::Span?
+      return nil if @pending_close_frame || amplification_blocked?
+      # Data held back by the sent-packet record bound waits for an
+      # acknowledgment, not for the pacer.
+      has_sendable_data = EncryptionLevel.values.any? do |level|
+        has_ack_eliciting_data_waiting_in?(level) && @loss_detection.has_room_for_an_ack_eliciting_packet?(level)
+      end
+      return nil unless has_sendable_data
+      return nil unless congestion_controller.can_send?(maximum_datagram_bytesize)
+      @pacer.time_when_bucket_holds(maximum_datagram_bytesize)
+    end
+
+    # RFC 9002, Appendix A.9, with section 6.2.2.1's rule that no PTO is
+    # armed while the anti-amplification limit blocks sending.
+    private def run_loss_detection_timer(now : Time::Span) : Nil
+      expired_timer = @loss_detection.handle_loss_detection_timeout(now, is_amplification_blocked: amplification_blocked?)
+      return unless expired_timer
+      if expired_timer.probe_timeout?
+        prepare_probe_packets(expired_timer.level)
+      else
+        requeue_frames_of_lost_packets(expired_timer.level, expired_timer.list_of_lost_packets)
+      end
+    end
+
+    # RFC 9002, section 6.2.4: one or two ack-eliciting probe packets in
+    # the space whose PTO expired, coalescing the other spaces with
+    # ack-eliciting packets in flight. Data waiting to be sent goes first;
+    # without any, the frames of the space's unacknowledged packets are
+    # sent again (those packets stay in flight), and without those, a PING.
+    private def prepare_probe_packets(probe_level : EncryptionLevel) : Nil
+      @probe_datagrams_owed = PROBE_DATAGRAMS_PER_TIMEOUT
+      EncryptionLevel.each do |level|
+        next unless level == probe_level || @loss_detection.has_ack_eliciting_packets_in_flight?(level)
+        space = space_for(level)
+        next unless space.write_protector
+        unless has_ack_eliciting_data_waiting_in?(level)
+          requeue_frames_of_lost_packets(level, @loss_detection.list_of_unacknowledged_packets(level))
+        end
+        space.has_a_probe_ping_waiting = true unless has_ack_eliciting_data_waiting_in?(level)
+      end
+    end
+
+    # RFC 9000, section 13.3: the frames of a lost packet are sent again as
+    # new frames in new packets, never the packet itself; an ACK frame is
+    # never resent (each packet carries the current acknowledgment state).
+    private def requeue_frames_of_lost_packets(level : EncryptionLevel, list_of_lost_packets : Array(SentPacket)) : Nil
+      space = space_for(level)
+      list_of_lost_packets.each do |lost_packet|
+        lost_packet.list_of_sent_frames.each do |sent_frame|
+          if sent_frame.is_a?(SentCryptoRange)
+            space.queue_crypto_range_to_resend(sent_frame.offset, sent_frame.length)
+          elsif sent_frame.is_a?(SentHandshakeDone)
+            @handshake_done_pending = true unless @handshake_done_acknowledged
+          end
+        end
+      end
+    end
+
+    # Forgets what acknowledged packets carried, so a copy queued by a probe
+    # is not sent after the original arrived.
+    private def forget_frames_of_acknowledged_packets(level : EncryptionLevel,
+                                                      list_of_acknowledged_packets : Array(SentPacket)) : Nil
+      space = space_for(level)
+      list_of_acknowledged_packets.each do |acknowledged_packet|
+        acknowledged_packet.list_of_sent_frames.each do |sent_frame|
+          if sent_frame.is_a?(SentCryptoRange)
+            space.forget_acknowledged_crypto_range(sent_frame.offset, sent_frame.length)
+          elsif sent_frame.is_a?(SentHandshakeDone)
+            @handshake_done_acknowledged = true
+            @handshake_done_pending = false
+          end
+        end
+      end
+    end
+
+    # Returns true when some space has ack-eliciting frames waiting to be
+    # sent.
+    private def has_ack_eliciting_data_waiting? : Bool
+      EncryptionLevel.values.any? { |level| has_ack_eliciting_data_waiting_in?(level) }
+    end
+
+    private def has_ack_eliciting_data_waiting_in?(level : EncryptionLevel) : Bool
+      space = space_for(level)
+      return false unless space.write_protector
+      return true if space.has_crypto_data_to_send? || space.has_a_probe_ping_waiting?
+      level.application? && @handshake_done_pending
     end
 
     private def amplification_blocked? : Bool
@@ -319,12 +457,12 @@ module Mica::QUIC
       if level.handshake? && !@address_validated
         # RFC 9000, section 8.1, and RFC 9001, section 4.9.1.
         @address_validated = true
-        space_for(EncryptionLevel::Initial).discard
+        discard_packet_number_space(EncryptionLevel::Initial)
       end
       ack_eliciting = false
       FrameParser.each_frame(payload, header.packet_type) do |frame|
         ack_eliciting ||= frame.ack_eliciting?
-        process_frame(frame, level)
+        process_frame(frame, level, now)
         break if @closed
       end
       space.record_received(packet_number, now, ack_eliciting)
@@ -357,7 +495,7 @@ module Mica::QUIC
       {packet_number, header.with_first_byte(first_byte), payload}
     end
 
-    private def process_frame(frame : Frame, level : EncryptionLevel) : Nil
+    private def process_frame(frame : Frame, level : EncryptionLevel, now : Time::Span) : Nil
       return if @closed || @pending_close_frame
       space = space_for(level)
       if frame.is_a?(CryptoFrame)
@@ -367,6 +505,9 @@ module Mica::QUIC
         end
       elsif frame.is_a?(AckFrame)
         space.process_ack_frame(frame)
+        acknowledgment_result = @loss_detection.process_acknowledgment(level, frame, decoded_ack_delay(frame), now)
+        forget_frames_of_acknowledged_packets(level, acknowledgment_result.list_of_newly_acknowledged_packets)
+        requeue_frames_of_lost_packets(level, acknowledgment_result.list_of_lost_packets)
       elsif frame.is_a?(ConnectionCloseFrame)
         @closed = true
         wipe_handshake_driver
@@ -384,6 +525,20 @@ module Mica::QUIC
             TransportErrorCode::ProtocolViolation, frame.frame_type)
         end
       end
+    end
+
+    # Returns the ACK Delay of *ack_frame* as a span, scaled by the peer's
+    # ack_delay_exponent (RFC 9000, section 19.3).
+    private def decoded_ack_delay(ack_frame : AckFrame) : Time::Span
+      scaled_microseconds = {ack_frame.ack_delay, MAXIMUM_ACK_DELAY_MICROSECONDS >> @peer_ack_delay_exponent}.min << @peer_ack_delay_exponent
+      Time::Span.new(nanoseconds: scaled_microseconds.to_i64 * 1_000)
+    end
+
+    # Drops a space's keys and its loss recovery state (RFC 9001, section
+    # 4.9, and RFC 9002, section 6.4).
+    private def discard_packet_number_space(level : EncryptionLevel) : Nil
+      space_for(level).discard
+      @loss_detection.discard_packet_number_space(level)
     end
 
     # Moves what the handshake produced into the connection: CRYPTO data to
@@ -413,6 +568,10 @@ module Mica::QUIC
           TransportErrorCode::TransportParameterError)
       end
       @peer_transport_parameters = parameters
+      # RFC 9002, sections 5.3 and 6.2.1: the peer's max_ack_delay caps its
+      # reported delays and adds to the Application Data PTO.
+      @loss_detection.peer_max_ack_delay = parameters.max_ack_delay_milliseconds.to_i64.milliseconds
+      @peer_ack_delay_exponent = parameters.ack_delay_exponent.to_i32
     end
 
     private def complete_handshake : Nil
@@ -425,8 +584,9 @@ module Mica::QUIC
       @address_validated = true
       # RFC 9001, section 4.9.2: a server confirms the handshake when it
       # completes, and then discards its Handshake keys.
-      space_for(EncryptionLevel::Initial).discard
-      space_for(EncryptionLevel::Handshake).discard
+      discard_packet_number_space(EncryptionLevel::Initial)
+      discard_packet_number_space(EncryptionLevel::Handshake)
+      @loss_detection.confirm_handshake
       @list_of_events << HandshakeCompleted.new(@handshake_driver.alpn_protocol)
     end
 
@@ -462,6 +622,13 @@ module Mica::QUIC
     private def build_datagram(now : Time::Span) : Bytes?
       budget = datagram_budget
       return nil if budget <= 0
+      is_probe = @probe_datagrams_owed > 0
+      # Ack-eliciting frames wait for the window and the pacer, except in
+      # a probe and in the one packet entering recovery allows (RFC 9002,
+      # sections 7, 7.5 and 7.7); ACK and CONNECTION_CLOSE never wait.
+      is_within_window_and_pace = congestion_and_pacing_allow_a_datagram?(now)
+      uses_recovery_allowance = !is_probe && !is_within_window_and_pace && congestion_controller.has_a_recovery_packet_allowance?
+      is_ack_eliciting_allowed = is_probe || is_within_window_and_pace || uses_recovery_allowance
       list_of_plans = [] of PacketPlan
       used_bytesize = 0
       EncryptionLevel.each do |level|
@@ -476,7 +643,9 @@ module Mica::QUIC
         overhead = packet_overhead_bytesize(level, packet_number_bytesize, write_protector)
         room = budget - used_bytesize - overhead
         next if room < 1
-        plan = plan_packet(level, space, packet_number, packet_number_bytesize, room, now)
+        may_carry_ack_eliciting_frames = is_ack_eliciting_allowed &&
+                                         (is_probe || @loss_detection.has_room_for_an_ack_eliciting_packet?(level))
+        plan = plan_packet(level, space, packet_number, packet_number_bytesize, room, now, may_carry_ack_eliciting_frames)
         next unless plan
         list_of_plans << plan
         used_bytesize += overhead + Math.max(plan.list_of_frames.sum(&.bytesize), minimum_payload_bytesize(packet_number_bytesize, write_protector))
@@ -491,7 +660,22 @@ module Mica::QUIC
         padding_bytesize = index == list_of_plans.size - 1 ? Math.max(target_bytesize - used_bytesize, 0) : 0
         write_packet(datagram, plan, padding_bytesize, now)
       end
+      is_ack_eliciting_datagram = list_of_plans.any? { |plan| plan.list_of_frames.any?(&.ack_eliciting?) }
+      if is_ack_eliciting_datagram
+        @pacer.record_packet_sent(datagram.size, now, pacing_rate)
+        @probe_datagrams_owed -= 1 if is_probe
+        congestion_controller.use_recovery_packet_allowance if uses_recovery_allowance
+      end
       datagram.to_slice
+    end
+
+    private def congestion_and_pacing_allow_a_datagram?(now : Time::Span) : Bool
+      return false unless congestion_controller.can_send?(maximum_datagram_bytesize)
+      @pacer.earliest_send_time(now, maximum_datagram_bytesize, pacing_rate) <= now
+    end
+
+    private def pacing_rate : Float64
+      congestion_controller.pacing_rate_in_bytes_per_second(round_trip_time_estimator.smoothed_round_trip_time)
     end
 
     private def minimum_payload_bytesize(packet_number_bytesize : Int32, write_protector : PacketProtector) : Int32
@@ -512,9 +696,13 @@ module Mica::QUIC
       header_bytesize + packet_number_bytesize + write_protector.tag_bytesize
     end
 
-    # Chooses the frames of one packet within *room* bytes of payload.
+    # Chooses the frames of one packet within *room* bytes of payload: the
+    # pending CONNECTION_CLOSE alone, or the current ACK frame and, when
+    # *may_carry_ack_eliciting_frames*, HANDSHAKE_DONE, CRYPTO data (data
+    # waiting to be resent first) and a probe's PING.
     private def plan_packet(level : EncryptionLevel, space : PacketNumberSpace, packet_number : UInt64,
-                            packet_number_bytesize : Int32, room : Int32, now : Time::Span) : PacketPlan?
+                            packet_number_bytesize : Int32, room : Int32, now : Time::Span,
+                            may_carry_ack_eliciting_frames : Bool) : PacketPlan?
       list_of_frames = [] of Frame
       remaining = room
       if close_frame = @pending_close_frame
@@ -532,17 +720,23 @@ module Mica::QUIC
         end
       end
       carries_handshake_done = false
-      if level.application? && @handshake_done_pending && remaining >= 1
-        list_of_frames << HandshakeDoneFrame.new
-        remaining -= 1
-        @handshake_done_pending = false
-        carries_handshake_done = true
-      end
-      while remaining > 0 && space.has_crypto_data_to_send?
-        crypto_frame = space.take_crypto_frame(remaining)
-        break unless crypto_frame
-        list_of_frames << crypto_frame
-        remaining -= crypto_frame.bytesize
+      if may_carry_ack_eliciting_frames
+        if level.application? && @handshake_done_pending && remaining >= 1
+          list_of_frames << HandshakeDoneFrame.new
+          remaining -= 1
+          @handshake_done_pending = false
+          carries_handshake_done = true
+        end
+        while remaining > 0 && space.has_crypto_data_to_send?
+          crypto_frame = space.take_crypto_frame(remaining)
+          break unless crypto_frame
+          list_of_frames << crypto_frame
+          remaining -= crypto_frame.bytesize
+        end
+        if space.has_a_probe_ping_waiting? && remaining >= 1
+          list_of_frames << PingFrame.new unless list_of_frames.any?(&.ack_eliciting?)
+          space.has_a_probe_ping_waiting = false
+        end
       end
       return nil if list_of_frames.empty?
       PacketPlan.new(level, packet_number, packet_number_bytesize, list_of_frames, carries_handshake_done)
@@ -552,6 +746,10 @@ module Mica::QUIC
       space = space_for(plan.level)
       write_protector = space.write_protector
       raise ArgumentError.new("no write keys for #{plan.level}") unless write_protector
+      # RFC 9002, section 2: PADDING that brings the datagram to 1,200 bytes
+      # puts the packet in flight; the few bytes added below for the
+      # header protection sample do not.
+      carries_datagram_padding = padding_bytesize > 0
       payload = IO::Memory.new
       plan.list_of_frames.each(&.write(payload))
       # Header protection samples 16 bytes starting 4 bytes after the start
@@ -583,23 +781,22 @@ module Mica::QUIC
       packet[0] ^= mask[0] & (header.long_header? ? 0x0f_u8 : 0x1f_u8)
       plan.packet_number_bytesize.times { |index| packet[packet_number_offset + index] ^= mask[1 + index] }
       datagram.write(packet)
-      record_packet_sent(space, plan, now)
+      record_packet_sent(space, plan, packet.size, carries_datagram_padding, now)
     end
 
-    private def record_packet_sent(space : PacketNumberSpace, plan : PacketPlan, now : Time::Span) : Nil
+    private def record_packet_sent(space : PacketNumberSpace, plan : PacketPlan, packet_bytesize : Int32,
+                                   carries_datagram_padding : Bool, now : Time::Span) : Nil
       ack_eliciting = plan.list_of_frames.any?(&.ack_eliciting?)
-      list_of_crypto_ranges = [] of {UInt64, Int32}
+      list_of_sent_frames = [] of SentFrame
       plan.list_of_frames.each do |frame|
-        list_of_crypto_ranges << {frame.offset, frame.crypto_data.size} if frame.is_a?(CryptoFrame)
+        list_of_sent_frames << SentCryptoRange.new(frame.offset, frame.crypto_data.size) if frame.is_a?(CryptoFrame)
       end
-      sent_packet = if ack_eliciting && (!list_of_crypto_ranges.empty? || plan.carries_handshake_done)
-                      SentPacket.new(plan.packet_number, now, list_of_crypto_ranges, plan.carries_handshake_done)
-                    end
-      space.record_sent(plan.packet_number, sent_packet)
-      if ack_eliciting
-        @last_ack_eliciting_sent_at = now
-        @last_activity_at = now
-      end
+      list_of_sent_frames << SentHandshakeDone.new if plan.carries_handshake_done
+      space.record_sent(plan.packet_number)
+      sent_packet = SentPacket.new(plan.packet_number, now, packet_bytesize, ack_eliciting: ack_eliciting,
+        in_flight: ack_eliciting || carries_datagram_padding, list_of_sent_frames: list_of_sent_frames)
+      @loss_detection.record_packet_sent(plan.level, sent_packet)
+      @last_activity_at = now if ack_eliciting
     end
   end
 end

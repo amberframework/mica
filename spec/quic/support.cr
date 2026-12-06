@@ -191,8 +191,13 @@ module QUICSpec
     getter original_destination_connection_id : Bytes = Bytes[1, 2, 3, 4, 5, 6, 7, 8]
     property destination_connection_id : Bytes
     getter list_of_received_crypto_bytes = Hash(QUIC::EncryptionLevel, IO::Memory).new { |hash, level| hash[level] = IO::Memory.new }
+    # When true, CRYPTO data may arrive out of order or twice (as it does
+    # on a lossy path); when false, anything but the next byte is an error.
+    property? accepts_reordered_crypto : Bool = false
     @next_packet_numbers = Hash(QUIC::EncryptionLevel, UInt64).new(0_u64)
     @largest_received = {} of QUIC::EncryptionLevel => UInt64
+    @list_of_received_packet_numbers = Hash(QUIC::EncryptionLevel, Array(UInt64)).new { |hash, level| hash[level] = [] of UInt64 }
+    @pending_crypto_by_level = Hash(QUIC::EncryptionLevel, Hash(UInt64, Bytes)).new { |hash, level| hash[level] = {} of UInt64 => Bytes }
 
     def initialize
       @destination_connection_id = @original_destination_connection_id
@@ -286,20 +291,64 @@ module QUICSpec
         packet_number_bytesize.times { |index| associated_data[offset + index] ^= mask[1 + index] }
         truncated = QUIC::PacketNumber.read_truncated(associated_data[offset, packet_number_bytesize])
         packet_number = QUIC::PacketNumber.decode(truncated, packet_number_bytesize, @largest_received[level]?)
-        @largest_received[level] = packet_number
+        largest_so_far = @largest_received[level]?
+        @largest_received[level] = packet_number if largest_so_far.nil? || packet_number > largest_so_far
+        @list_of_received_packet_numbers[level] << packet_number
         plaintext = protector.open(packet_number, associated_data, packet.bytes[(offset + packet_number_bytesize)..])
         raise "the client could not open a #{level} packet" unless plaintext
         list_of_frames = QUIC::FrameParser.parse_list_of_frames(plaintext, packet.header.packet_type)
         list_of_frames.each do |frame|
           if frame.is_a?(QUIC::CryptoFrame)
-            buffer = list_of_received_crypto_bytes[level]
-            raise "the fake client expects CRYPTO in order" unless frame.offset == buffer.size
-            buffer.write(frame.crypto_data)
+            if accepts_reordered_crypto?
+              receive_reordered_crypto(level, frame.offset, frame.crypto_data)
+            else
+              buffer = list_of_received_crypto_bytes[level]
+              raise "the fake client expects CRYPTO in order" unless frame.offset == buffer.size
+              buffer.write(frame.crypto_data)
+            end
           end
         end
         list_of_opened << OpenedPacket.new(packet.header.packet_type, packet_number, list_of_frames)
       end
       list_of_opened
+    end
+
+    # Returns an ACK frame for every packet of *level* opened so far, nil
+    # before one.
+    def ack_frame_for(level : QUIC::EncryptionLevel, ecn_counts : QUIC::EcnCounts? = nil) : QUIC::AckFrame?
+      list_of_packet_numbers = @list_of_received_packet_numbers[level].uniq.sort!.reverse!
+      return nil if list_of_packet_numbers.empty?
+      list_of_ranges = [] of {UInt64, UInt64}
+      list_of_packet_numbers.each do |packet_number|
+        last_range = list_of_ranges.last?
+        if last_range && last_range[0] == packet_number + 1
+          list_of_ranges[-1] = {packet_number, last_range[1]}
+        else
+          list_of_ranges << {packet_number, packet_number}
+        end
+      end
+      frame = QUIC::AckFrame.from_list_of_packet_number_ranges(list_of_ranges, 0_u64)
+      QUIC::AckFrame.new(frame.largest_acknowledged, 0_u64, frame.first_ack_range, frame.list_of_ack_ranges, ecn_counts)
+    end
+
+    # Returns `ack_frame_for` and raises when no packet of *level* was opened.
+    def ack_frame_for!(level : QUIC::EncryptionLevel, ecn_counts : QUIC::EcnCounts? = nil) : QUIC::AckFrame
+      ack_frame_for(level, ecn_counts) || raise "the fake client has opened no #{level} packet to acknowledge"
+    end
+
+    private def receive_reordered_crypto(level : QUIC::EncryptionLevel, offset : UInt64, crypto_data : Bytes) : Nil
+      pending = @pending_crypto_by_level[level]
+      existing = pending[offset]?
+      pending[offset] = crypto_data.dup if existing.nil? || existing.size < crypto_data.size
+      buffer = list_of_received_crypto_bytes[level]
+      loop do
+        contiguous_end = buffer.size.to_u64
+        pending.reject! { |pending_offset, bytes| pending_offset + bytes.size <= contiguous_end }
+        next_entry = pending.find { |pending_offset, _| pending_offset <= contiguous_end }
+        break unless next_entry
+        pending_offset, bytes = next_entry
+        buffer.write(bytes[(contiguous_end - pending_offset).to_i32..])
+      end
     end
   end
 
@@ -307,11 +356,13 @@ module QUICSpec
   # connection and its driver.
   def self.start(limits : QUIC::ConnectionLimits = QUIC::ConnectionLimits::PUBLIC_SERVER, certificate_bytesize : Int32 = 1_500,
                  client : FakeClient = FakeClient.new,
-                 client_hello : Bytes = client.client_hello) : {FakeClient, QUIC::ServerConnection, FakeHandshakeDriver}
+                 client_hello : Bytes = client.client_hello,
+                 congestion_controller : QUIC::CongestionController = QUIC::NewRenoCongestionController.new) : {FakeClient, QUIC::ServerConnection, FakeHandshakeDriver}
     datagram = client.initial_datagram([QUIC::CryptoFrame.new(0_u64, client_hello)] of QUIC::Frame)
     driver = nil
     connection = QUIC::ServerConnection.new(datagram, limits: limits, now: Time::Span.zero,
-      local_connection_id: LOCAL_CONNECTION_ID, initial_keys_provider: FakeInitialKeysProvider.new) do |parameters|
+      local_connection_id: LOCAL_CONNECTION_ID, initial_keys_provider: FakeInitialKeysProvider.new,
+      congestion_controller: congestion_controller) do |parameters|
       FakeHandshakeDriver.new(parameters, certificate_bytesize).tap { |created| driver = created }
     end
     {client, connection, driver || raise "no driver was built"}

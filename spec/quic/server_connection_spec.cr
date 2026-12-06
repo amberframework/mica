@@ -319,9 +319,9 @@ describe Mica::QUIC::ServerConnection do
     lost = QUICSpec.datagrams(connection)
     lost.size.should eq 2
     deadline = connection.next_deadline
-    deadline.should eq QUIC::ServerConnection::PROBE_TIMEOUT
-    connection.handle_deadline(QUIC::ServerConnection::PROBE_TIMEOUT)
-    resent = QUICSpec.datagrams(connection, QUIC::ServerConnection::PROBE_TIMEOUT)
+    deadline.should eq 999.milliseconds
+    connection.handle_deadline(999.milliseconds)
+    resent = QUICSpec.datagrams(connection, 999.milliseconds)
     resent.size.should eq 2
     resent.each { |datagram| client.open_datagram(datagram) }
     client.list_of_received_crypto_bytes[Level::Initial].size.should eq 94
@@ -377,5 +377,8 @@ describe Mica::QUIC::ConnectionLimits do
     expect_raises(ArgumentError) { QUIC::ConnectionLimits.custom(max_crypto_buffer_bytes: 1_000) }
     expect_raises(ArgumentError) { QUIC::ConnectionLimits.custom(max_udp_payload_size: 1_000) }
     expect_raises(ArgumentError) { QUIC::ConnectionLimits.custom(active_connection_id_limit: 1) }
+    QUIC::ConnectionLimits::PUBLIC_SERVER.max_sent_packet_records.should eq 1_024
+    QUIC::ConnectionLimits::INTERNAL_SERVER.max_sent_packet_records.should eq 4_096
+    expect_raises(ArgumentError) { QUIC::ConnectionLimits.custom(max_sent_packet_records: 3) }
   end
 end

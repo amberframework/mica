@@ -45,12 +45,20 @@ module Mica::QUIC
     getter active_connection_id_limit : Int32
     # The max_udp_payload_size transport parameter, at least 1,200.
     getter max_udp_payload_size : Int32
+    # Sent-packet records kept per packet number space for loss recovery
+    # (RFC 9002, Appendix A.1), at least 4. Past it the oldest records of
+    # packets that are not ack-eliciting are forgotten, and while every
+    # record is of an ack-eliciting packet the connection sends no new
+    # ack-eliciting packet in that space until acknowledgments or losses
+    # clear some (probe packets on a PTO still go).
+    getter max_sent_packet_records : Int32
 
     def initialize(*, @max_crypto_buffer_bytes : Int32, @max_idle_timeout : Time::Span, @handshake_timeout : Time::Span,
                    @max_ack_ranges : Int32, @max_buffered_early_one_rtt_packets : Int32, @initial_max_data : UInt64,
                    @initial_max_stream_data : UInt64, @initial_max_streams_bidi : UInt64,
                    @initial_max_streams_uni : UInt64, @max_datagram_frame_size : Int32,
-                   @active_connection_id_limit : Int32, @max_udp_payload_size : Int32)
+                   @active_connection_id_limit : Int32, @max_udp_payload_size : Int32,
+                   @max_sent_packet_records : Int32)
       raise ArgumentError.new("max_crypto_buffer_bytes must be at least 4096") if @max_crypto_buffer_bytes < 4_096
       raise ArgumentError.new("max_idle_timeout must not be negative") if @max_idle_timeout.negative?
       raise ArgumentError.new("handshake_timeout must be positive") unless @handshake_timeout.positive?
@@ -64,6 +72,7 @@ module Mica::QUIC
       if @max_udp_payload_size < MINIMUM_INITIAL_DATAGRAM_BYTESIZE
         raise ArgumentError.new("max_udp_payload_size must be at least #{MINIMUM_INITIAL_DATAGRAM_BYTESIZE}")
       end
+      raise ArgumentError.new("max_sent_packet_records must be at least 4") if @max_sent_packet_records < 4
     end
 
     # Returns limits that start from `PUBLIC_SERVER` and change only the
@@ -79,32 +88,38 @@ module Mica::QUIC
                     initial_max_streams_uni : UInt64 = PUBLIC_SERVER.initial_max_streams_uni,
                     max_datagram_frame_size : Int32 = PUBLIC_SERVER.max_datagram_frame_size,
                     active_connection_id_limit : Int32 = PUBLIC_SERVER.active_connection_id_limit,
-                    max_udp_payload_size : Int32 = PUBLIC_SERVER.max_udp_payload_size) : self
+                    max_udp_payload_size : Int32 = PUBLIC_SERVER.max_udp_payload_size,
+                    max_sent_packet_records : Int32 = PUBLIC_SERVER.max_sent_packet_records) : self
       new(max_crypto_buffer_bytes: max_crypto_buffer_bytes, max_idle_timeout: max_idle_timeout,
         handshake_timeout: handshake_timeout, max_ack_ranges: max_ack_ranges,
         max_buffered_early_one_rtt_packets: max_buffered_early_one_rtt_packets, initial_max_data: initial_max_data,
         initial_max_stream_data: initial_max_stream_data, initial_max_streams_bidi: initial_max_streams_bidi,
         initial_max_streams_uni: initial_max_streams_uni, max_datagram_frame_size: max_datagram_frame_size,
-        active_connection_id_limit: active_connection_id_limit, max_udp_payload_size: max_udp_payload_size)
+        active_connection_id_limit: active_connection_id_limit, max_udp_payload_size: max_udp_payload_size,
+        max_sent_packet_records: max_sent_packet_records)
     end
 
     # For a server that faces the internet: 16 KiB of CRYPTO reassembly per
     # level, a 30-second idle timeout, a 10-second handshake timeout, 32
     # acknowledged ranges per space, 4 early 1-RTT packets, a 1 MiB
     # connection window and 256 KiB stream windows, 100 streams of each
-    # kind, DATAGRAM frames up to 1,200 bytes.
+    # kind, DATAGRAM frames up to 1,200 bytes, 1,024 sent-packet records per
+    # packet number space.
     PUBLIC_SERVER = new(max_crypto_buffer_bytes: 16_384, max_idle_timeout: 30.seconds, handshake_timeout: 10.seconds,
       max_ack_ranges: 32, max_buffered_early_one_rtt_packets: 4, initial_max_data: 1_048_576_u64,
       initial_max_stream_data: 262_144_u64, initial_max_streams_bidi: 100_u64, initial_max_streams_uni: 100_u64,
-      max_datagram_frame_size: 1_200, active_connection_id_limit: 4, max_udp_payload_size: 1_472)
+      max_datagram_frame_size: 1_200, active_connection_id_limit: 4, max_udp_payload_size: 1_472,
+      max_sent_packet_records: 1_024)
 
     # For a server behind a proxy the operator runs: 64 KiB of CRYPTO
     # reassembly, a 2-minute idle timeout, 64 ranges, 16 early packets, a
     # 16 MiB connection window, 1 MiB stream windows, 1,000 streams of each
-    # kind and DATAGRAM frames up to 65,535 bytes.
+    # kind, DATAGRAM frames up to 65,535 bytes and 4,096 sent-packet records
+    # per packet number space.
     INTERNAL_SERVER = new(max_crypto_buffer_bytes: 65_536, max_idle_timeout: 2.minutes, handshake_timeout: 10.seconds,
       max_ack_ranges: 64, max_buffered_early_one_rtt_packets: 16, initial_max_data: 16_777_216_u64,
       initial_max_stream_data: 1_048_576_u64, initial_max_streams_bidi: 1_000_u64, initial_max_streams_uni: 1_000_u64,
-      max_datagram_frame_size: 65_535, active_connection_id_limit: 8, max_udp_payload_size: 1_472)
+      max_datagram_frame_size: 65_535, active_connection_id_limit: 8, max_udp_payload_size: 1_472,
+      max_sent_packet_records: 4_096)
   end
 end

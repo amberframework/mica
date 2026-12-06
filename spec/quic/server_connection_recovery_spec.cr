@@ -1,0 +1,228 @@
+require "./support"
+
+private alias Level = QUIC::EncryptionLevel
+
+private def frames_of(list_of_packets : Array(QUICSpec::OpenedPacket), packet_type : QUIC::PacketType) : Array(QUIC::Frame)
+  list_of_packets.select { |packet| packet.packet_type == packet_type }.flat_map(&.list_of_frames)
+end
+
+private def open_all(client : QUICSpec::FakeClient, list_of_datagrams : Array(Bytes)) : Array(QUICSpec::OpenedPacket)
+  list_of_datagrams.flat_map { |datagram| client.open_datagram(datagram) }
+end
+
+private def reordering_client : QUICSpec::FakeClient
+  QUICSpec::FakeClient.new.tap(&.accepts_reordered_crypto = true)
+end
+
+private def handshake_datagram(client : QUICSpec::FakeClient, list_of_frames : Array(QUIC::Frame)) : Bytes
+  client.destination_connection_id = QUICSpec::LOCAL_CONNECTION_ID
+  client.packet(Level::Handshake, list_of_frames)
+end
+
+# Returns the offsets of the CRYPTO frames *packet* carries.
+private def crypto_offsets_of(packet : QUICSpec::OpenedPacket) : Array(UInt64)
+  packet.list_of_frames.compact_map(&.as?(QUIC::CryptoFrame)).map(&.offset)
+end
+
+# Starts a handshake with an 8,000-byte certificate, lets a client
+# Handshake PING validate the address at 5 ms, and returns what the client
+# opened of the server's Handshake packets.
+private def start_with_validated_address(limits : QUIC::ConnectionLimits = QUIC::ConnectionLimits::PUBLIC_SERVER,
+                                         certificate_bytesize : Int32 = 8_000) : {QUICSpec::FakeClient, QUIC::ServerConnection, Array(QUICSpec::OpenedPacket)}
+  client, connection, _ = QUICSpec.start(limits, certificate_bytesize: certificate_bytesize, client: reordering_client)
+  opened = open_all(client, QUICSpec.datagrams(connection))
+  connection.receive_datagram(handshake_datagram(client, [QUIC::PingFrame.new] of QUIC::Frame), 5.milliseconds)
+  opened.concat(open_all(client, QUICSpec.datagrams(connection, 5.milliseconds)))
+  {client, connection, opened.select { |packet| packet.packet_type == QUIC::PacketType::Handshake }}
+end
+
+private def ack_of_handshake(*list_of_ranges : {Int32, Int32}) : QUIC::AckFrame
+  ranges = list_of_ranges.to_a.map { |(smallest, largest)| {smallest.to_u64, largest.to_u64} }
+  QUIC::AckFrame.from_list_of_packet_number_ranges(ranges, 0_u64)
+end
+
+describe "Mica::QUIC::ServerConnection loss recovery" do
+  it_satisfies({"QUIC-9002-6.1.1-packet-threshold", "QUIC-9000-13.3-retransmit-as-new-frames"},
+    "detects a lost Handshake packet by the packet threshold and resends its CRYPTO data in a new packet") do
+    client, connection, handshake_packets = start_with_validated_address
+    handshake_packets.size.should be >= 4
+    lost_packet = handshake_packets.find! { |packet| packet.packet_number == 0 }
+    lost_offsets = crypto_offsets_of(lost_packet)
+    lost_offsets.should_not be_empty
+    largest_sent = handshake_packets.max_of(&.packet_number)
+    connection.receive_datagram(handshake_datagram(client, [ack_of_handshake({1, 3})] of QUIC::Frame), 50.milliseconds)
+    resent_packets = open_all(client, QUICSpec.datagrams(connection, 50.milliseconds))
+    carrier = resent_packets.find! { |packet| crypto_offsets_of(packet).includes?(lost_offsets.first) }
+    carrier.packet_type.should eq QUIC::PacketType::Handshake
+    carrier.packet_number.should be > largest_sent
+  end
+
+  it_satisfies({"QUIC-9002-6.1.2-time-threshold", "QUIC-9000-13.3-retransmit-as-new-frames"},
+    "detects a lost Handshake packet by the time threshold and resends it in a new packet number") do
+    client, connection, handshake_packets = start_with_validated_address
+    lost_offsets = crypto_offsets_of(handshake_packets.find! { |packet| packet.packet_number == 0 })
+    largest_sent = handshake_packets.max_of(&.packet_number)
+    # Packet 1 was sent at 0 ms; acknowledged at 50 ms it is a 50 ms sample.
+    connection.receive_datagram(handshake_datagram(client, [ack_of_handshake({1, 1})] of QUIC::Frame), 50.milliseconds)
+    QUICSpec.datagrams(connection, 50.milliseconds).each { |datagram| client.open_datagram(datagram) }
+    connection.round_trip_time_estimator.latest_round_trip_time.should eq 50.milliseconds
+    # Packet 0 is lost 9/8 * 50 ms after it was sent.
+    connection.next_deadline.should eq 56_250.microseconds
+    connection.handle_deadline(56_250.microseconds)
+    resent_packets = open_all(client, QUICSpec.datagrams(connection, 56_250.microseconds))
+    carrier = resent_packets.find! { |packet| crypto_offsets_of(packet).includes?(lost_offsets.first) }
+    carrier.packet_type.should eq QUIC::PacketType::Handshake
+    carrier.packet_number.should be > largest_sent
+  end
+
+  it_satisfies({"QUIC-9002-6.2-probe-resend", "QUIC-9002-6.2.4-probe-packets", "QUIC-9002-6.2.1-pto-backoff"},
+    "fires the PTO, resends the unacknowledged flight as probes in new packets, backs off and resets on an ACK") do
+    client, connection, _ = QUICSpec.start(client: reordering_client)
+    first_flight = open_all(client, QUICSpec.datagrams(connection))
+    first_initial = first_flight.find! { |packet| packet.packet_type == QUIC::PacketType::Initial }
+    first_initial.list_of_frames.any?(QUIC::AckFrame).should be_true
+    largest_initial = first_initial.packet_number
+    connection.next_deadline.should eq 999.milliseconds
+    connection.handle_deadline(998.milliseconds)
+    connection.probe_timeout_count.should eq 0
+    connection.handle_deadline(999.milliseconds)
+    connection.probe_timeout_count.should eq 1
+    probes = QUICSpec.datagrams(connection, 999.milliseconds)
+    probes.size.should be <= QUIC::ServerConnection::PROBE_DATAGRAMS_PER_TIMEOUT
+    probe_packets = open_all(client, probes)
+    probe_packets.all? { |packet| packet.list_of_frames.any?(&.ack_eliciting?) }.should be_true
+    initial_probe = probe_packets.find! { |packet| packet.packet_type == QUIC::PacketType::Initial }
+    initial_probe.packet_number.should be > largest_initial
+    crypto_offsets_of(initial_probe).should eq [0_u64]
+    # RFC 9000, section 13.3: the lost packet's ACK frame is not resent;
+    # nothing new arrived to acknowledge.
+    initial_probe.list_of_frames.any?(QUIC::AckFrame).should be_false
+    client.list_of_received_crypto_bytes[Level::Initial].size.should eq 94
+    client.list_of_received_crypto_bytes[Level::Handshake].size.should eq 1_504
+    # The probes spent the 3x allowance, so no PTO is armed until the
+    # client's next datagram (a padded Initial PING) raises it.
+    connection.next_deadline.should eq 10.seconds
+    client.destination_connection_id = QUICSpec::LOCAL_CONNECTION_ID
+    connection.receive_datagram(client.initial_datagram([QUIC::PingFrame.new] of QUIC::Frame), 1.second)
+    open_all(client, QUICSpec.datagrams(connection, 1.second))
+    connection.probe_timeout_count.should eq 1
+    # Doubled: the next PTO is 2 * 999 ms after the probes.
+    connection.next_deadline.should eq 999.milliseconds + 1_998.milliseconds
+    connection.handle_deadline(2_997.milliseconds)
+    connection.probe_timeout_count.should eq 2
+    QUICSpec.datagrams(connection, 2_997.milliseconds)
+    connection.receive_datagram(handshake_datagram(client, [client.ack_frame_for!(Level::Handshake)] of QUIC::Frame), 3_050.milliseconds)
+    connection.probe_timeout_count.should eq 0
+  end
+
+  it_satisfies({"QUIC-9002-6.2.2.1-amplification-rearm", "QUIC-9000-8.1-amplification"},
+    "arms no PTO while the anti-amplification limit blocks it, and runs an overdue PTO when bytes arrive") do
+    client, connection, _ = QUICSpec.start(certificate_bytesize: 8_000, client: reordering_client)
+    open_all(client, QUICSpec.datagrams(connection))
+    connection.next_deadline.should eq 10.seconds
+    connection.handle_deadline(2.seconds)
+    connection.probe_timeout_count.should eq 0
+    # A padded Initial with a PING lifts the limit at 1.5 s, after the
+    # 999 ms PTO would have expired: it runs at once.
+    client.destination_connection_id = QUICSpec::LOCAL_CONNECTION_ID
+    connection.receive_datagram(client.initial_datagram([QUIC::PingFrame.new] of QUIC::Frame), 2.seconds)
+    connection.probe_timeout_count.should eq 1
+    probes = open_all(client, QUICSpec.datagrams(connection, 2.seconds))
+    probes.any? { |packet| !crypto_offsets_of(packet).empty? }.should be_true
+  end
+
+  it_satisfies({"QUIC-9000-13.3-handshake-done", "QUIC-9002-6.2.4-probe-packets", "QUIC-9002-6.2.1-pto-duration"},
+    "resends a lost HANDSHAKE_DONE in a new packet on the Application Data PTO, and a PING once it is acknowledged") do
+    client, connection, _ = QUICSpec.start(client: reordering_client)
+    open_all(client, QUICSpec.datagrams(connection))
+    finished = handshake_datagram(client, [client.ack_frame_for!(Level::Handshake),
+                                           QUIC::CryptoFrame.new(0_u64, client.finished)] of QUIC::Frame)
+    connection.receive_datagram(finished, 100.milliseconds)
+    connection.handshake_complete?.should be_true
+    connection.probe_timeout_count.should eq 0
+    lost_done = QUICSpec.datagrams(connection, 100.milliseconds)
+    lost_done.size.should eq 1
+    # Application Data PTO: the base PTO plus the client's 25 ms
+    # max_ack_delay (the default), from 100 ms.
+    expected_deadline = 100.milliseconds + connection.round_trip_time_estimator.probe_timeout_base + 25.milliseconds
+    connection.next_deadline.should eq expected_deadline
+    connection.handle_deadline(expected_deadline)
+    resent = open_all(client, QUICSpec.datagrams(connection, expected_deadline))
+    resent.size.should eq 1
+    resent.first.packet_number.should eq 1
+    resent.first.list_of_frames.any?(QUIC::HandshakeDoneFrame).should be_true
+    # The first HANDSHAKE_DONE arrives late and is acknowledged; packet 1
+    # is still in flight, so the next PTO sends a PING, not HANDSHAKE_DONE.
+    client.destination_connection_id = QUICSpec::LOCAL_CONNECTION_ID
+    ack_of_first = QUIC::AckFrame.new(0_u64, 0_u64, 0_u64)
+    connection.receive_datagram(client.packet(Level::Application, [ack_of_first] of QUIC::Frame), expected_deadline + 10.milliseconds)
+    second_deadline = connection.next_deadline.should_not be_nil
+    connection.handle_deadline(second_deadline)
+    ping_packets = open_all(client, QUICSpec.datagrams(connection, second_deadline))
+    ping_packets.size.should eq 1
+    ping_packets.first.list_of_frames.any?(QUIC::PingFrame).should be_true
+    ping_packets.first.list_of_frames.any?(QUIC::HandshakeDoneFrame).should be_false
+  end
+
+  it_satisfies({"QUIC-9002-7-ack-only-unblocked", "QUIC-9002-6.2.4-probe-packets"},
+    "holds ack-eliciting packets to the congestion window, never an ACK-only packet, and lets probes exceed it") do
+    client, connection, _ = start_with_validated_address(certificate_bytesize: 30_000)
+    controller = connection.congestion_controller
+    controller.bytes_in_flight.should be <= controller.congestion_window
+    controller.can_send?(1_200).should be_false
+    client.list_of_received_crypto_bytes[Level::Handshake].size.should be < 30_004
+    # A client PING is acknowledged at once, in a packet with only an ACK.
+    connection.receive_datagram(handshake_datagram(client, [QUIC::PingFrame.new] of QUIC::Frame), 6.milliseconds)
+    ack_only = open_all(client, QUICSpec.datagrams(connection, 6.milliseconds))
+    ack_only.size.should eq 1
+    ack_only.first.list_of_frames.all?(QUIC::AckFrame).should be_true
+    # A PTO's probes go out although the window is full.
+    deadline = connection.next_deadline.should_not be_nil
+    connection.handle_deadline(deadline)
+    probes = QUICSpec.datagrams(connection, deadline)
+    probes.size.should be > 0
+    controller.bytes_in_flight.should be > controller.congestion_window - 1_200
+  end
+
+  it_satisfies "QUIC-MICA-sent-packet-records", "stops sending ack-eliciting packets in a space whose sent-packet records are full until some clear" do
+    limits = QUIC::ConnectionLimits.custom(max_sent_packet_records: 4)
+    client, connection, handshake_packets = start_with_validated_address(limits)
+    handshake_packets.count(&.list_of_frames.any?(&.ack_eliciting?)).should eq 4
+    connection.congestion_controller.can_send?(1_200).should be_true
+    connection.receive_datagram(handshake_datagram(client, [QUIC::PingFrame.new] of QUIC::Frame), 10.milliseconds)
+    ack_only = open_all(client, QUICSpec.datagrams(connection, 10.milliseconds))
+    ack_only.size.should eq 1
+    ack_only.first.list_of_frames.all?(QUIC::AckFrame).should be_true
+    received_before = client.list_of_received_crypto_bytes[Level::Handshake].size
+    connection.receive_datagram(handshake_datagram(client, [client.ack_frame_for!(Level::Handshake)] of QUIC::Frame), 20.milliseconds)
+    open_all(client, QUICSpec.datagrams(connection, 20.milliseconds))
+    client.list_of_received_crypto_bytes[Level::Handshake].size.should be > received_before
+  end
+
+  it_satisfies "QUIC-9002-7.7-pacing", "paces ack-eliciting packets and reports the pacer's time as the next deadline" do
+    client, connection, _ = start_with_validated_address(certificate_bytesize: 60_000)
+    # The client acknowledges everything: the window grows past the pacer's burst.
+    connection.receive_datagram(handshake_datagram(client, [client.ack_frame_for!(Level::Handshake)] of QUIC::Frame), 50.milliseconds)
+    open_all(client, QUICSpec.datagrams(connection, 50.milliseconds))
+    controller = connection.congestion_controller
+    controller.can_send?(1_200).should be_true
+    client.list_of_received_crypto_bytes[Level::Handshake].size.should be < 60_004
+    deadline = connection.next_deadline.should_not be_nil
+    deadline.should be > 50.milliseconds
+    deadline.should be < 50.milliseconds + connection.round_trip_time_estimator.probe_timeout_base
+    connection.handle_deadline(deadline)
+    QUICSpec.datagrams(connection, deadline).size.should be > 0
+  end
+
+  it_satisfies "QUIC-9000-13.4-ecn-counts", "records the ECN counts a client reports and keeps sending not-ECT after validation fails" do
+    client, connection, handshake_packets = start_with_validated_address
+    connection.ecn_counts(Level::Handshake).should be_nil
+    counts = QUIC::EcnCounts.new(3_u64, 0_u64, 0_u64)
+    ack = client.ack_frame_for!(Level::Handshake, counts)
+    connection.receive_datagram(handshake_datagram(client, [ack] of QUIC::Frame), 30.milliseconds)
+    connection.ecn_counts(Level::Handshake).should eq counts
+    connection.ecn_validation_outcome.should eq QUIC::EcnValidationOutcome::Failed
+    connection.closed?.should be_false
+    handshake_packets.should_not be_empty
+  end
+end
