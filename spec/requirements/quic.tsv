@@ -108,3 +108,4 @@ QUIC-9000-19-stream-state-error	RFC 9000 19.4, 19.5, 19.8, 19.10, 19.13	STREAM, 
 QUIC-9000-19.4-reset-stream-unchanged	RFC 9000 13.3, 19.4	A lost RESET_STREAM is sent again with the same error code and final size
 QUIC-9000-19.8-stream-frames-fill-packets	RFC 9000 19.8	STREAM frames size their Offset and Length fields to the room left, and the last frame of a packet may omit Length to fill it to the byte
 QUIC-9000-21.7-reassembly-bound	RFC 9000 21.7	Out-of-order stream data is held within the stream window and a bounded number of holes; past the bound the connection closes with INTERNAL_ERROR
+QUIC-MICA-stream-fuzz-invariants	Mica (RFC 9000 2-4, 14)	Under random 1-RTT stream and flow-control traffic the connection never raises, keeps datagrams within 1,200 bytes, delivers each stream in order with the bytes the client sent, sends only queued bytes within the client credit, and closes only with RFC 9000 section 20.1 codes
