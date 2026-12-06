@@ -236,6 +236,29 @@ describe Mica::HPACK::Encoder do
     encoder.encode([Header.new(":method", "GET")]).should eq Bytes[0x82]
   end
 
+  it_satisfies "HPACK-ENCODER-LAZY", "makes no never-indexed set or insertion tables until it needs them" do
+    # The least of several measurements, so another fiber or thread
+    # allocating meanwhile cannot push it over.
+    allocated = (1..5).min_of do
+      allocated_before = GC.stats.total_bytes
+      Mica::HPACK::Encoder.new(huffman: false)
+      GC.stats.total_bytes - allocated_before
+    end
+    # The encoder and its dynamic table (with an empty deque): 0.7.0 also
+    # made a four-name set and two hashes, 338 bytes more.
+    allocated.should be < 256
+    encoder = Mica::HPACK::Encoder.new(huffman: false)
+    encoder.encode([Header.new(":status", "200")]).should eq Bytes[0x88]
+    encoder.@never_indexed_names.should be_nil
+    encoder.@field_insertions.should be_nil
+    encoder.@name_insertions.should be_nil
+    # The first insertion makes the tables, and the field is then indexed.
+    encoder.encode([Header.new("x-relay", "1")])
+    encoder.encode([Header.new("x-relay", "1")]).should eq Bytes[0xbe]
+    encoder.never_indexed_names.should eq Mica::HPACK::Encoder::NEVER_INDEXED_NAMES.to_set
+    Mica::HPACK::Encoder.new(never_indexed_names: ["x-token"]).never_indexed_names.should eq Set{"x-token"}
+  end
+
   it_satisfies "HPACK-ENCODER-DETERMINISTIC", "gives the same bytes for the same lists" do
     random = Random.new(9)
     lists = Array.new(200) { HPACKSpec.random_list(random) }

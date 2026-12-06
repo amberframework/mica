@@ -29,3 +29,4 @@ HPACK-LIMIT-work	plan 2.5	Decoding is charged to a Core::WorkBudget and raises W
 HPACK-API-truncated	RFC 7541 5.1, 5.2	A block cut inside an integer or a string raises TruncatedBlockError
 HPACK-API-failed-decoder	RFC 9113 4.3	After a decoding error the decoder refuses later blocks
 HPACK-FUZZ	plan 2.6	Random and mutated blocks only raise Mica errors and allocate in proportion to the block
+HPACK-ENCODER-LAZY	contract	An encoder with the default never-indexed names makes no set of them, and an encoder makes no insertion tables until it first adds a field to its dynamic table, so one that sends only static-table fields (a WebSocket's 200 response) holds neither; encoding and never_indexed_names are unchanged

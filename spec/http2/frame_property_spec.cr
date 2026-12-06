@@ -105,15 +105,15 @@ describe "Mica::HTTP2::FrameParser#feed_in_place" do
     events.size.should eq 2
     parser.retained_bytesize.should eq 0
     # A 12 KB DATA frame in three reads: the partial frame is copied, then
-    # let go once parsed, since it grew past RETAINED_BUFFER_BYTESIZE.
+    # let go once parsed.
     data = S.serialize([H2::DataFrame.new(1_u32, Bytes.new(12_000, 7_u8), end_stream: true)] of H2::Frame)
     events, parser = outcome_in_place(data, [5_000])
     events.should eq S.outcome(data)
     parser.retained_bytesize.should eq 0
-    # A small frame split in two keeps its small buffer for the next one.
+    # A small frame split in two: its carry-over is let go once parsed.
     events, parser = outcome_in_place(ping, [10])
     events.size.should eq 1
-    parser.retained_bytesize.should be <= H2::FrameParser::RETAINED_BUFFER_BYTESIZE
+    parser.retained_bytesize.should eq 0
     fresh = S.parser(S::LIMITS, false)
     expect_raises(ArgumentError, /nested/) { fresh.feed_in_place(ping) { fresh.feed_in_place(ping) { } } }
     expect_raises(ArgumentError, /inside feed_in_place/) { fresh.feed_in_place(ping) { fresh.feed(ping) } }
