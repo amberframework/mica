@@ -16,8 +16,8 @@ each field's bytes once.
   counts in `retained_bytesize` and `MAX_RETAINED_BYTESIZE`.
 - `HPACK::Decoder` checks a literal field without indexing as it decodes
   it. A repeat of one of the `RECENT_LITERAL_COUNT` (8) newest such fields
-  (well-formed, not never-indexed, value at most
-  `RECENT_LITERAL_MAX_BYTES`, 256) returns the field made before, sharing
+  (well-formed, not never-indexed, name and value at most
+  `RECENT_LITERAL_MAX_BYTES`, 256, as `Header#size`) returns the field made before, sharing
   its Strings. A well-formed literal without indexing is now marked
   `Header#known_well_formed?`.
 - `HPACK::Decoder` decodes a Huffman string into a kept scratch buffer (at
@@ -34,6 +34,10 @@ each field's bytes once.
   rules `HTTP::Headers#add` checks. A server that copies request fields
   into `HTTP::Headers` can skip that second check for a field that fits.
   Static-table fields fit.
+- The HPACK coder state (the decoder's Huffman scratch and recent
+  literals, the encoder's recent fields) is outside
+  `MAX_RETAINED_BYTESIZE`, as the dynamic tables are: at most
+  4,096 + 8 * 256 bytes beyond the tables.
 
 ## 0.7.0 (2026-12-05)
 

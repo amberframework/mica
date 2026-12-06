@@ -13,7 +13,8 @@ module Mica::HPACK
   # WARNING: A decoder is not concurrency-safe; one fiber owns it.
   class Decoder
     # How many literal fields not added to a table (`#recent_literal`) the
-    # decoder keeps, and the longest value it keeps one for.
+    # decoder keeps, and the largest `Header#size` (name, value and
+    # `ENTRY_OVERHEAD`) it keeps one for.
     RECENT_LITERAL_COUNT     =   8
     RECENT_LITERAL_MAX_BYTES = 256
 
@@ -224,7 +225,7 @@ module Mica::HPACK
         return {recent, position}
       end
       header = Header.new(name, String.new(value_bytes))
-      return {header, position} if value_bytes.size > RECENT_LITERAL_MAX_BYTES
+      return {header, position} if header.size > RECENT_LITERAL_MAX_BYTES
       header = header.with_syntax_checked
       keep_recent_literal(header) if header.known_well_formed?
       {header, position}

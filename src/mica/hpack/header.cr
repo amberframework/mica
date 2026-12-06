@@ -16,7 +16,7 @@ module Mica::HPACK
   record Header, name : String, value : String, never_indexed : Bool = false do
     # The bytes RFC 9110 allows in a token (`tchar`, section 5.6.2), which
     # is what a field name is: element *byte* is true for each of them.
-    TOKEN_BYTES = begin
+    private TOKEN_BYTES = begin
       map = StaticArray(Bool, 256).new(false)
       "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!#$%&'*+-.^_`|~".each_byte do |byte|
         map[byte] = true

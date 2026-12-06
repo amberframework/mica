@@ -29,5 +29,5 @@ HPACK-LIMIT-work	plan 2.5	Decoding is charged to a Core::WorkBudget and raises W
 HPACK-API-truncated	RFC 7541 5.1, 5.2	A block cut inside an integer or a string raises TruncatedBlockError
 HPACK-API-failed-decoder	RFC 9113 4.3	After a decoding error the decoder refuses later blocks
 HPACK-FUZZ	plan 2.6	Random and mutated blocks only raise Mica errors and allocate in proportion to the block
-HPACK-API-recent-literals	plan 2.6	A literal without indexing is checked once as it is decoded; a repeat of one of the RECENT_LITERAL_COUNT newest such fields (not never-indexed, well-formed, value at most RECENT_LITERAL_MAX_BYTES) shares that field instead of new Strings
+HPACK-API-recent-literals	plan 2.6	A literal without indexing is checked once as it is decoded; a repeat of one of the RECENT_LITERAL_COUNT newest such fields (not never-indexed, well-formed, Header#size at most RECENT_LITERAL_MAX_BYTES) shares that field instead of new Strings
 HPACK-API-http1-field-syntax	RFC 9110 5.5, 5.6.2	The syntax check that marks a field known well-formed also records whether every name byte (after a leading colon) is a token character and every value byte is HTAB, SP, VCHAR or obs-text, the rules HTTP::Headers checks

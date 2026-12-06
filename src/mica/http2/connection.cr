@@ -71,6 +71,15 @@ module Mica::HTTP2
     # arriving, that one frame: up to `FRAME_HEADER_SIZE` +
     # `DEFAULT_MAX_FRAME_SIZE` (16,393) bytes. Limits that allow larger
     # frames raise the parser's share to one frame of their size.
+    #
+    # The HPACK coder state is outside this budget, as the dynamic tables
+    # are: the decoder keeps a Huffman scratch buffer of at most
+    # `HPACK::Decoder::HUFFMAN_SCRATCH_MAX_BYTES` (4,096) bytes and up to
+    # `HPACK::Decoder::RECENT_LITERAL_COUNT` (8) fields of at most
+    # `HPACK::Decoder::RECENT_LITERAL_MAX_BYTES` (256) bytes each, and the
+    # encoder remembers `HPACK::Encoder::RECENT_FIELD_COUNT` (8) fields it
+    # took from its table, so at most 4,096 + 8 * 256 bytes beyond the
+    # tables themselves.
     MAX_RETAINED_BYTESIZE = 3 * RETAINED_BUFFER_BYTESIZE + 2 * RETAINED_EVENT_COUNT * sizeof(Event) +
                             RETAINED_HEADER_COUNT * sizeof(HPACK::Header) + FRAME_HEADER_SIZE + DEFAULT_MAX_FRAME_SIZE
 

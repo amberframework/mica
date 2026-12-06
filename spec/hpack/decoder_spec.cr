@@ -143,6 +143,16 @@ describe Mica::HPACK::Decoder do
     long_value = "a" * (Mica::HPACK::Decoder::RECENT_LITERAL_MAX_BYTES + 1)
     long = literal_bytes(0x04_u8, "/#{long_value}")
     decoder.decode(long).first.value.same?(decoder.decode(long).first.value).should be_false
+    # So is a long name with a short value: the cap is on the whole field.
+    long_name = "x-" + "n" * Mica::HPACK::Decoder::RECENT_LITERAL_MAX_BYTES
+    long_name_block = IO::Memory.new
+    long_name_block.write_byte(0x00_u8)
+    Mica::HPACK::PrefixInteger.encode(long_name_block, 0x00_u8, 7, long_name.bytesize.to_i64)
+    long_name_block << long_name
+    Mica::HPACK::PrefixInteger.encode(long_name_block, 0x00_u8, 7, 1_i64)
+    long_name_block << "v"
+    first_long_name = decoder.decode(long_name_block.to_slice).first
+    first_long_name.name.same?(decoder.decode(long_name_block.to_slice).first.name).should be_false
     # The ring keeps the RECENT_LITERAL_COUNT newest fields.
     Mica::HPACK::Decoder::RECENT_LITERAL_COUNT.times do |index|
       decoder.decode(literal_bytes(0x04_u8, "/#{index}"))
