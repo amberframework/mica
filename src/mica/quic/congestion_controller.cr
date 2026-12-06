@@ -22,9 +22,15 @@ module Mica::QUIC
     # True only at the moment recovery is entered: a congestion event lets
     # a single ack-eliciting packet past a full window to speed up loss
     # recovery (RFC 9002, sections 7 and 7.3.2, and MaybeSendOnePacket in
-    # Appendix B.6). It ends when that packet is sent, at the end of the
-    # connection's next send opportunity, when the recovery period ends,
-    # and on persistent congestion. It never lets a packet past the pacer.
+    # Appendix B.6). It never lets a packet past the pacer. It ends at the
+    # first of these:
+    #
+    # - the connection sends that packet;
+    # - the connection's first send opportunity after the congestion event
+    #   ends, whether or not the packet went;
+    # - an in-flight packet sent after the recovery period began is
+    #   acknowledged, which ends the period, application limited or not;
+    # - persistent congestion is established.
     getter? has_a_recovery_packet_allowance : Bool = false
 
     # kInitialWindow for *max_datagram_size*: min(10 * max_datagram_size,

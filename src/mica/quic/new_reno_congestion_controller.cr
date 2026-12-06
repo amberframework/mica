@@ -55,13 +55,13 @@ module Mica::QUIC
       list_of_acknowledged_packets.each do |acknowledged_packet|
         next unless acknowledged_packet.in_flight?
         remove_from_bytes_in_flight(acknowledged_packet.sent_bytes)
-        # Section 7.8: no growth while the window is underused.
-        next if application_limited?
         # Section 7.3.2: no growth during a recovery period.
         next if in_congestion_recovery?(acknowledged_packet.time_sent)
         # A packet sent after recovery began is acknowledged: the recovery
         # period has ended, and so has the packet entering it allowed.
         end_recovery_packet_allowance
+        # Section 7.8: no growth while the window is underused.
+        next if application_limited?
         if in_slow_start?
           @congestion_window += acknowledged_packet.sent_bytes
         else

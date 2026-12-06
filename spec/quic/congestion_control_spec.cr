@@ -129,6 +129,19 @@ describe Mica::QUIC::NewRenoCongestionController do
     controller.has_a_recovery_packet_allowance?.should be_false
   end
 
+  it_satisfies "QUIC-9002-7.3.2-recovery-allowance", "ends the recovery allowance when the recovery period ends while the sender is application limited" do
+    controller = QUIC::NewRenoCongestionController.new
+    controller.on_packet_sent(sent_packet(0, 1.second))
+    controller.on_packets_lost([sent_packet(0, 1.second)], 2.seconds)
+    controller.has_a_recovery_packet_allowance?.should be_true
+    controller.application_limited = true
+    controller.on_packet_sent(sent_packet(1, 2_200.milliseconds))
+    controller.on_packets_acknowledged([sent_packet(1, 2_200.milliseconds)], 2_300.milliseconds)
+    controller.has_a_recovery_packet_allowance?.should be_false
+    # Application limited: the window stays at the halved 6,000.
+    controller.congestion_window.should eq 6_000
+  end
+
   it_satisfies "QUIC-9002-7.8-application-limited", "does not grow the window while the sender is application limited" do
     controller = QUIC::NewRenoCongestionController.new
     controller.on_packet_sent(sent_packet(0, 0.seconds))
