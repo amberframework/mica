@@ -1,0 +1,86 @@
+# Requirements for Mica::QUIC: the transport codec of RFC 9000 (variable-length
+# integers, packet headers and numbers, frames, transport parameters), DATAGRAM
+# frames (RFC 9221), the sans-IO server connection core through the handshake
+# (RFC 9000 and RFC 9001), and its loss recovery and congestion control
+# (RFC 9002: RTT estimation, loss detection, PTO, NewReno, pacing, persistent
+# congestion; RFC 9000 13.3 and 13.4 for retransmission and ECN).
+# Format: id<TAB>section<TAB>summary.
+QUIC-9000-16-varint	RFC 9000 16, A.1	Variable-length integers use 1, 2, 4 or 8 bytes up to 2^62 - 1 and decode the Appendix A.1 examples; a cut-short integer is FRAME_ENCODING_ERROR
+QUIC-9000-17.1-packet-number	RFC 9000 17.1, A.2, A.3	Packet numbers are sent in the fewest bytes that let the peer decode them and decoded against the largest received, per Appendix A.2 and A.3
+QUIC-9000-17.2-long-header	RFC 9000 17.2, 17.2.2-17.2.4	Initial (with token), 0-RTT and Handshake headers parse, give the packet number offset and length, and serialize back
+QUIC-9000-17.2-fixed-bit	RFC 9000 17.2, 17.3.1	A version 1 packet whose fixed bit is 0 is discarded
+QUIC-9000-17.2-connection-id-length	RFC 9000 17.2	A version 1 connection ID over 20 bytes, a cut-short header, or a Length past the datagram discards the packet
+QUIC-9000-17.2-reserved-bits	RFC 9000 17.2, 17.3.1	Reserved bits set after removing header and packet protection close the connection with PROTOCOL_VIOLATION
+QUIC-9000-17.2.1-version-negotiation	RFC 9000 17.2.1	Version Negotiation packets parse and serialize with their list of versions
+QUIC-9000-17.2.5-retry	RFC 9000 17.2.5	Retry packets parse and serialize with their token and 16-byte integrity tag
+QUIC-9000-17.3-short-header	RFC 9000 17.3.1	1-RTT short headers carry the spin and key phase bits and a connection ID of the endpoint's own length
+QUIC-9000-12.2-coalesced	RFC 9000 12.2	Coalesced packets are split in order; a packet with another Destination Connection ID is skipped and unreadable trailing bytes are dropped
+QUIC-9000-12.2-coalesced-send	RFC 9000 12.2	The server coalesces Initial, Handshake and 1-RTT packets into datagrams of at most 1,200 bytes
+QUIC-9000-12.4-empty-payload	RFC 9000 12.4	A payload without frames, or a frame type not in its shortest encoding, is PROTOCOL_VIOLATION
+QUIC-9000-12.4-frame-types-table	RFC 9000 12.4 Table 3, RFC 9221 4	A frame in a packet type Table 3 does not allow it in is PROTOCOL_VIOLATION
+QUIC-9000-12.4-frame-in-packet-type	RFC 9000 12.4	The server closes the connection with PROTOCOL_VIOLATION when a frame arrives in a packet type that may not carry it
+QUIC-9000-12.4-unknown-frame	RFC 9000 12.4	An unknown frame type is FRAME_ENCODING_ERROR
+QUIC-9000-19-frames	RFC 9000 19, RFC 9221 4	Every frame type of section 19 and DATAGRAM parses and serializes back to identical bytes
+QUIC-9000-19-frame-encoding	RFC 9000 19	A frame cut short or with a length past the payload is FRAME_ENCODING_ERROR, never an index error
+QUIC-9000-19.3-ack-ranges	RFC 9000 19.3.1	ACK ranges that run below packet number 0 are FRAME_ENCODING_ERROR
+QUIC-9000-19.7-new-token	RFC 9000 19.7	An empty NEW_TOKEN is FRAME_ENCODING_ERROR
+QUIC-9000-19.8-stream-offset	RFC 9000 19.6, 19.8	STREAM or CRYPTO data that ends past 2^62 - 1 is FRAME_ENCODING_ERROR
+QUIC-9000-19.11-max-streams	RFC 9000 19.11, 19.14	MAX_STREAMS and STREAMS_BLOCKED over 2^60 are FRAME_ENCODING_ERROR
+QUIC-9000-19.15-new-connection-id	RFC 9000 19.15	NEW_CONNECTION_ID with a connection ID outside 1 to 20 bytes or Retire Prior To above its sequence number is FRAME_ENCODING_ERROR
+QUIC-9000-19.20-server-only-frames	RFC 9000 19.7, 19.20	A server receiving NEW_TOKEN or HANDSHAKE_DONE closes with PROTOCOL_VIOLATION
+QUIC-9221-3-datagram-negotiated	RFC 9221 3	A DATAGRAM frame when none was advertised, or larger than max_datagram_frame_size, closes with PROTOCOL_VIOLATION
+QUIC-9000-18-transport-parameters	RFC 9000 18, RFC 9221 3	Transport parameters encode and decode with their defaults, max_datagram_frame_size included; unknown and reserved ids are ignored
+QUIC-9000-18.2-duplicate	RFC 9000 7.4, 18.2	A transport parameter sent twice is TRANSPORT_PARAMETER_ERROR
+QUIC-9000-18.2-server-only	RFC 9000 18.2	A server-only parameter from a client, or a server's parameters without original_destination_connection_id, is TRANSPORT_PARAMETER_ERROR
+QUIC-9000-18.2-values	RFC 9000 18.2	Out-of-range or malformed values (max_udp_payload_size under 1200, ack_delay_exponent over 20, max_ack_delay of 2^14 or more, active_connection_id_limit under 2, over 2^60 streams, bad lengths) are TRANSPORT_PARAMETER_ERROR
+QUIC-9000-7.3-initial-source-connection-id	RFC 9000 7.3	Transport parameters without initial_source_connection_id are TRANSPORT_PARAMETER_ERROR
+QUIC-9000-7.3-server-parameters	RFC 9000 7.3	The server's transport parameters carry original_destination_connection_id and initial_source_connection_id
+QUIC-9000-7.3-client-parameters	RFC 9000 7.3	A client initial_source_connection_id that differs from its Initial's Source Connection ID closes with TRANSPORT_PARAMETER_ERROR
+QUIC-9000-7.2-short-original-destination	RFC 9000 7.2	A client's first Initial with a Destination Connection ID under 8 bytes is refused
+QUIC-9000-7.5-crypto-buffer	RFC 9000 7.5	CRYPTO data is reassembled in order per level within a byte bound; data past it closes with CRYPTO_BUFFER_EXCEEDED
+QUIC-9000-8.1-amplification	RFC 9000 8.1, RFC 9002 6.2.2.1	Until a Handshake packet validates the client's address the server sends at most three times the bytes received, with no probe timer while blocked
+QUIC-9000-13.1-ack-unsent	RFC 9000 13.1	An ACK of a packet number never sent closes with PROTOCOL_VIOLATION
+QUIC-9000-13.2-ack-generation	RFC 9000 13.2, 19.3	Ack-eliciting packets are acknowledged in their own packet number space with their ranges and ACK Delay
+QUIC-9000-14.1-initial-datagram-size	RFC 9000 14.1	An Initial in a datagram under 1,200 bytes is discarded
+QUIC-9000-14.1-server-padding	RFC 9000 14.1	Every server datagram with an ack-eliciting Initial is padded to 1,200 bytes
+QUIC-9000-10.1-idle-timeout	RFC 9000 10.1	The connection closes silently after the smaller nonzero idle timeout of the two endpoints without activity
+QUIC-9001-A.2-client-initial	RFC 9001 A.2	The unprotected payload of the RFC's client Initial (CRYPTO with the ClientHello, then PADDING) parses, and its transport parameters decode
+QUIC-9001-4.1.2-handshake-done	RFC 9001 4.1.2	The server sends HANDSHAKE_DONE in a 1-RTT packet once the handshake completes
+QUIC-9001-4.8-crypto-error	RFC 9001 4.8	A TLS handshake failure closes with CRYPTO_ERROR 0x0100 plus the alert
+QUIC-9001-4.9-key-discard	RFC 9001 4.9.1, 4.9.2	The server discards Initial keys when it first opens a Handshake packet and Handshake keys when the handshake completes
+QUIC-9001-5.2-drop-unopenable	RFC 9001 5.2, RFC 9000 12.2	A packet that fails to open is dropped silently and the connection goes on
+QUIC-9001-5.7-early-one-rtt	RFC 9001 5.7	1-RTT packets that arrive before the handshake completes are held (up to a bound) and processed after
+QUIC-9002-6.2-probe-resend	RFC 9002 6.2, 6.2.4	Unacknowledged CRYPTO data is sent again in new packets when the PTO (999 ms before an RTT sample) expires
+QUIC-MICA-handshake-timeout	Mica limits	The connection closes silently when the handshake has not completed within ConnectionLimits#handshake_timeout
+QUIC-9002-5-first-sample	RFC 9002 5.2, 5.3, 6.2.2	Before a sample the RTT is 333 ms with rttvar 166.5 ms (a 999 ms PTO); the first sample sets min_rtt and smoothed_rtt to it and rttvar to half of it
+QUIC-9002-5.1-rtt-sample	RFC 9002 5.1, A.7	An ACK frame yields an RTT sample only when it newly acknowledges at least one ack-eliciting packet (MUST NOT otherwise) and its largest acknowledged packet is newly acknowledged (SHOULD NOT otherwise)
+QUIC-9002-5.3-smoothing	RFC 9002 5.3	Later samples move smoothed_rtt by 1/8 and rttvar by 1/4 of the deviation; min_rtt is the smallest sample
+QUIC-9002-5.3-ack-delay	RFC 9002 5.3, A.7	ack_delay is taken off a sample only when that leaves it at or above min_rtt, is capped by the peer's max_ack_delay only once the handshake is confirmed, is ignored for Initial packets, and never adjusts min_rtt
+QUIC-9002-6.1.1-packet-threshold	RFC 9002 6.1.1, A.10	A packet is lost once a packet at least 3 numbers later in its space is acknowledged
+QUIC-9002-6.1.2-time-threshold	RFC 9002 6.1.2, A.10	A packet below the largest acknowledged is lost 9/8 * max(smoothed_rtt, latest_rtt) (at least 1 ms) after it was sent; the loss timer is armed for it and runs even while the anti-amplification limit holds
+QUIC-9002-6.2.1-pto-duration	RFC 9002 6.2.1, A.8	PTO is smoothed_rtt + max(4 * rttvar, 1 ms), plus max_ack_delay only for Application Data, which is armed only once the handshake is confirmed, timed from the last ack-eliciting packet sent in the space (a later packet in flight only for its PADDING does not move it)
+QUIC-9002-6.2.1-pto-backoff	RFC 9002 6.2.1, A.7, A.9	Each PTO expiry doubles the next (pto_count); an acknowledgment at the server and discarding a space's keys reset it, and handshake confirmation alone does not
+QUIC-9002-6.2.1-pto-spaces	RFC 9002 6.2.1, A.8	With ack-eliciting packets in flight in several spaces the PTO is the earliest (GetPtoTimeAndSpace), and it is not armed while the anti-amplification limit blocks sending
+QUIC-9002-6.4-discard-space	RFC 9002 6.2.2, 6.4, A.11, B.9	Discarding a space's keys discards its sent-packet records, removes their bytes from bytes in flight without a congestion event, and resets pto_count, and resets the space's loss timer (loss_time) so the deadline falls back to the PTO of the spaces left
+QUIC-9002-2-in-flight	RFC 9002 2	A packet counts toward bytes in flight when it is ack-eliciting or carries a PADDING frame of any length, including the bytes added for the header protection sample
+QUIC-9002-7.2-initial-window	RFC 9002 7.2	The initial window is min(10 * max_datagram_size, max(14720, 2 * max_datagram_size)) and the minimum window 2 * max_datagram_size
+QUIC-9002-7.3.1-slow-start	RFC 9002 7.3.1, B.4, B.5	In slow start the window grows by the bytes acknowledged; only in-flight packets count toward bytes in flight
+QUIC-9002-7.3.2-recovery	RFC 9002 7.3.2, B.6, B.8	A loss starts a recovery period (keyed on the lost packet's send time) that halves the window, floored at the minimum, once per period; acknowledgments of packets sent before it do not grow the window; a lost packet that was not in flight neither leaves bytes in flight nor starts a congestion event
+QUIC-9002-7.3.2-recovery-allowance	RFC 9002 7, 7.3.2, B.6	Entering recovery lets one ack-eliciting packet past a full window (never past the pacer) at the send opportunity that follows the congestion event; the allowance ends once spent, at the end of that send opportunity, when the recovery period ends, and on persistent congestion
+QUIC-9002-7.3.3-congestion-avoidance	RFC 9002 7.3.3, B.5	Above the slow start threshold the window grows by at most one max_datagram_size per congestion window acknowledged
+QUIC-9002-7.3.3-byte-counting	RFC 9002 7.3.3, B.5	Congestion avoidance counts acknowledged bytes and adds exactly one max_datagram_size each time a full window has been acknowledged, so small packets never grow the window faster than full-size ones
+QUIC-9002-7.8-application-limited	RFC 9002 7.8	The window does not grow while the sender is application limited; the connection is application limited when no ack-eliciting data waits (paced data counts as waiting; data held back only by the sent-packet record bound, as by a flow-control limit, does not) and the window has room for another full datagram
+QUIC-9002-7.6-persistent-congestion	RFC 9002 7.6, B.8	Two ack-eliciting packets lost in one space, both sent after the first RTT sample, more than (smoothed_rtt + max(4 * rttvar, 1 ms) + max_ack_delay) * 3 apart with no acknowledged packet between them, collapse the window to the minimum (the RFC's 7.6.3 example)
+QUIC-9002-7.7-pacing	RFC 9002 7.7	A pacer lets a burst of up to 10 packets go and then spaces ack-eliciting packets at 1.25 * congestion_window / smoothed_rtt; the connection's next deadline carries its time, at the rate set by the latest acknowledgment or loss
+QUIC-9002-7.7-pacer-burst	RFC 9002 7.7, B.2	The pacer's burst is at most the initial congestion window, and a connection only takes a congestion controller whose max_datagram_size is the 1,200 bytes it sends
+QUIC-9000-13.4-ecn-counts	RFC 9000 13.4.1, 13.4.2, RFC 9002 7.1, B.7	ACK_ECN counts are recorded per space; this end sends not-ECT, so an ECT(0) or ECT(1) count in an ACK that raises the largest acknowledged fails ECN validation (a reordered one never does)
+QUIC-9000-13.4.2.1-reordered-ack-ecn	RFC 9000 13.4.2.1	A reordered ACK frame (one that does not raise the largest acknowledged) that is the first in its space to carry ECN counts records them and never fails ECN validation
+QUIC-MICA-sent-packet-records	Mica limits, RFC 9002 A.1	Sent-packet records per space are bounded by ConnectionLimits#max_sent_packet_records: records of packets neither ack-eliciting nor in flight are forgotten first, and while no record can be forgotten no new ack-eliciting packet is sent in that space (PTO probes still go); a record in flight is never forgotten and a packet in flight is always recorded, so bytes in flight stay exact
+QUIC-9000-13.3-retransmit-as-new-frames	RFC 9000 13.3	The CRYPTO ranges of a lost packet (by packet or time threshold) are sent again as new CRYPTO frames in packets with new packet numbers; its ACK frame is never resent as it was; an acknowledgment drops what it covers from the CRYPTO ranges waiting to be resent and keeps the unacknowledged head and tail of a range it covers only in part
+QUIC-9000-13.3-handshake-done	RFC 9000 13.3, 19.20	A lost HANDSHAKE_DONE is sent again in a new packet until one is acknowledged, and not after
+QUIC-9002-6.2.2.1-amplification-rearm	RFC 9002 6.2.2.1, A.6	Bytes that lift the server's anti-amplification limit rearm the PTO, and a PTO that would have expired while it held runs at once
+QUIC-9002-6.2.4-probe-packets	RFC 9002 6.2.4, 7.5	A PTO sends one or two ack-eliciting probe datagrams, coalescing the spaces in flight: data waiting goes first, then the unacknowledged frames, then a PING; probes may exceed the congestion window
+QUIC-9002-6.2.4-probe-allowance-ends	RFC 9002 7, 6.2.4, 7.5	A PTO's allowance to send probes past the congestion window, the pacer and the record bound ends with the send opportunity that follows it, even when a probe it allowed found nothing ack-eliciting to send; later data waits for the window
+QUIC-9002-7-ack-only-unblocked	RFC 9002 7, 7.7	The congestion window holds back ack-eliciting packets but never a packet with only ACK frames (or CONNECTION_CLOSE)
+QUIC-9002-6-lossy-handshake	RFC 9002 6, RFC 9000 13.3	The handshake completes over a 20 ms RTT path that drops every 5th, and separately every 3rd, datagram in both directions
+QUIC-9001-4.8-transport-error-code	RFC 9001 4.1.3, 4.8, 8.4	A handshake failure carries a transport error code (CRYPTO_ERROR 0x0100 plus the alert by default) and the connection closes with it, PROTOCOL_VIOLATION (0x0a) when the driver names it

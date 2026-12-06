@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `Mica::QUIC` (`require "mica/quic"`) is new: the QUIC version 1 transport
+  codec (RFC 9000 sections 12, 16 to 19; DATAGRAM from RFC 9221) and
+  `ServerConnection`, a sans-IO server core that completes the handshake to
+  a 1-RTT connection through `PacketProtector`, `InitialKeysProvider` and
+  `HandshakeDriver`, which a crypto adapter implements. See docs/quic.md.
+
 ## 0.7.0 (2026-12-05)
 
 `Mica::HTTP2::Connection` parses each read where it lies instead of

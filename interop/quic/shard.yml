@@ -1,0 +1,23 @@
+name: mica_quic_interop
+version: 0.1.0
+
+authors:
+  - AgentC Consulting <agent_c@agentc.consulting>
+
+description: |
+  A QUIC server for interop runs against outside clients (curl with ngtcp2,
+  quic-go): Mica's sans-IO QUIC connection over a UDP socket, with Beryl's
+  QUIC-TLS as the crypto. A test harness, not a library.
+
+crystal: ">= 1.19.0, < 2.0.0"
+
+license: MIT
+
+dependencies:
+  beryl:
+    github: amberframework/beryl
+    commit: 21a5285f5cb0dee9e1bb1fa3855a7d5521e8f8f4
+
+targets:
+  quic_interop_server:
+    main: src/quic_interop_server.cr
