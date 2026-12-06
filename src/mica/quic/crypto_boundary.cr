@@ -80,3 +80,35 @@ module Mica::QUIC
     abstract def wipe : Nil
   end
 end
+
+module Mica::QUIC
+  # The secrets a `ServerEndpoint` keeps across its connections: the Retry
+  # Integrity Tag (RFC 9001, section 5.8), the AEAD that seals
+  # address-validation tokens (RFC 9000, section 8.1), and the keyed
+  # function that gives each connection ID its stateless reset token
+  # (section 10.3.2). Mica holds no keys: an adapter subclasses this (Amber
+  # adapts Beryl's implementation, keyed from the app's
+  # `server.http3.secret_key_base`).
+  abstract class EndpointSecrets
+    # Returns the 16-byte Retry Integrity Tag of *retry_packet_without_tag*
+    # (the Retry packet up to the tag), for a Retry answering an Initial
+    # whose Destination Connection ID was *original_destination_connection_id*
+    # (RFC 9001, section 5.8).
+    abstract def retry_integrity_tag(original_destination_connection_id : Bytes, retry_packet_without_tag : Bytes) : Bytes
+
+    # Returns *plaintext* sealed under the current token key: confidential
+    # and authenticated, so only this endpoint (or another holding the same
+    # key) can open it.
+    abstract def seal_token(plaintext : Bytes) : Bytes
+
+    # Returns the plaintext of *token*, or nil when it was not sealed under
+    # a token key this endpoint still accepts or was altered.
+    abstract def open_token(token : Bytes) : Bytes?
+
+    # Returns the 16-byte stateless reset token for *connection_id*. It
+    # depends only on the connection ID and a key that survives restarts,
+    # so a restarted endpoint can reset connections it no longer knows
+    # (RFC 9000, section 10.3.2).
+    abstract def stateless_reset_token(connection_id : Bytes) : Bytes
+  end
+end

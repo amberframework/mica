@@ -402,3 +402,71 @@ module QUICSpec
     raise "no CONNECTION_CLOSE was sent"
   end
 end
+
+module QUICSpec
+  # The Retry of RFC 9001, Appendix A.4: the Destination Connection ID of
+  # the client's first Initial (Appendix A.1), the Retry without its tag,
+  # and the tag AES-128-GCM gives under the version 1 Retry key and nonce.
+  RFC_9001_ORIGINAL_DESTINATION_CONNECTION_ID = hex("8394c8f03e515708")
+  RFC_9001_RETRY_PACKET                       = hex("ff000000010008f067a5502a4262b5746f6b656e04a265ba2eff4d829058fb3f0f2496ba")
+  RFC_9001_RETRY_INTEGRITY_TAG                = hex("04a265ba2eff4d829058fb3f0f2496ba")
+
+  # Returns a 16-byte FNV-1a digest of *parts* under *key*, a deterministic
+  # stand-in for a keyed PRF.
+  def self.keyed_digest(key : UInt8, *list_of_parts : Bytes) : Bytes
+    Bytes.new(16) do |index|
+      hash = 0xcbf2_9ce4_8422_2325_u64 &+ index.to_u64 &* 0x9e37_79b9_u64 &+ key
+      list_of_parts.each do |part|
+        hash = (hash ^ part.size.to_u64) &* 0x0100_0000_01b3_u64
+        part.each { |byte| hash = (hash ^ byte) &* 0x0100_0000_01b3_u64 }
+      end
+      (hash >> 29).to_u8!
+    end
+  end
+
+  # A stand-in for Beryl's endpoint secrets, free of real cryptography.
+  # Tokens are XORed with a keystream and carry a 16-byte digest tag, so a
+  # changed byte or another key fails to open. The Retry Integrity Tag is
+  # the recorded RFC 9001 Appendix A.4 tag for exactly that Retry (which
+  # proves the packet layout byte for byte) and a keyed digest otherwise.
+  class FakeEndpointSecrets < QUIC::EndpointSecrets
+    getter key : UInt8
+    getter list_of_retry_integrity_inputs = [] of {Bytes, Bytes}
+
+    def initialize(@key : UInt8 = 0x5a_u8)
+    end
+
+    def retry_integrity_tag(original_destination_connection_id : Bytes, retry_packet_without_tag : Bytes) : Bytes
+      @list_of_retry_integrity_inputs << {original_destination_connection_id.dup, retry_packet_without_tag.dup}
+      rfc_packet_without_tag = RFC_9001_RETRY_PACKET[0, RFC_9001_RETRY_PACKET.size - 16]
+      if original_destination_connection_id == RFC_9001_ORIGINAL_DESTINATION_CONNECTION_ID &&
+         retry_packet_without_tag == rfc_packet_without_tag
+        return RFC_9001_RETRY_INTEGRITY_TAG.dup
+      end
+      QUICSpec.keyed_digest(@key, "retry".to_slice, original_destination_connection_id, retry_packet_without_tag)
+    end
+
+    def seal_token(plaintext : Bytes) : Bytes
+      sealed = Bytes.new(plaintext.size + 16)
+      plaintext.each_with_index { |byte, index| sealed[index] = byte ^ keystream_byte(index) }
+      sealed[plaintext.size, 16].copy_from(QUICSpec.keyed_digest(@key, "token".to_slice, plaintext))
+      sealed
+    end
+
+    def open_token(token : Bytes) : Bytes?
+      return nil if token.size < 16
+      plaintext_bytesize = token.size - 16
+      plaintext = Bytes.new(plaintext_bytesize) { |index| token[index] ^ keystream_byte(index) }
+      return nil unless QUICSpec.keyed_digest(@key, "token".to_slice, plaintext) == token[plaintext_bytesize, 16]
+      plaintext
+    end
+
+    def stateless_reset_token(connection_id : Bytes) : Bytes
+      QUICSpec.keyed_digest(@key, "reset".to_slice, connection_id)
+    end
+
+    private def keystream_byte(index : Int32) : UInt8
+      (@key.to_u32 &* 167 &+ index.to_u32 &* 29 &+ 11).to_u8!
+    end
+  end
+end

@@ -43,6 +43,11 @@ module Mica::QUIC
   # initial_max_streams transport parameters may carry (2^60).
   MAXIMUM_STREAM_COUNT = 1_u64 << 60
 
+  # The bytes of a stateless reset token (RFC 9000, section 10.3) and of a
+  # Retry Integrity Tag (RFC 9001, section 5.8).
+  STATELESS_RESET_TOKEN_BYTESIZE = 16
+  RETRY_INTEGRITY_TAG_BYTESIZE   = 16
+
   # The bytes of a packet that header protection samples (RFC 9001,
   # section 5.4.2), the same for every AEAD QUIC version 1 uses.
   HEADER_PROTECTION_SAMPLE_BYTESIZE = 16
@@ -60,6 +65,9 @@ require "./quic/frame"
 require "./quic/frame_parser"
 require "./quic/transport_parameters"
 require "./quic/crypto_boundary"
+require "./quic/peer_address"
+require "./quic/address_validation_token"
+require "./quic/endpoint_packet_builder"
 require "./quic/connection_limits"
 require "./quic/event"
 require "./quic/crypto_stream_reassembly"
