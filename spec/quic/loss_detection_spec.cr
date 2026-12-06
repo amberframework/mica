@@ -22,6 +22,26 @@ private def seconds(value : Float64) : Time::Span
   Time::Span.new(nanoseconds: (value * 1_000_000_000).round.to_i64)
 end
 
+# The RFC 9002 section 7.6.3 example, shifted 1 s later so a prior RTT
+# sample (packet 0) exists: packets 0 and 1 acknowledged by 2.2 s, then
+# packets 2 to 8 sent at 2, 3, 4, 5, 6, 7 and 9 s and packet 9 at 13 s.
+# *ack_eliciting_by_packet_number* makes some of packets 2 to 9 ACK-only.
+private def persistent_congestion_example(ack_eliciting_by_packet_number : Hash(Int32, Bool) = {} of Int32 => Bool) : {QUIC::LossDetection, QUIC::NewRenoCongestionController}
+  controller = QUIC::NewRenoCongestionController.new
+  detection = new_loss_detection(controller: controller)
+  detection.peer_max_ack_delay = 100.milliseconds
+  detection.confirm_handshake
+  detection.record_packet_sent(Level::Application, sent_packet(0, seconds(0.6)))
+  detection.process_acknowledgment(Level::Application, ack_of({0, 0}), 0.seconds, seconds(1.0))
+  detection.record_packet_sent(Level::Application, sent_packet(1, seconds(1.0)))
+  {2 => 2.0, 3 => 3.0, 4 => 4.0, 5 => 5.0, 6 => 6.0, 7 => 7.0, 8 => 9.0, 9 => 13.0}.each do |packet_number, time_sent|
+    is_ack_eliciting = ack_eliciting_by_packet_number.fetch(packet_number, true)
+    detection.record_packet_sent(Level::Application, sent_packet(packet_number, seconds(time_sent), ack_eliciting: is_ack_eliciting))
+    detection.process_acknowledgment(Level::Application, ack_of({0, 1}), 0.seconds, seconds(2.2)) if packet_number == 2
+  end
+  {detection, controller}
+end
+
 describe Mica::QUIC::LossDetection do
   it_satisfies "QUIC-9002-6.1.1-packet-threshold", "declares a packet lost once a packet three numbers later is acknowledged" do
     detection = new_loss_detection
@@ -137,20 +157,7 @@ describe Mica::QUIC::LossDetection do
   end
 
   it_satisfies "QUIC-9002-7.6-persistent-congestion", "establishes persistent congestion on the RFC's example and collapses the window" do
-    # RFC 9002, section 7.6.3, shifted 1 s later so a prior RTT sample
-    # (packet 0) exists; the RFC's t is 1 s + t here.
-    controller = QUIC::NewRenoCongestionController.new
-    detection = new_loss_detection(controller: controller)
-    detection.peer_max_ack_delay = 100.milliseconds
-    detection.confirm_handshake
-    detection.record_packet_sent(Level::Application, sent_packet(0, seconds(0.6)))
-    detection.process_acknowledgment(Level::Application, ack_of({0, 0}), 0.seconds, seconds(1.0))
-    detection.record_packet_sent(Level::Application, sent_packet(1, seconds(1.0)))
-    detection.record_packet_sent(Level::Application, sent_packet(2, seconds(2.0)))
-    detection.process_acknowledgment(Level::Application, ack_of({0, 1}), 0.seconds, seconds(2.2))
-    {3 => 3.0, 4 => 4.0, 5 => 5.0, 6 => 6.0, 7 => 7.0, 8 => 9.0, 9 => 13.0}.each do |packet_number, time_sent|
-      detection.record_packet_sent(Level::Application, sent_packet(packet_number, seconds(time_sent)))
-    end
+    detection, controller = persistent_congestion_example
     result = detection.process_acknowledgment(Level::Application, ack_of({9, 9}, {0, 1}), 0.seconds, seconds(13.2))
     result.list_of_lost_packets.map(&.packet_number).should eq (2_u64..8_u64).to_a
     # The persistent congestion duration with the RTT state at t = 12.2:
@@ -163,28 +170,32 @@ describe Mica::QUIC::LossDetection do
     controller.congestion_recovery_started_at.should be_nil
   end
 
-  it_satisfies "QUIC-9002-7.6-persistent-congestion", "does not establish persistent congestion across an acknowledged packet or without a prior RTT sample" do
-    controller = QUIC::NewRenoCongestionController.new
-    detection = new_loss_detection(controller: controller)
-    detection.peer_max_ack_delay = 100.milliseconds
-    detection.confirm_handshake
-    detection.record_packet_sent(Level::Application, sent_packet(0, seconds(0.6)))
-    detection.process_acknowledgment(Level::Application, ack_of({0, 0}), 0.seconds, seconds(1.0))
-    detection.record_packet_sent(Level::Application, sent_packet(1, seconds(1.0)))
-    detection.record_packet_sent(Level::Application, sent_packet(2, seconds(2.0)))
-    detection.process_acknowledgment(Level::Application, ack_of({0, 1}), 0.seconds, seconds(2.2))
-    {3 => 3.0, 4 => 4.0, 5 => 5.0, 6 => 6.0, 7 => 7.0, 8 => 9.0, 9 => 13.0}.each do |packet_number, time_sent|
-      detection.record_packet_sent(Level::Application, sent_packet(packet_number, seconds(time_sent)))
-    end
-    # Packet 5 is acknowledged in between: no run of lost packets spans
-    # the duration.
-    detection.process_acknowledgment(Level::Application, ack_of({5, 5}, {0, 1}), 0.seconds, seconds(6.5))
-    detection.process_acknowledgment(Level::Application, ack_of({9, 9}, {5, 5}, {0, 1}), 0.seconds, seconds(13.2))
-    # Two congestion events (14,400 to 7,200 to 3,600) and no collapse:
-    # persistent congestion would have ended the recovery period.
-    controller.congestion_window.should eq 3_600
+  it_satisfies "QUIC-9002-7.6-persistent-congestion", "does not establish persistent congestion across a packet the same ACK frame acknowledges" do
+    detection, controller = persistent_congestion_example
+    # One ACK frame acknowledges packet 5 between the lost packets 2 to 4
+    # and 6 to 8. Packets 2 and 8 are 7 s apart, over the 5.7375 s
+    # duration, but each run of unacknowledged lost packets is shorter.
+    result = detection.process_acknowledgment(Level::Application, ack_of({9, 9}, {5, 5}, {0, 1}), 0.seconds, seconds(13.2))
+    result.list_of_lost_packets.map(&.packet_number).should eq [2_u64, 3_u64, 4_u64, 6_u64, 7_u64, 8_u64]
+    detection.persistent_congestion_duration.should eq 5_737_500.microseconds
+    # One congestion event and no collapse: persistent congestion would
+    # have ended the recovery period and set the window to 2,400.
+    controller.congestion_window.should eq 7_200
     controller.congestion_recovery_started_at.should eq seconds(13.2)
+  end
 
+  it_satisfies "QUIC-9002-7.6-persistent-congestion", "does not establish persistent congestion from lost packets that are not ack-eliciting" do
+    # Packets 2 and 8, 7 s apart, carry only ACK frames; the ack-eliciting
+    # packets 3 to 7 between them span 4 s, under the duration.
+    detection, controller = persistent_congestion_example({2 => false, 8 => false})
+    result = detection.process_acknowledgment(Level::Application, ack_of({9, 9}, {0, 1}), 0.seconds, seconds(13.2))
+    result.list_of_lost_packets.map(&.packet_number).should eq (2_u64..8_u64).to_a
+    detection.persistent_congestion_duration.should eq 5_737_500.microseconds
+    controller.congestion_window.should eq 7_200
+    controller.congestion_recovery_started_at.should eq seconds(13.2)
+  end
+
+  it_satisfies "QUIC-9002-7.6-persistent-congestion", "does not establish persistent congestion without a prior RTT sample" do
     no_prior_sample = new_loss_detection
     no_prior_sample.confirm_handshake
     10.times { |packet_number| no_prior_sample.record_packet_sent(Level::Application, sent_packet(packet_number, seconds(packet_number.to_f64))) }
