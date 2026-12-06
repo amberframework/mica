@@ -192,6 +192,8 @@ module QUICSpec
     getter source_connection_id : Bytes = Bytes[0xc1, 0xc2, 0xc3, 0xc4, 0xc5]
     getter original_destination_connection_id : Bytes = Bytes[1, 2, 3, 4, 5, 6, 7, 8]
     property destination_connection_id : Bytes
+    # The token its Initial packets carry (RFC 9000, section 17.2.2).
+    property initial_token : Bytes = Bytes.empty
     getter list_of_received_crypto_bytes = Hash(QUIC::EncryptionLevel, IO::Memory).new { |hash, level| hash[level] = IO::Memory.new }
     # When true, CRYPTO data may arrive out of order or twice (as it does
     # on a lossy path); when false, anything but the next byte is an error.
@@ -239,7 +241,7 @@ module QUICSpec
                  type = level.initial? ? QUIC::PacketType::Initial : QUIC::PacketType::Handshake
                  QUIC::PacketHeader.long(type, destination_connection_id: destination_connection_id,
                    source_connection_id: source_connection_id, packet_number_bytesize: 1,
-                   length: (1 + plaintext.size + 16).to_u64)
+                   length: (1 + plaintext.size + 16).to_u64, token: level.initial? ? initial_token : Bytes.empty)
                end
       header = header.with_first_byte(header.first_byte | first_byte_bits)
       header_io = IO::Memory.new
