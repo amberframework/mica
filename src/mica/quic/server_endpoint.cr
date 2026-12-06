@@ -93,7 +93,8 @@ module Mica::QUIC
 
     # Yields each connectionless datagram waiting to be sent with the
     # address it goes to, at most `EndpointLimits#max_endpoint_datagrams_per_send_call`
-    # of them, then returns.
+    # of them, then returns. *now* matches `ServerConnection#each_datagram_to_send`;
+    # connectionless packets are not paced, so it does not change what is sent.
     def each_datagram_to_send(now : Time::Span, & : Bytes, PeerAddress ->) : Nil
       @limits.max_endpoint_datagrams_per_send_call.times do
         entry = @queue_of_endpoint_datagrams.shift?
