@@ -76,3 +76,4 @@ QUIC-9002-6.2.2.1-amplification-rearm	RFC 9002 6.2.2.1, A.6	Bytes that lift the 
 QUIC-9002-6.2.4-probe-packets	RFC 9002 6.2.4, 7.5	A PTO sends one or two ack-eliciting probe datagrams, coalescing the spaces in flight: data waiting goes first, then the unacknowledged frames, then a PING; probes may exceed the congestion window
 QUIC-9002-7-ack-only-unblocked	RFC 9002 7, 7.7	The congestion window holds back ack-eliciting packets but never a packet with only ACK frames (or CONNECTION_CLOSE); entering recovery lets one packet past it
 QUIC-9002-6-lossy-handshake	RFC 9002 6, RFC 9000 13.3	The handshake completes over a 20 ms RTT path that drops every 5th, and separately every 3rd, datagram in both directions
+QUIC-9001-4.8-transport-error-code	RFC 9001 4.1.3, 4.8, 8.4	A handshake failure carries a transport error code (CRYPTO_ERROR 0x0100 plus the alert by default) and the connection closes with it, PROTOCOL_VIOLATION (0x0a) when the driver names it

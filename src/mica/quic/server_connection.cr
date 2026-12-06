@@ -229,7 +229,7 @@ module Mica::QUIC
     rescue error : TransportError
       close_for_local_error(ConnectionCloseFrame.for_transport_error(error))
     rescue failure : HandshakeFailure
-      close_for_local_error(ConnectionCloseFrame.new(TransportErrorCode.crypto_error(failure.alert).value,
+      close_for_local_error(ConnectionCloseFrame.new(failure.transport_error_code,
         "TLS alert #{failure.alert}".to_slice, offending_frame_type: 0x06_u64))
     end
 

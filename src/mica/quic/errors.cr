@@ -23,13 +23,18 @@ module Mica::QUIC
   end
 
   # Raised by a `HandshakeDriver` when the TLS handshake fails. `alert` is
-  # the TLS alert; the connection closes with CRYPTO_ERROR 0x0100 plus it
-  # (RFC 9001, section 4.8).
+  # the TLS alert, and `transport_error_code` the code the connection
+  # closes with: CRYPTO_ERROR, 0x0100 plus the alert (RFC 9001, section
+  # 4.8), unless the driver names another, such as PROTOCOL_VIOLATION
+  # (0x0a) for the failures RFC 9001 sections 4.1.3 and 8.4 assign it.
   class HandshakeFailure < Mica::Error
     getter alert : UInt8
+    getter transport_error_code : UInt64
 
-    def initialize(@alert : UInt8, message : String = "TLS handshake failed with alert #{alert}")
+    def initialize(@alert : UInt8, message : String = "TLS handshake failed with alert #{alert}", *,
+                   transport_error_code : UInt64? = nil)
       super(message)
+      @transport_error_code = transport_error_code || TransportErrorCode.crypto_error(alert).value
     end
   end
 end

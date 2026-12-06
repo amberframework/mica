@@ -110,6 +110,8 @@ module QUICSpec
     getter local_transport_parameters : Bytes
     getter list_of_received_messages = [] of {QUIC::EncryptionLevel, UInt8}
     property alert_to_fail_with : UInt8? = nil
+    # The transport error code the failure names, when not CRYPTO_ERROR.
+    property transport_error_code_to_fail_with : UInt64? = nil
     @buffers = Hash(QUIC::EncryptionLevel, IO::Memory).new { |hash, level| hash[level] = IO::Memory.new }
     @outgoing = Hash(QUIC::EncryptionLevel, IO::Memory).new { |hash, level| hash[level] = IO::Memory.new }
     @installed = [] of QUIC::InstalledKeys
@@ -136,7 +138,7 @@ module QUICSpec
     private def handle_message(level : QUIC::EncryptionLevel, type : UInt8, body : Bytes) : Nil
       @list_of_received_messages << {level, type}
       if alert = @alert_to_fail_with
-        raise QUIC::HandshakeFailure.new(alert)
+        raise QUIC::HandshakeFailure.new(alert, transport_error_code: @transport_error_code_to_fail_with)
       end
       if type == CLIENT_HELLO && level.initial?
         @peer_transport_parameters = body.dup

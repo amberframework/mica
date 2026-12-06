@@ -74,7 +74,10 @@ module QuicInterop
     def receive_crypto_data(level : Mica::QUIC::EncryptionLevel, data : Bytes) : Nil
       @handshake.receive_crypto_data(QuicInterop.beryl_level_for(level), data)
     rescue error : Beryl::QUIC::HandshakeError
-      raise Mica::QUIC::HandshakeFailure.new(error.alert_description.value.to_u8, error.message || "the TLS handshake failed")
+      # Beryl names the QUIC code: CRYPTO_ERROR plus the alert, or
+      # PROTOCOL_VIOLATION where RFC 9001 sections 4.1.3 and 8.4 assign it.
+      raise Mica::QUIC::HandshakeFailure.new(error.alert_description.value.to_u8, error.message || "the TLS handshake failed",
+        transport_error_code: error.transport_error_code)
     end
 
     def take_crypto_data_to_send(level : Mica::QUIC::EncryptionLevel) : Bytes

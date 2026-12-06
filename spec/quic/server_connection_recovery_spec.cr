@@ -225,4 +225,21 @@ describe "Mica::QUIC::ServerConnection loss recovery" do
     connection.closed?.should be_false
     handshake_packets.should_not be_empty
   end
+
+  it_satisfies "QUIC-9001-4.8-transport-error-code", "closes with the transport error code a handshake failure names, PROTOCOL_VIOLATION here" do
+    client = QUICSpec::FakeClient.new
+    datagram = client.initial_datagram([QUIC::CryptoFrame.new(0_u64, client.client_hello)] of QUIC::Frame)
+    connection = QUIC::ServerConnection.new(datagram, limits: QUIC::ConnectionLimits::PUBLIC_SERVER, now: Time::Span.zero,
+      local_connection_id: QUICSpec::LOCAL_CONNECTION_ID, initial_keys_provider: QUICSpec::FakeInitialKeysProvider.new) do |parameters|
+      QUICSpec::FakeHandshakeDriver.new(parameters).tap do |driver|
+        driver.alert_to_fail_with = 109_u8
+        driver.transport_error_code_to_fail_with = QUIC::TransportErrorCode::ProtocolViolation.value
+      end
+    end
+    event = connection.take_list_of_events.compact_map(&.as?(QUIC::ConnectionClosed)).first
+    event.transport_error_code.should eq QUIC::TransportErrorCode::ProtocolViolation
+    close_frame = QUICSpec.connection_close_in(client, QUICSpec.datagrams(connection))
+    close_frame.error_code.should eq 0x0a
+    QUIC::HandshakeFailure.new(40_u8).transport_error_code.should eq 0x0128
+  end
 end
