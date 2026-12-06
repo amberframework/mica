@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (2026-12-06)
 
 An HTTP/2 connection at rest holds no outbound buffer, and the block form
 of `Mica::HTTP2::Connection#receive_data` lends DATA payloads instead of
@@ -42,6 +42,7 @@ and allocates about what an HTTP/1.1 server does per connection.
   other than the defaults (or when `#never_indexed_names` asks), and its
   insertion tables at its first dynamic-table insertion: 338 bytes less
   per connection that sends only static-table fields.
+- `Mica::VERSION` reads 0.8.0.
 
 ## 0.7.0 (2026-12-05)
 
