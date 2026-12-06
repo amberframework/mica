@@ -29,8 +29,9 @@ module Mica::QUIC
   # One packet this end sent, as loss recovery tracks it (RFC 9002,
   # Appendix A.1.1): its packet number, when it was sent, its size, whether
   # it is ack-eliciting and in flight, and the frames it would need to send
-  # again.
-  class SentPacket
+  # again. A value: loss recovery never changes one after it is built, and
+  # finds records by packet number, never by identity.
+  struct SentPacket
     getter packet_number : UInt64
     getter time_sent : Time::Span
     # The bytes of the whole packet (header, payload and AEAD tag), which

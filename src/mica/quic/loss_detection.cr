@@ -30,6 +30,9 @@ module Mica::QUIC
     # connection long before.
     private MAXIMUM_BACKOFF_EXPONENT = 16
 
+    # When the timer of one packet number space expires, and which space.
+    private record TimerDeadline, expires_at : Time::Span, level : EncryptionLevel
+
     getter round_trip_time_estimator : RoundTripTimeEstimator = RoundTripTimeEstimator.new
     getter congestion_controller : CongestionController
     getter max_sent_packet_records : Int32
@@ -145,12 +148,11 @@ module Mica::QUIC
     # the anti-amplification limit blocks sending (RFC 9002, section
     # 6.2.2.1) or when no ack-eliciting packet is in flight.
     def loss_detection_deadline(*, does_the_amplification_limit_block_sending : Bool) : Time::Span?
-      if earliest_loss = earliest_loss_time_and_level
-        return earliest_loss[0]
+      if earliest_loss = earliest_loss_time_deadline
+        return earliest_loss.expires_at
       end
       return nil if does_the_amplification_limit_block_sending
-      probe_timeout = probe_timeout_and_level
-      probe_timeout ? probe_timeout[0] : nil
+      earliest_probe_timeout_deadline.try(&.expires_at)
     end
 
     # Runs the loss detection timer if it has expired at *now*
@@ -162,16 +164,16 @@ module Mica::QUIC
                                       does_the_amplification_limit_block_sending : Bool) : ExpiredLossDetectionTimer?
       deadline = loss_detection_deadline(does_the_amplification_limit_block_sending: does_the_amplification_limit_block_sending)
       return nil unless deadline && deadline <= now
-      if earliest_loss = earliest_loss_time_and_level
-        level = earliest_loss[1]
+      if earliest_loss = earliest_loss_time_deadline
+        level = earliest_loss.level
         list_of_lost_packets = detect_and_remove_lost_packets(level, now)
         declare_lost(list_of_lost_packets, now) unless list_of_lost_packets.empty?
         return ExpiredLossDetectionTimer.new(level, list_of_lost_packets, has_the_probe_timeout_expired: false)
       end
-      probe_timeout = probe_timeout_and_level
+      probe_timeout = earliest_probe_timeout_deadline
       return nil unless probe_timeout
       @probe_timeout_count += 1
-      ExpiredLossDetectionTimer.new(probe_timeout[1], [] of SentPacket, has_the_probe_timeout_expired: true)
+      ExpiredLossDetectionTimer.new(probe_timeout.level, [] of SentPacket, has_the_probe_timeout_expired: true)
     end
 
     # Forgets the records of a space whose keys were discarded and takes
@@ -203,10 +205,10 @@ module Mica::QUIC
     # GetPtoTimeAndSpace (Appendix A.8): the earliest PTO across the spaces
     # with ack-eliciting packets in flight, the Application Data space only
     # once the handshake is confirmed and with max_ack_delay added.
-    private def probe_timeout_and_level : {Time::Span, EncryptionLevel}?
+    private def earliest_probe_timeout_deadline : TimerDeadline?
       backoff_multiplier = 1_i64 << {@probe_timeout_count, MAXIMUM_BACKOFF_EXPONENT}.min
       duration = @round_trip_time_estimator.probe_timeout_base * backoff_multiplier
-      earliest : {Time::Span, EncryptionLevel}? = nil
+      earliest : TimerDeadline? = nil
       EncryptionLevel.each do |level|
         next unless has_ack_eliciting_packets_in_flight?(level)
         last_sent_at = @last_ack_eliciting_sent_at_by_level[level.value]
@@ -217,18 +219,18 @@ module Mica::QUIC
           space_duration += @peer_max_ack_delay * backoff_multiplier
         end
         candidate_time = last_sent_at + space_duration
-        earliest = {candidate_time, level} if earliest.nil? || candidate_time < earliest[0]
+        earliest = TimerDeadline.new(candidate_time, level) if earliest.nil? || candidate_time < earliest.expires_at
       end
       earliest
     end
 
     # GetLossTimeAndSpace (Appendix A.8).
-    private def earliest_loss_time_and_level : {Time::Span, EncryptionLevel}?
-      earliest : {Time::Span, EncryptionLevel}? = nil
+    private def earliest_loss_time_deadline : TimerDeadline?
+      earliest : TimerDeadline? = nil
       EncryptionLevel.each do |level|
         loss_time = @loss_time_by_level[level.value]
         next unless loss_time
-        earliest = {loss_time, level} if earliest.nil? || loss_time < earliest[0]
+        earliest = TimerDeadline.new(loss_time, level) if earliest.nil? || loss_time < earliest.expires_at
       end
       earliest
     end
@@ -239,9 +241,9 @@ module Mica::QUIC
       list_of_newly_acknowledged_packets = [] of SentPacket
       @list_of_sent_packets_by_level[level.value].reject! do |sent_packet|
         packet_number = sent_packet.packet_number
-        is_acknowledged = list_of_acknowledged_ranges.any? { |(smallest, largest)| smallest <= packet_number <= largest }
-        list_of_newly_acknowledged_packets << sent_packet if is_acknowledged
-        is_acknowledged
+        was_acknowledged = list_of_acknowledged_ranges.any? { |(smallest, largest)| smallest <= packet_number <= largest }
+        list_of_newly_acknowledged_packets << sent_packet if was_acknowledged
+        was_acknowledged
       end
       list_of_newly_acknowledged_packets
     end

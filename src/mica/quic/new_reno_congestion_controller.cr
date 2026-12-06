@@ -111,7 +111,7 @@ module Mica::QUIC
       @slow_start_threshold = @congestion_window * LOSS_REDUCTION_NUMERATOR // LOSS_REDUCTION_DENOMINATOR
       @congestion_window = {@slow_start_threshold, minimum_window}.max
       @bytes_acknowledged_toward_window_growth = 0_i64
-      @has_a_recovery_packet_allowance = true
+      begin_recovery_packet_allowance
     end
 
     # Congestion avoidance by byte counting (section 7.3.3, which limits

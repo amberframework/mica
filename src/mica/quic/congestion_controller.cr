@@ -77,6 +77,12 @@ module Mica::QUIC
       @has_a_recovery_packet_allowance = false
     end
 
+    # Grants the single packet entering recovery allows past the window. A
+    # subclass calls it at its congestion event.
+    protected def begin_recovery_packet_allowance : Nil
+      @has_a_recovery_packet_allowance = true
+    end
+
     # Returns the window left: the congestion window less bytes in flight,
     # never negative.
     def bytes_available : Int64
