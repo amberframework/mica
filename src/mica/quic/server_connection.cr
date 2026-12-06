@@ -260,9 +260,11 @@ module Mica::QUIC
       end
       # RFC 9002, section 7.8: stopping for lack of data while the window
       # still has room leaves it underused, and it must not grow then. Data
-      # the pacer holds counts as waiting. A window without room for one
-      # more full datagram is in use, however few bytes it has left.
-      congestion_controller.application_limited = !has_ack_eliciting_data_waiting? &&
+      # the pacer holds counts as waiting. Data held back only by the
+      # sent-packet record bound does not: like a flow-control limit, the
+      # bound keeps the window from being used. A window without room for
+      # one more full datagram is in use, however few bytes it has left.
+      congestion_controller.application_limited = !has_ack_eliciting_data_with_room_for_a_record? &&
                                                   congestion_controller.can_send?(maximum_datagram_bytesize)
       @probe_datagrams_owed = 0
       # The packet entering recovery allows goes at the first send
@@ -329,10 +331,7 @@ module Mica::QUIC
       return nil if @pending_close_frame || amplification_blocked?
       # Data held back by the sent-packet record bound waits for an
       # acknowledgment, not for the pacer.
-      has_sendable_data = EncryptionLevel.values.any? do |level|
-        has_ack_eliciting_data_waiting_in?(level) && @loss_detection.has_room_for_an_ack_eliciting_packet?(level)
-      end
-      return nil unless has_sendable_data
+      return nil unless has_ack_eliciting_data_with_room_for_a_record?
       return nil unless congestion_controller.can_send?(maximum_datagram_bytesize)
       @pacer.time_when_bucket_holds(maximum_datagram_bytesize)
     end
@@ -402,9 +401,12 @@ module Mica::QUIC
     end
 
     # Returns true when some space has ack-eliciting frames waiting to be
-    # sent.
-    private def has_ack_eliciting_data_waiting? : Bool
-      EncryptionLevel.values.any? { |level| has_ack_eliciting_data_waiting_in?(level) }
+    # sent and room under the sent-packet record bound for the packet that
+    # would carry them.
+    private def has_ack_eliciting_data_with_room_for_a_record? : Bool
+      EncryptionLevel.values.any? do |level|
+        has_ack_eliciting_data_waiting_in?(level) && @loss_detection.has_room_for_an_ack_eliciting_packet?(level)
+      end
     end
 
     private def has_ack_eliciting_data_waiting_in?(level : EncryptionLevel) : Bool

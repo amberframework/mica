@@ -287,6 +287,22 @@ describe "Mica::QUIC::ServerConnection loss recovery" do
     controller.application_limited?.should be_false
   end
 
+  it_satisfies "QUIC-9002-7.8-application-limited", "counts data held back only by the sent-packet record bound as application limited" do
+    limits = QUIC::ConnectionLimits.custom(max_sent_packet_records: 4)
+    client, connection, handshake_packets = start_with_validated_address(limits)
+    controller = connection.congestion_controller
+    # Four records fill the bound while CRYPTO data waits and the window
+    # has room: the window is not being used.
+    handshake_packets.count(&.list_of_frames.any?(&.ack_eliciting?)).should eq 4
+    client.list_of_received_crypto_bytes[Level::Handshake].size.should be < 8_004
+    controller.can_send?(1_200).should be_true
+    controller.application_limited?.should be_true
+    # The bytes acknowledged then do not grow the window.
+    window_before = controller.congestion_window
+    connection.receive_datagram(handshake_datagram(client, [client.ack_frame_for!(Level::Handshake)] of QUIC::Frame), 20.milliseconds)
+    controller.congestion_window.should eq window_before
+  end
+
   it_satisfies({"QUIC-9002-5.3-ack-delay", "QUIC-9002-6.2.1-pto-duration"},
     "decodes ACK Delay with the client's ack_delay_exponent and uses its max_ack_delay for the cap and the PTO") do
     client = reordering_client
