@@ -46,7 +46,7 @@ ARG CRYSTAL_SHA256=87e042842baad7a03014dba819fe74bd81ba221d2a84200984433bcfb691d
 RUN cd /tmp \
  && wget -q "https://github.com/crystal-lang/crystal/releases/download/${CRYSTAL_VERSION}/${CRYSTAL_TARBALL}" \
  && echo "${CRYSTAL_SHA256}  ${CRYSTAL_TARBALL}" | sha256sum -c - \
- && mkdir -p /opt/crystal && tar -xzf "${CRYSTAL_TARBALL}" -C /opt/crystal --strip-components=1 \
+ && mkdir -p /opt/crystal && tar -xzf "${CRYSTAL_TARBALL}" -C /opt/crystal --strip-components=2 \
  && rm "${CRYSTAL_TARBALL}" \
  && /opt/crystal/bin/crystal --version
 
