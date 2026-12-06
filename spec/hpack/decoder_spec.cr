@@ -89,6 +89,29 @@ describe Mica::HPACK::Decoder do
     Header.new("a", "b").hash.should eq Header.new("a", "b").with_syntax_checked.hash
   end
 
+  it_satisfies "HPACK-API-http1-field-syntax", "records in the same scan whether a well-formed field also keeps the byte rules HTTP::Headers checks" do
+    decoder = HPACKSpec.decoder
+    decoder.decode(indexed_literal("x-token", "plain value	with tab, café")).first.fits_http1_field_syntax?.should be_true
+    decoder.decode(Bytes[0x00, 0x01, 0x78, 0x01, 0x79]).first.fits_http1_field_syntax?.should be_true
+    # Well-formed for HTTP/2 (RFC 9113 8.2.1), but not an RFC 9110 token
+    # name or field value: marked well-formed, not HTTP/1.1-fit.
+    {"x(y" => "v", "x@y" => "v", "x/y" => "v"}.each do |name, value|
+      field = decoder.decode(indexed_literal(name, value)).first
+      field.known_well_formed?.should be_true
+      field.fits_http1_field_syntax?.should be_false
+    end
+    {"ab", "ab", "ab"}.each do |value|
+      field = decoder.decode(indexed_literal("x-ctl", value)).first
+      field.known_well_formed?.should be_true
+      field.fits_http1_field_syntax?.should be_false
+    end
+    # Static entries fit (pseudo-header names may lead with a colon).
+    Mica::HPACK::StaticTable::ENTRIES.each(&.fits_http1_field_syntax?.should(be_true))
+    # A malformed or unchecked field never claims to fit.
+    decoder.decode(indexed_literal("x-bad", " v")).first.fits_http1_field_syntax?.should be_false
+    Header.new("x-new", "v").fits_http1_field_syntax?.should be_false
+  end
+
   it_satisfies "HPACK-API-recent-literals", "shares a repeated literal without indexing, checked once, and never a never-indexed, malformed or long one" do
     decoder = HPACKSpec.decoder
     # :path (name index 4) "/items", raw, as a literal without indexing.
