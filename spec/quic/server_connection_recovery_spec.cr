@@ -24,6 +24,11 @@ private def crypto_offsets_of(packet : QUICSpec::OpenedPacket) : Array(UInt64)
   packet.list_of_frames.compact_map(&.as?(QUIC::CryptoFrame)).map(&.offset)
 end
 
+# Returns the {start, end} byte ranges of the CRYPTO frames *packet* carries.
+private def crypto_ranges_of(packet : QUICSpec::OpenedPacket) : Array({UInt64, UInt64})
+  packet.list_of_frames.compact_map(&.as?(QUIC::CryptoFrame)).map { |frame| {frame.offset, frame.offset + frame.crypto_data.size} }
+end
+
 # Starts a handshake with an 8,000-byte certificate, lets a client
 # Handshake PING validate the address at 5 ms, and returns what the client
 # opened of the server's Handshake packets.
@@ -212,7 +217,24 @@ describe "Mica::QUIC::ServerConnection loss recovery" do
   end
 
   it_satisfies({"QUIC-9002-7.3.2-recovery-allowance", "QUIC-9002-7.7-pacing"},
-    "ends the recovery allowance with the send opportunity after the loss and never spends it on the pacer") do
+    "never lets the recovery packet past a pacer that holds, and ends the allowance unspent") do
+    client, connection, _ = start_with_validated_address(certificate_bytesize: 30_000)
+    controller = connection.congestion_controller
+    # At 6 ms the window is full and the pacer's burst, spent at 5 ms, has
+    # refilled by under one datagram. Packet 3 acknowledged loses packet 0:
+    # the window halves and stays full, and the allowance is granted.
+    connection.receive_datagram(handshake_datagram(client, [ack_of_handshake({3, 3})] of QUIC::Frame), 6.milliseconds)
+    controller.congestion_window.should eq 6_000
+    controller.can_send?(1_200).should be_false
+    controller.has_a_recovery_packet_allowance?.should be_true
+    # The pacer holds, so the recovery packet does not go, and the
+    # allowance ends with the send opportunity.
+    QUICSpec.datagrams(connection, 6.milliseconds).should be_empty
+    controller.has_a_recovery_packet_allowance?.should be_false
+  end
+
+  it_satisfies({"QUIC-9002-7.3.2-recovery-allowance", "QUIC-9002-7.7-pacing"},
+    "ends the recovery allowance with the send opportunity after the loss, and paces packets into the halved window and no further") do
     client, connection, _ = start_with_validated_address(certificate_bytesize: 30_000)
     controller = connection.congestion_controller
     # At 5 ms, when the pacer's burst is spent, packets 3 to 9 are
@@ -357,6 +379,30 @@ describe "Mica::QUIC::ServerConnection loss recovery" do
     QUICSpec.datagrams(connection, acknowledged_at).should be_empty
   end
 
+  it_satisfies "QUIC-9000-13.3-retransmit-as-new-frames", "keeps the unacknowledged head and tail of a queued CRYPTO range when an acknowledgment covers its middle" do
+    # As above, the PTO queues the whole unacknowledged flight and its two
+    # probes resend the start; the rest waits for the window.
+    client, connection, handshake_packets = start_with_validated_address(certificate_bytesize: 11_250)
+    deadline = connection.next_deadline.should_not be_nil
+    connection.handle_deadline(deadline)
+    probes = open_all(client, QUICSpec.datagrams(connection, deadline))
+    queued_from = probes.flat_map { |packet| crypto_ranges_of(packet) }.max_of(&.[1])
+    # Packets 0, 1 and 4 are acknowledged. Packet 4's range lies inside the
+    # queued one, so the queue splits around it: the head before it and
+    # the tail after it must still go, since the packets that first carried
+    # them are unacknowledged and their records hold nothing to queue again.
+    acknowledged_start, acknowledged_end = crypto_ranges_of(handshake_packets.find! { |packet| packet.packet_number == 4 }).first
+    acknowledged_start.should be > queued_from
+    acknowledged_at = deadline + 10.milliseconds
+    ack = QUIC::AckFrame.from_list_of_packet_number_ranges([{4_u64, 4_u64}, {0_u64, 1_u64}], 0_u64)
+    connection.receive_datagram(handshake_datagram(client, [ack] of QUIC::Frame), acknowledged_at)
+    list_of_resent_ranges = open_all(client, QUICSpec.datagrams(connection, acknowledged_at)).flat_map { |packet| crypto_ranges_of(packet) }
+    list_of_resent_ranges.first[0].should eq queued_from
+    list_of_resent_ranges.any? { |(_, range_end)| range_end == acknowledged_start }.should be_true
+    list_of_resent_ranges.any? { |(range_start, _)| range_start == acknowledged_end }.should be_true
+    list_of_resent_ranges.none? { |(range_start, range_end)| range_start < acknowledged_end && range_end > acknowledged_start }.should be_true
+  end
+
   it_satisfies "QUIC-MICA-sent-packet-records", "stops sending ack-eliciting packets in a space whose sent-packet records are full until some clear" do
     limits = QUIC::ConnectionLimits.custom(max_sent_packet_records: 4)
     client, connection, handshake_packets = start_with_validated_address(limits)
@@ -419,6 +465,44 @@ describe "Mica::QUIC::ServerConnection loss recovery" do
     earlier_deadline.should be < paced_deadline
     QUICSpec.datagrams(connection, acknowledged_at).should be_empty
     connection.next_deadline.should eq earlier_deadline
+  end
+
+  it_satisfies({"QUIC-MICA-sent-packet-records", "QUIC-9002-7.7-pacing"},
+    "reports no pacing deadline while data waits only for the sent-packet record bound") do
+    limits = QUIC::ConnectionLimits.custom(max_sent_packet_records: 10)
+    client, connection, _ = start_with_validated_address(limits, certificate_bytesize: 60_000)
+    controller = connection.congestion_controller
+    # Packets 0 to 3 acknowledged at 6 ms free four records and grow the
+    # window; the pacer, spent at 5 ms, lets four packets go one by one.
+    connection.receive_datagram(handshake_datagram(client, [ack_of_handshake({0, 3})] of QUIC::Frame), 6.milliseconds)
+    QUICSpec.datagrams(connection, 6.milliseconds).should be_empty
+    sent_at = 6.milliseconds
+    4.times do
+      sent_at = connection.next_deadline.should_not be_nil
+      connection.handle_deadline(sent_at)
+      QUICSpec.datagrams(connection, sent_at).size.should eq 1
+    end
+    # Ten records are full, the window has room and the pacer holds. The
+    # data waits for an acknowledgment, so the next deadline is the loss
+    # timer's, not the pacer's (which is well under a millisecond away).
+    controller.can_send?(1_200).should be_true
+    next_deadline = connection.next_deadline.should_not be_nil
+    (next_deadline - sent_at).should be > 1.millisecond
+  end
+
+  it_satisfies "QUIC-9000-13.3-handshake-done", "sends no HANDSHAKE_DONE a PTO queued again once the first one is acknowledged" do
+    client, connection, _ = QUICSpec.start(client: reordering_client)
+    open_all(client, QUICSpec.datagrams(connection))
+    finish_handshake(client, connection, 100.milliseconds)
+    QUICSpec.datagrams(connection, 100.milliseconds).size.should eq 1
+    # The PTO queues HANDSHAKE_DONE again; before the probe goes, the
+    # client acknowledges packet 0, which carried the first one.
+    deadline = connection.next_deadline.should_not be_nil
+    connection.handle_deadline(deadline)
+    client.destination_connection_id = QUICSpec::LOCAL_CONNECTION_ID
+    connection.receive_datagram(client.packet(Level::Application, [QUIC::AckFrame.new(0_u64, 0_u64, 0_u64)] of QUIC::Frame), deadline)
+    list_of_frames = open_all(client, QUICSpec.datagrams(connection, deadline)).flat_map(&.list_of_frames)
+    list_of_frames.any?(QUIC::HandshakeDoneFrame).should be_false
   end
 
   it_satisfies "QUIC-9000-13.4-ecn-counts", "records the ECN counts a client reports, fails validation on ECT(0) counts, and keeps the connection open" do
