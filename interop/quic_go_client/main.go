@@ -5,7 +5,7 @@
 //
 // Usage:
 //
-//	QLOGDIR=qlog quic_go_client -addr 127.0.0.1:4433 -server-name localhost -ca server_certificate.pem -timeout 10s
+//	QLOGDIR=qlog quic_go_client -addr 127.0.0.1:4433 -server-name localhost -ca server_certificate.pem -timeout 10s -linger 3s
 //
 // The exit status is 0 when the handshake completed and 1 otherwise.
 package main
@@ -26,13 +26,14 @@ import (
 
 // handshakeResult is the JSON line the run script records for each handshake.
 type handshakeResult struct {
-	HandshakeComplete bool    `json:"handshake_complete"`
-	HandshakeMs       float64 `json:"handshake_ms"`
-	TLSVersion        string  `json:"tls_version,omitempty"`
-	CipherSuite       string  `json:"cipher_suite,omitempty"`
-	ALPNProtocol      string  `json:"alpn_protocol,omitempty"`
-	StartedAtUnixNano int64   `json:"started_at_unix_nano"`
-	Error             string  `json:"error,omitempty"`
+	HandshakeComplete  bool    `json:"handshake_complete"`
+	HandshakeMs        float64 `json:"handshake_ms"`
+	TLSVersion         string  `json:"tls_version,omitempty"`
+	CipherSuite        string  `json:"cipher_suite,omitempty"`
+	ALPNProtocol       string  `json:"alpn_protocol,omitempty"`
+	StartedAtUnixNano  int64   `json:"started_at_unix_nano"`
+	ClosedDuringLinger bool    `json:"closed_during_linger"`
+	Error              string  `json:"error,omitempty"`
 }
 
 func main() {
@@ -40,9 +41,10 @@ func main() {
 	serverName := flag.String("server-name", "localhost", "TLS server name the certificate must match")
 	caPath := flag.String("ca", "", "PEM file holding the certificate to trust")
 	timeout := flag.Duration("timeout", 10*time.Second, "give up on the handshake after this long")
+	linger := flag.Duration("linger", 3*time.Second, "keep the connection open this long after the handshake before closing it")
 	flag.Parse()
 
-	result := dialOnce(*address, *serverName, *caPath, *timeout)
+	result := dialOnce(*address, *serverName, *caPath, *timeout, *linger)
 	encoded, _ := json.Marshal(result)
 	fmt.Println(string(encoded))
 	if !result.HandshakeComplete {
@@ -50,7 +52,7 @@ func main() {
 	}
 }
 
-func dialOnce(address, serverName, caPath string, timeout time.Duration) handshakeResult {
+func dialOnce(address, serverName, caPath string, timeout, linger time.Duration) handshakeResult {
 	rootCertificates, err := loadRootCertificates(caPath)
 	if err != nil {
 		return handshakeResult{Error: err.Error()}
@@ -83,6 +85,14 @@ func dialOnce(address, serverName, caPath string, timeout time.Duration) handsha
 	result.TLSVersion = tls.VersionName(state.Version)
 	result.CipherSuite = tls.CipherSuiteName(state.CipherSuite)
 	result.ALPNProtocol = state.NegotiatedProtocol
+	// The client completes its handshake before the server has the client's
+	// Finished. Closing at once can beat the retransmission of a lost
+	// Finished, and then the server never completes, so linger first.
+	select {
+	case <-connection.Context().Done():
+		result.ClosedDuringLinger = true
+	case <-time.After(linger):
+	}
 	connection.CloseWithError(0, "handshake measured")
 	time.Sleep(300 * time.Millisecond)
 	return result

@@ -63,6 +63,7 @@ class NetemRunSummary
       "completed" => completed,
       "time_ms" => completed ? result["handshake_ms"].to_f.round(1) : nil,
       "tls_version" => result["tls_version"],
+      "closed_during_linger" => result["closed_during_linger"],
       "client_error" => result["error"].to_s
     }
   end
@@ -124,7 +125,7 @@ class NetemRunSummary
 
   def write_runs_tsv(list_of_runs)
     columns = %w[loss_percent client run completed time_ms server_handshake_completed server_handshake_ms
-                 server_datagrams_received server_datagrams_sent server_connections_opened client_exit_code qlog_files client_error folder]
+                 server_datagrams_received server_datagrams_sent server_connections_opened closed_during_linger client_exit_code qlog_files client_error folder]
     File.open(File.join(@results_folder, "runs.tsv"), "w") do |file|
       file.puts columns.join("\t")
       list_of_runs.each { |run| file.puts columns.map { |column| run[column].to_s.gsub(/\s+/, " ") }.join("\t") }

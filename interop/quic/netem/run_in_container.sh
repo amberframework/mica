@@ -15,7 +15,8 @@ LOSS_CELLS=${LOSS_CELLS:-"0 5 20"}
 RUNS=${RUNS:-10}
 NETEM_DELAY=${NETEM_DELAY:-10ms}
 CLIENT_TIMEOUT_SECONDS=${CLIENT_TIMEOUT_SECONDS:-10}
-SERVER_SECONDS=$((CLIENT_TIMEOUT_SECONDS + 6))
+QUIC_GO_LINGER_SECONDS=${QUIC_GO_LINGER_SECONDS:-3}
+SERVER_SECONDS=$((CLIENT_TIMEOUT_SECONDS + QUIC_GO_LINGER_SECONDS + 4))
 PORT=4433
 RESULTS=/work/results
 BUILD=/work/build
@@ -36,7 +37,7 @@ fail() { echo "run_in_container: $*" >&2; echo "$*" > "$RESULTS/FAILED"; tc qdis
   echo "openssl: $(openssl version)"
   echo "mica tree: $(cat /work/mica/MICA_SOURCE 2>/dev/null || echo unknown)"
   echo "netem: delay $NETEM_DELAY on lo (each packet crosses lo once), loss cells: $LOSS_CELLS"
-  echo "runs per client per cell: $RUNS; client timeout: ${CLIENT_TIMEOUT_SECONDS}s"
+  echo "runs per client per cell: $RUNS; client timeout: ${CLIENT_TIMEOUT_SECONDS}s; quic-go linger after the handshake: ${QUIC_GO_LINGER_SECONDS}s"
 } > "$RESULTS/environment.txt" 2>&1
 
 # --- fixture certificate (P-256, self-signed, localhost) ---------------------
@@ -60,7 +61,7 @@ echo "server built by: $(crystal --version | head -1)" >> "$RESULTS/environment.
 
 # --- quic-go client build (go.sum enforced: GOFLAGS=-mod=readonly) -----------
 cd /work/quic_go_client || fail "no quic_go_client module"
-{ echo "GOFLAGS=$GOFLAGS GOTOOLCHAIN=$GOTOOLCHAIN"; go build -o "$BUILD/quic_go_client" . ; } > "$RESULTS/go_build.txt" 2>&1 \
+{ echo "GOFLAGS=$GOFLAGS GOTOOLCHAIN=$GOTOOLCHAIN"; go build -o "$BUILD/quic_go_client" . && echo "gofmt -l (empty means formatted): $(gofmt -l .)"; } > "$RESULTS/go_build.txt" 2>&1 \
   || fail "quic-go client build failed (see go_build.txt)"
 { echo "quic-go module:"; go list -m github.com/quic-go/quic-go; grep 'github.com/quic-go/quic-go ' go.sum; } >> "$RESULTS/environment.txt" 2>&1
 
@@ -88,7 +89,7 @@ run_one() { # $1 client, $2 run folder
     echo $? > "$folder/client_exit_code"
   else
     QLOGDIR="$folder/qlog" "$BUILD/quic_go_client" -addr 127.0.0.1:$PORT -server-name localhost -ca "$CERT" \
-      -timeout ${CLIENT_TIMEOUT_SECONDS}s > "$folder/quic_go_result.json" 2> "$folder/quic_go_stderr.txt"
+      -timeout ${CLIENT_TIMEOUT_SECONDS}s -linger ${QUIC_GO_LINGER_SECONDS}s > "$folder/quic_go_result.json" 2> "$folder/quic_go_stderr.txt"
     echo $? > "$folder/client_exit_code"
   fi
   sleep 1

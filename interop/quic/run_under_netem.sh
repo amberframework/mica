@@ -11,7 +11,7 @@
 #   --out DIR     results folder (default: ./netem-results); must not exist
 #
 # Optional environment: LOSS_CELLS ("0 5 20"), RUNS (10), NETEM_DELAY (10ms),
-# CLIENT_TIMEOUT_SECONDS (10), DOCKER_HOST (default: the Colima socket under
+# CLIENT_TIMEOUT_SECONDS (10), QUIC_GO_LINGER_SECONDS (3), DOCKER_HOST (default: the Colima socket under
 # $HOME/.colima/default/docker.sock).
 #
 # The harness (Dockerfile, in-container script, quic-go client, summary) always
@@ -99,7 +99,7 @@ IMAGE_ID=$(docker image inspect --format '{{.Id}}' "$IMAGE")
 # --- one container: build, run the matrix, copy results out ------------------
 docker create --name "$CONTAINER" --cap-add NET_ADMIN --memory 1536m --cpus 2 \
   -e LOSS_CELLS="${LOSS_CELLS:-0 5 20}" -e RUNS="${RUNS:-10}" -e NETEM_DELAY="${NETEM_DELAY:-10ms}" \
-  -e CLIENT_TIMEOUT_SECONDS="${CLIENT_TIMEOUT_SECONDS:-10}" \
+  -e CLIENT_TIMEOUT_SECONDS="${CLIENT_TIMEOUT_SECONDS:-10}" -e QUIC_GO_LINGER_SECONDS="${QUIC_GO_LINGER_SECONDS:-3}" \
   "$IMAGE_ID" sh /work/harness/run_in_container.sh > /dev/null
 docker cp "$STAGE/." "$CONTAINER:/work/"
 set +e

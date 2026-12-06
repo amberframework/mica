@@ -41,6 +41,11 @@ A handshake counts as completed for curl when its verbose log shows the TLS
 1.3 connection and the HTTP/3 stream opened (time: curl's `time_appconnect`),
 and for quic-go when `DialAddr` returns a connection whose
 `ConnectionState().TLS.HandshakeComplete` is true (time: the `DialAddr` call).
+The quic-go client then keeps the connection open for 3 s before closing it
+(`QUIC_GO_LINGER_SECONDS`): a client completes its handshake before the server
+has the client Finished, and in the first baseline run an immediate close beat
+the retransmission of a lost Finished twice at 20% loss, so the server never
+logged `handshake_completed` for those runs.
 The server's `handshake_completed` event is recorded beside both. The server
 answers no HTTP/3 requests yet, so every curl run ends in a timeout after the
 handshake; that is expected.
