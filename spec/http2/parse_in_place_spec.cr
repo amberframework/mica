@@ -230,3 +230,79 @@ describe "Mica::HTTP2::Connection parses each read in place" do
     peer.connection.@parser.retained_bytesize.should eq 0
   end
 end
+
+describe "Mica::HTTP2::Connection lends DATA payloads in the block form of receive_data" do
+  it_satisfies "H2-API-lent-data", "gives a DATA payload that lay whole in the read as a view of the read, with no copy" do
+    peer = Peer.new
+    peer.request(1, end_stream: false)
+    body = Bytes.new(2_508) { |index| (index % 251).to_u8 }
+    chunk = C.bytes(H2::DataFrame.new(1_u32, body, end_stream: false)).dup
+    list_of_views = [] of {Bool, Bytes}
+    peer.connection.receive_data(chunk) do |event|
+      list_of_views << {inside?(event.data, chunk), event.data.dup} if event.is_a?(H2::DataReceived)
+    end
+    list_of_views.should eq [{true, body}]
+  end
+
+  it_satisfies "H2-API-lent-data", "gives a DATA frame that arrived in pieces its own copy, which survives the reads being reused" do
+    peer = Peer.new
+    peer.request(1, end_stream: false)
+    body = Bytes.new(2_508) { |index| (index % 251).to_u8 }
+    frame = C.bytes(H2::DataFrame.new(1_u32, body, end_stream: false))
+    list_of_kept = [] of Bytes
+    {frame[0, 1_000], frame[1_000, frame.size - 1_000]}.each do |part|
+      chunk = part.dup
+      peer.connection.receive_data(chunk) do |event|
+        if event.is_a?(H2::DataReceived)
+          inside?(event.data, chunk).should be_false
+          list_of_kept << event.data
+        end
+      end
+      chunk.fill(0xAA_u8)
+    end
+    list_of_kept.should eq [body]
+  end
+
+  it_satisfies "H2-API-lent-data", "gives every DataReceived its own copy from receive_data without a block" do
+    peer = Peer.new
+    peer.request(1, end_stream: false)
+    body = "kept past the read".to_slice
+    chunk = C.bytes(H2::DataFrame.new(1_u32, body, end_stream: false)).dup
+    events = peer.connection.receive_data(chunk)
+    data_received = events.find(&.is_a?(H2::DataReceived))
+    if data_received.is_a?(H2::DataReceived)
+      inside?(data_received.data, chunk).should be_false
+      chunk.fill(0xAA_u8)
+      data_received.data.should eq body
+    else
+      fail "no DataReceived event"
+    end
+  end
+end
+
+describe "Mica::HTTP2::FrameParser#lends_data_payloads?" do
+  it_satisfies "H2-API-lent-data", "copies DATA payloads unless asked, and lends only from a chunk feed_in_place lends" do
+    bytes = H2::DataFrame.new(1_u32, Bytes.new(40, 7_u8)).to_slice(max_frame_size: 16_384)
+    copying = H2::FrameParser.new(limits: H2::FrameLimits::PUBLIC_SERVER, expect_preface: false)
+    copying.lends_data_payloads?.should be_false
+    chunk = bytes.dup
+    copying.feed_in_place(chunk) do
+      frame = copying.next_frame.as(H2::DataFrame)
+      inside?(frame.data, chunk).should be_false
+    end
+
+    lending = H2::FrameParser.new(limits: H2::FrameLimits::PUBLIC_SERVER, expect_preface: false, lends_data_payloads: true)
+    chunk = bytes.dup
+    lending.feed_in_place(chunk) do
+      frame = lending.next_frame.as(H2::DataFrame)
+      inside?(frame.data, chunk).should be_true
+    end
+    # Through #feed the bytes go to the parser's own buffer, which is
+    # reused: the payload is a copy.
+    lending.feed(bytes)
+    frame = lending.next_frame.as(H2::DataFrame)
+    lending.feed(H2::DataFrame.new(3_u32, Bytes.new(40, 9_u8)).to_slice(max_frame_size: 16_384))
+    lending.next_frame.as(H2::DataFrame).data.should eq Bytes.new(40, 9_u8)
+    frame.data.should eq Bytes.new(40, 7_u8)
+  end
+end

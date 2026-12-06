@@ -187,7 +187,8 @@ module Mica::HTTP2
     # with `ConnectionTerminated`) it returns no events.
     def receive_data(bytes : Bytes) : Array(Event)
       return [] of Event if @terminated
-      parse_received(bytes)
+      # The events outlive the call: each `DataReceived` gets its own copy.
+      parse_received(bytes, lends_data: false)
       events = @events
       @events = [] of Event
       events
@@ -197,9 +198,16 @@ module Mica::HTTP2
     # in order, as `#receive_data` returns them, without making a new list
     # for each call: the core keeps two lists and fills one while the block
     # reads the other.
+    #
+    # A `DataReceived` yielded here lends its payload: when its DATA frame
+    # lay whole in *bytes*, `DataReceived#data` is a view of *bytes*, valid
+    # only as long as the caller leaves *bytes* unchanged. A receiver that
+    # keeps the payload past that (until after it reuses its read buffer)
+    # copies it first. A frame that arrived in pieces gets a copy of its
+    # own.
     def receive_data(bytes : Bytes, & : Event ->) : Nil
       return if @terminated
-      parse_received(bytes)
+      parse_received(bytes, lends_data: true)
       events = @events
       @events = @list_of_spare_events || [] of Event
       @list_of_spare_events = nil
@@ -216,7 +224,8 @@ module Mica::HTTP2
       end
     end
 
-    private def parse_received(bytes : Bytes) : Nil
+    private def parse_received(bytes : Bytes, lends_data : Bool) : Nil
+      @parser.lends_data_payloads = lends_data
       # Parsed where they lie: every frame is handled (a header block decoded,
       # or a partial one copied) before the parser lets go of *bytes*.
       @parser.feed_in_place(bytes) do

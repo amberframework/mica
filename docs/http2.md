@@ -141,7 +141,12 @@ end
   `data_to_send { |bytes| ... }` yields the queued bytes (it does not
   yield when nothing is queued) and then gives that buffer back for
   reuse, so the slice is valid only inside the block: write or copy it
-  there. Frames the block queues (it may call back into the connection)
+  there. In the block form of `receive_data` a `DataReceived` whose DATA
+  frame lay whole in *bytes* lends its payload: `#data` views *bytes* and
+  is valid only while the caller leaves them unchanged, so copy it before
+  reusing the read buffer if you keep it (a frame that arrived in pieces,
+  and every event of the form without a block, carries its own copy).
+  Frames the block queues (it may call back into the connection)
   go to another buffer and come out of the next call. Outbound and
   header-block buffers come from `HTTP2::OutboundBin`, which every
   connection in the process shares: a connection takes one when it

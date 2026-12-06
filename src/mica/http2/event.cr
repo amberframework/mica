@@ -43,8 +43,13 @@ module Mica::HTTP2
   # `Connection#acknowledge_received_data` once the bytes are consumed. The
   # core credits the padding itself and never credits more than arrived.
   #
-  # *data* is the event's own copy: it stays valid, and unchanged, after
-  # the core reads more bytes, so a receiver may keep it without copying.
+  # From `Connection#receive_data` without a block, *data* is the event's
+  # own copy: it stays valid, and unchanged, after the core reads more
+  # bytes, so a receiver may keep it without copying. From the block form
+  # it is lent when its DATA frame lay whole in the bytes passed in: a view
+  # of those bytes, valid only while the caller leaves them unchanged, so a
+  # receiver that keeps it past its next read into that buffer copies it
+  # first.
   struct DataReceived < Event
     getter stream_id : Int32
     getter data : Bytes
