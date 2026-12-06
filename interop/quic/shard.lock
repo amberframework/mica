@@ -4,8 +4,3 @@ shards:
     git: https://github.com/amberframework/beryl.git
     version: 0.2.8+git.commit.21a5285f5cb0dee9e1bb1fa3855a7d5521e8f8f4
     checksum: sha256-v2:dfb5e94c3d39efb1e30079db9fb835341a24ec4946eab1d138d4074a043c1d2d
-
-  mica:
-    path: ../..
-    version: 0.7.0
-

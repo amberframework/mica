@@ -18,6 +18,8 @@ mkdir -p results/qlog
 cd mica/interop/quic
 rm -rf lib
 shards-alpha install --frozen > "$RUN_FOLDER/results/shards_install.txt" 2>&1 || { echo "shards install failed"; cat "$RUN_FOLDER/results/shards_install.txt"; exit 1; }
+BERYL_LOCK_BEFORE=$(grep -A3 "^  beryl:" shard.lock)
+echo "beryl lock entry:" >> "$RUN_FOLDER/results/environment.txt"; echo "$BERYL_LOCK_BEFORE" >> "$RUN_FOLDER/results/environment.txt"
 crystal-alpha build src/quic_interop_server.cr -o "$RUN_FOLDER/quic_interop_server" > "$RUN_FOLDER/results/build.txt" 2>&1 || { echo "build failed"; cat "$RUN_FOLDER/results/build.txt"; exit 1; }
 cd "$RUN_FOLDER"
 ./quic_interop_server 4433 cert/server_certificate.pem cert/server_private.pem results/server_events.jsonl 15 &

@@ -1,4 +1,6 @@
-require "mica/quic"
+# This harness lives inside Mica and tests this very tree, so it requires
+# the tree's own source directly; only Beryl comes through shards.
+require "../../../src/mica/quic"
 require "beryl"
 
 # Adapts Beryl's QUIC-TLS (RFC 9001) to Mica's abstract crypto boundary.

@@ -14,8 +14,6 @@ crystal: ">= 1.19.0, < 2.0.0"
 license: MIT
 
 dependencies:
-  mica:
-    path: ../..
   beryl:
     github: amberframework/beryl
     commit: 21a5285f5cb0dee9e1bb1fa3855a7d5521e8f8f4
