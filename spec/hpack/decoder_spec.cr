@@ -20,6 +20,16 @@ private def indexed_literal(name : String, value : String) : Bytes
   io.to_slice
 end
 
+# A literal whose first byte is *first* (a pattern and a 4-bit name index),
+# with a raw value.
+private def literal_bytes(first : UInt8, value : String) : Bytes
+  io = IO::Memory.new
+  io.write_byte(first)
+  Mica::HPACK::PrefixInteger.encode(io, 0x00_u8, 7, value.bytesize.to_i64)
+  io << value
+  io.to_slice
+end
+
 describe Mica::HPACK::PrefixInteger do
   it_satisfies "HPACK-7541-5.1-integer", "encodes and decodes the C.1 examples" do
     integer_bytes(0x00_u8, 5, 10_i64).should eq Bytes[0x0a]
@@ -70,11 +80,51 @@ describe Mica::HPACK::Decoder do
     decoder.decode(Bytes[0xbe]).first.known_well_formed?.should be_true
     decoder.decode(indexed_literal("x-bad", " v")).first.known_well_formed?.should be_false
     decoder.decode(Bytes[0xbe]).first.known_well_formed?.should be_false
-    # A literal without indexing, new name "x" and value "y".
-    decoder.decode(Bytes[0x00, 0x01, 0x78, 0x01, 0x79]).first.known_well_formed?.should be_false
+    # A literal without indexing is checked as it is decoded too (see
+    # HPACK-API-recent-literals); a malformed one is never marked.
+    decoder.decode(Bytes[0x00, 0x01, 0x78, 0x01, 0x79]).first.known_well_formed?.should be_true
+    decoder.decode(Bytes[0x00, 0x01, 0x78, 0x02, 0x20, 0x79]).first.known_well_formed?.should be_false
     # The mark is a cache, not part of the field.
     Header.new("a", "b").should eq Header.new("a", "b").with_syntax_checked
     Header.new("a", "b").hash.should eq Header.new("a", "b").with_syntax_checked.hash
+  end
+
+  it_satisfies "HPACK-API-recent-literals", "shares a repeated literal without indexing, checked once, and never a never-indexed, malformed or long one" do
+    decoder = HPACKSpec.decoder
+    # :path (name index 4) "/items", raw, as a literal without indexing.
+    path_block = literal_bytes(0x04_u8, "/items")
+    first = decoder.decode(path_block).first
+    first.should eq Header.new(":path", "/items")
+    first.known_well_formed?.should be_true
+    again = decoder.decode(path_block).first
+    again.value.same?(first.value).should be_true
+    again.known_well_formed?.should be_true
+    # The same value Huffman-coded is the same field.
+    huffman = IO::Memory.new
+    huffman.write_byte(0x04_u8)
+    Mica::HPACK::PrefixInteger.encode(huffman, 0x80_u8, 7, Mica::HPACK::Huffman.encoded_size("/items".to_slice).to_i64)
+    Mica::HPACK::Huffman.encode("/items".to_slice, huffman)
+    decoder.decode(huffman.to_slice).first.value.same?(first.value).should be_true
+    # Another value of the same name is a field of its own.
+    other = decoder.decode(literal_bytes(0x04_u8, "/other")).first
+    other.value.should eq "/other"
+    decoder.decode(path_block).first.value.same?(first.value).should be_true
+    # A never-indexed literal is never shared, nor marked by the decoder.
+    secret = literal_bytes(0x14_u8, "/items")
+    decoder.decode(secret).first.never_indexed?.should be_true
+    decoder.decode(secret).first.value.same?(decoder.decode(secret).first.value).should be_false
+    # A malformed literal is not kept: each repeat is scanned (and refused) again.
+    bad = Bytes[0x00, 0x01, 0x78, 0x02, 0x20, 0x79]
+    decoder.decode(bad).first.value.same?(decoder.decode(bad).first.value).should be_false
+    # A value past RECENT_LITERAL_MAX_BYTES is not kept.
+    long_value = "a" * (Mica::HPACK::Decoder::RECENT_LITERAL_MAX_BYTES + 1)
+    long = literal_bytes(0x04_u8, "/#{long_value}")
+    decoder.decode(long).first.value.same?(decoder.decode(long).first.value).should be_false
+    # The ring keeps the RECENT_LITERAL_COUNT newest fields.
+    Mica::HPACK::Decoder::RECENT_LITERAL_COUNT.times do |index|
+      decoder.decode(literal_bytes(0x04_u8, "/#{index}"))
+    end
+    decoder.decode(path_block).first.value.same?(first.value).should be_false
   end
 
   it_satisfies "HPACK-7541-2.3.1-static-table", "answers every static index" do
@@ -234,6 +284,27 @@ describe Mica::HPACK::Encoder do
     block = encoder.encode([Header.new(":method", "GET")])
     block.should eq Bytes[0x20, 0x3f, 0xe1, 0x0f, 0x82]
     encoder.encode([Header.new(":method", "GET")]).should eq Bytes[0x82]
+  end
+
+  it_satisfies "HPACK-ENCODER-ROUND-TRIP", "sends a field it sent lately as the same index the tables give, and as a literal again once it was evicted" do
+    encoder = Mica::HPACK::Encoder.new(max_table_size: 100, huffman: false)
+    decoder = Mica::HPACK::Decoder.new(limits: Limits::PUBLIC_SERVER, max_table_size: 100)
+    list = [Header.new(":status", "200"), Header.new("content-type", "application/json")]
+    first = encoder.encode(list)
+    decoder.decode(first).should eq list
+    # Indexed now: 0x88 (:status 200), 0xbe (the newest dynamic entry).
+    encoder.encode(list).should eq Bytes[0x88, 0xbe]
+    # A copy with equal bytes is the same field.
+    encoder.encode([Header.new(":status", "20" + "0"), Header.new("content-type", "application/" + "json")]).should eq Bytes[0x88, 0xbe]
+    # A field that does not fit beside it evicts it (each takes over 50
+    # of the 100 bytes), so the next list sends it as a literal again.
+    big = [Header.new("x-big", "v" * 30)]
+    decoder.decode(encoder.encode(big)).should eq big
+    again = encoder.encode(list)
+    again.should_not eq Bytes[0x88, 0xbe]
+    decoder2 = Mica::HPACK::Decoder.new(limits: Limits::PUBLIC_SERVER, max_table_size: 100)
+    encoder2 = Mica::HPACK::Encoder.new(max_table_size: 100, huffman: false)
+    [list, list, big, list].each { |headers| decoder2.decode(encoder2.encode(headers)).should eq headers }
   end
 
   it_satisfies "HPACK-ENCODER-DETERMINISTIC", "gives the same bytes for the same lists" do
