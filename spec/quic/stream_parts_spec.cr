@@ -37,3 +37,31 @@ describe Mica::QUIC::StreamSendingPart do
     sending_part.reset(1_u64).should be_false
   end
 end
+
+describe "Mica::QUIC::StreamSendingPart frame sizing" do
+  it_satisfies "QUIC-9000-19.8-stream-frames-fill-packets",
+    "takes no more bytes than it may send when they would fit only without a Length field" do
+    # Stream 0 at offset 0 has a 2-byte header; 66 bytes of room leave 64.
+    {63, 64, 100}.each do |available_bytesize|
+      {true, false}.each do |may_omit_the_length_field|
+        sending_part = QUIC::StreamSendingPart.new(available_bytesize.to_u64)
+        sending_part.queue(Bytes.new(200, 0x41), false)
+        frame = sending_part.take_stream_frame(0_u64, 66, 1_000_u64, may_omit_the_length_field).should_not be_nil
+        frame.bytesize.should be <= 66
+        frame.stream_data.size.should be <= available_bytesize
+        if may_omit_the_length_field && available_bytesize >= 64
+          {frame.stream_data.size, frame.has_length_field?}.should eq({64, false})
+        else
+          # 63 bytes and a 1-byte Length field fill the 64; 64 would need 2.
+          {frame.stream_data.size, frame.has_length_field?}.should eq({63, true})
+        end
+      end
+    end
+    # 64 bytes with 67 of room: 2 + 64 = 66 leaves a byte, so the frame
+    # cannot omit Length and fill the room; it never takes a 65th byte.
+    sending_part = QUIC::StreamSendingPart.new(64_u64)
+    sending_part.queue(Bytes.new(200, 0x41), false)
+    frame = sending_part.take_stream_frame(0_u64, 67, 1_000_u64, true).should_not be_nil
+    {frame.stream_data.size, frame.has_length_field?}.should eq({63, true})
+  end
+end

@@ -92,6 +92,7 @@ module QUICConnectionFuzz
     rescue failure : CaseFailure
       Outcome.new(failure.message, @closing_error_code, @application_errors, @delivered_bytes)
     rescue error
+      STDERR.puts error.inspect_with_backtrace if ENV["QUIC_FUZZ_TRACE"]?
       Outcome.new("raised #{error.class}: #{error.message}", @closing_error_code, @application_errors, @delivered_bytes)
     end
 

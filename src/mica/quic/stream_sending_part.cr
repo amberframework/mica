@@ -214,32 +214,45 @@ module Mica::QUIC
 
     # Builds a frame of at most *available_bytesize* bytes from *offset*
     # that fits in *room*; the FIN goes on the frame that reaches the end
-    # of a finished stream. Returns nil when no byte (or, for a bare FIN,
-    # no frame) fits.
+    # of a finished stream. A frame whose bytes fill the room exactly
+    # without a Length field omits it when *may_omit_the_length_field*
+    # (it is then the packet's last frame); otherwise the frame carries a
+    # Length field and the most bytes that fit with it. Returns nil when no
+    # byte (or, for a bare FIN, no frame) fits.
     private def build_stream_frame(stream_id : UInt64, offset : UInt64, available_bytesize : UInt64, room : Int32,
                                    may_omit_the_length_field : Bool) : StreamFrame?
       header_bytesize = 1 + VariableLengthInteger.bytesize_of(stream_id) +
                         (offset > 0 ? VariableLengthInteger.bytesize_of(offset) : 0)
+      return nil if room <= header_bytesize
+      room_after_header = (room - header_bytesize).to_u64
       has_length_field = true
-      data_bytesize = available_bytesize
+      data_bytesize = 0_u64
       if available_bytesize == 0
-        return nil if header_bytesize + 1 > room
-      elsif header_bytesize + VariableLengthInteger.bytesize_of(available_bytesize) + available_bytesize > room
-        room_after_header = (room - header_bytesize).to_u64
-        return nil if room <= header_bytesize
-        if may_omit_the_length_field
-          has_length_field = false
-          data_bytesize = room_after_header
-        else
-          data_bytesize = room_after_header - VariableLengthInteger.bytesize_of(room_after_header)
-          return nil if data_bytesize < 1 || room_after_header < 2
-        end
+        # A bare FIN: a Length field of 0 (1 byte).
+        return nil if room_after_header < 1
+      elsif may_omit_the_length_field && available_bytesize >= room_after_header
+        has_length_field = false
+        data_bytesize = room_after_header
+      else
+        data_bytesize = largest_bytesize_with_a_length_field(available_bytesize, room_after_header)
+        return nil if data_bytesize < 1
       end
       end_offset = offset + data_bytesize
       ends_the_stream = @has_the_application_finished && end_offset == @queued_end_offset && !@has_the_fin_been_sent
       stream_data = @storage[(offset - @storage_start_offset).to_i32, data_bytesize.to_i32]
       StreamFrame.new(stream_id, offset, stream_data, ends_the_stream: ends_the_stream,
         has_offset_field: offset != 0, has_length_field: has_length_field)
+    end
+
+    # Returns the most bytes, at most *available_bytesize*, that fit in
+    # *room* bytes together with their Length field; 0 when none do.
+    private def largest_bytesize_with_a_length_field(available_bytesize : UInt64, room : UInt64) : UInt64
+      return 0_u64 if room < 2
+      data_bytesize = {available_bytesize, room - 1}.min
+      while data_bytesize > 0 && VariableLengthInteger.bytesize_of(data_bytesize) + data_bytesize > room
+        data_bytesize -= 1
+      end
+      data_bytesize
     end
 
     private def record_frame_sent(frame : StreamFrame) : Nil
