@@ -79,8 +79,15 @@ module Mica::QUIC
     private MINIMUM_SAMPLED_BYTESIZE = 4
 
     getter local_connection_id : Bytes
-    # The Destination Connection ID of the client's first Initial.
+    # The Destination Connection ID of the client's first Initial (after a
+    # Retry, of the Initial that preceded the Retry).
     getter original_destination_connection_id : Bytes
+    # The Source Connection ID of the Retry this end sent before the
+    # connection began, nil when there was no Retry (RFC 9000, section 7.3).
+    getter retry_source_connection_id : Bytes?
+    # The stateless_reset_token transport parameter this end advertises for
+    # `local_connection_id`, nil when no `EndpointSecrets` was given.
+    getter stateless_reset_token : Bytes?
     # The client's Source Connection ID, which this end's packets carry as
     # their Destination Connection ID.
     getter peer_connection_id : Bytes
@@ -123,9 +130,23 @@ module Mica::QUIC
     # ack-eliciting packets to its window; it starts empty, is this
     # connection's alone, and its max_datagram_size must be
     # `MAXIMUM_SENT_DATAGRAM_BYTESIZE` (otherwise `ArgumentError`).
+    #
+    # After a Retry (`ServerEndpoint` sends them), *original_destination_connection_id*
+    # is the Destination Connection ID the token recorded, and
+    # *retry_source_connection_id* the Retry's Source Connection ID, which
+    # the client's new Initial carries as its Destination Connection ID; the
+    # connection keeps it as its own, so it must equal *local_connection_id*
+    # (otherwise `ArgumentError`). Both go into the transport parameters
+    # (RFC 9000, section 7.3). *address_validated* is true when a token
+    # proved the client's address (section 8.1.2), which lifts the
+    # anti-amplification limit from the start. With *endpoint_secrets* the
+    # transport parameters carry the stateless_reset_token for
+    # *local_connection_id* (section 10.3).
     def initialize(first_datagram : Bytes, *, @limits : ConnectionLimits, now : Time::Span, local_connection_id : Bytes,
                    initial_keys_provider : InitialKeysProvider,
                    congestion_controller : CongestionController = NewRenoCongestionController.new,
+                   original_destination_connection_id : Bytes? = nil, retry_source_connection_id : Bytes? = nil,
+                   address_validated : Bool = false, endpoint_secrets : EndpointSecrets? = nil,
                    & : Bytes -> HandshakeDriver)
       if first_datagram.size < MINIMUM_INITIAL_DATAGRAM_BYTESIZE
         raise MalformedPacketError.new("a client's first datagram is #{first_datagram.size} bytes, under 1200")
@@ -137,14 +158,33 @@ module Mica::QUIC
         raise ArgumentError.new("the congestion controller counts #{congestion_controller.max_datagram_size}-byte datagrams; " \
                                 "this connection sends #{MAXIMUM_SENT_DATAGRAM_BYTESIZE}-byte datagrams")
       end
+      if original_destination_connection_id.nil? != retry_source_connection_id.nil?
+        raise ArgumentError.new("original_destination_connection_id and retry_source_connection_id come together, after a Retry")
+      end
+      if retry_source_connection_id && retry_source_connection_id != local_connection_id
+        raise ArgumentError.new("after a Retry the connection keeps the Retry's Source Connection ID as its own")
+      end
       first_packet = PacketHeader.parse(first_datagram, short_header_connection_id_bytesize: local_connection_id.size)
       first_header = first_packet.header
       raise MalformedPacketError.new("the first packet is not a version 1 Initial") unless first_header.packet_type.initial?
-      if first_header.destination_connection_id.size < MINIMUM_ORIGINAL_DESTINATION_CONNECTION_ID_BYTESIZE
+      if retry_source_connection_id
+        # The client's new Initial carries the Retry's Source Connection ID
+        # (RFC 9000, section 17.2.5.2), which this end chose.
+        unless first_header.destination_connection_id == retry_source_connection_id
+          raise MalformedPacketError.new("the Initial after a Retry does not carry the Retry's Source Connection ID")
+        end
+      elsif first_header.destination_connection_id.size < MINIMUM_ORIGINAL_DESTINATION_CONNECTION_ID_BYTESIZE
         raise MalformedPacketError.new("the client's Destination Connection ID is under 8 bytes")
       end
       @local_connection_id = local_connection_id.dup
-      @original_destination_connection_id = first_header.destination_connection_id.dup
+      @original_destination_connection_id = (original_destination_connection_id || first_header.destination_connection_id).dup
+      @retry_source_connection_id = retry_source_connection_id.try(&.dup)
+      if endpoint_secrets
+        reset_token = endpoint_secrets.stateless_reset_token(@local_connection_id)
+        raise ArgumentError.new("a stateless reset token is 16 bytes") unless reset_token.size == STATELESS_RESET_TOKEN_BYTESIZE
+        @stateless_reset_token = reset_token
+      end
+      @address_validated = address_validated
       @peer_connection_id = first_header.source_connection_id.dup
       @created_at = now
       @last_activity_at = now
@@ -158,7 +198,8 @@ module Mica::QUIC
       @list_of_spaces[EncryptionLevel::Initial.value].install(initial_keys.read_protector, initial_keys.write_protector)
       @handshake_driver = yield ServerConnection.local_transport_parameters_for(@limits,
         original_destination_connection_id: @original_destination_connection_id,
-        local_connection_id: @local_connection_id).encode
+        local_connection_id: @local_connection_id, retry_source_connection_id: @retry_source_connection_id,
+        stateless_reset_token: @stateless_reset_token).encode
       receive_datagram(first_datagram, now)
     end
 
@@ -166,15 +207,18 @@ module Mica::QUIC
     def local_transport_parameters : TransportParameters
       ServerConnection.local_transport_parameters_for(@limits,
         original_destination_connection_id: @original_destination_connection_id,
-        local_connection_id: @local_connection_id)
+        local_connection_id: @local_connection_id, retry_source_connection_id: @retry_source_connection_id,
+        stateless_reset_token: @stateless_reset_token)
     end
 
     # :nodoc:
     def self.local_transport_parameters_for(limits : ConnectionLimits, *, original_destination_connection_id : Bytes,
-                                            local_connection_id : Bytes) : TransportParameters
+                                            local_connection_id : Bytes, retry_source_connection_id : Bytes? = nil,
+                                            stateless_reset_token : Bytes? = nil) : TransportParameters
       datagram_frame_size = limits.max_datagram_frame_size
       TransportParameters.new(original_destination_connection_id: original_destination_connection_id,
-        initial_source_connection_id: local_connection_id,
+        initial_source_connection_id: local_connection_id, retry_source_connection_id: retry_source_connection_id,
+        stateless_reset_token: stateless_reset_token,
         max_idle_timeout_milliseconds: limits.max_idle_timeout.total_milliseconds.to_u64,
         max_udp_payload_size: limits.max_udp_payload_size.to_u64, initial_max_data: limits.initial_max_data,
         initial_max_stream_data_bidi_local: limits.initial_max_stream_data,

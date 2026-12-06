@@ -90,3 +90,5 @@ QUIC-9000-8.1.3-token-lifetime	RFC 9000 8.1.3, 8.1.4	A Retry token is valid for 
 QUIC-9001-5.8-retry-integrity	RFC 9001 5.8, A.4	The Retry Integrity Tag is computed over the original Destination Connection ID and the Retry without its tag; the RFC 9001 Appendix A.4 Retry is reproduced byte for byte
 QUIC-9000-10.3-stateless-reset	RFC 9000 10.3	A short-header packet for an unknown connection ID is answered with a stateless reset: 0b01 then unpredictable bits, ending in the 16-byte token for that connection ID
 QUIC-9000-10.3.3-reset-size	RFC 9000 10.3, 10.3.3	A stateless reset is smaller than the packet that triggered it and at least 21 bytes; a packet of 21 bytes or less gets no reset, which ends reset loops
+QUIC-9000-7.3-retry-parameters	RFC 9000 7.3	After a Retry the server's transport parameters carry the first Initial's Destination Connection ID as original_destination_connection_id and the Retry's Source Connection ID as retry_source_connection_id
+QUIC-9000-10.3-reset-token-parameter	RFC 9000 10.3, 18.2	The server's transport parameters carry the stateless_reset_token EndpointSecrets gives for its connection ID
