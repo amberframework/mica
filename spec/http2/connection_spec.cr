@@ -674,7 +674,7 @@ describe Mica::HTTP2::Connection do
 
   describe "#data_to_send" do
     context "with a block" do
-      it_satisfies "H2-API-reuse", "yields the bytes the plain call returns and reuses two outbound buffers in turn" do
+      it_satisfies "H2-API-reuse", "yields the bytes the plain call returns, then gives its buffer back to OutboundBin and holds none" do
         plain = Peer.new
         with_block = Peer.new
         plain.frames
@@ -695,9 +695,14 @@ describe Mica::HTTP2::Connection do
           end
           list_of_yields.should eq [expected]
           with_block.connection.outbound_bytes.should eq 0
+          with_block.connection.@outbound.should be_nil
+          # The yielded buffer is the bin's newest: the next take returns it.
+          taken_again = H2::OutboundBin::INSTANCE.take
+          taken_again.to_slice.to_unsafe.address.should eq list_of_addresses.last
+          H2::OutboundBin::INSTANCE.give_back(taken_again)
         end
-        list_of_addresses.uniq.size.should eq 2
-        list_of_addresses[2].should eq list_of_addresses[0]
+        # Each write reuses a buffer from the bin instead of making one.
+        list_of_addresses.uniq.size.should be <= 2
 
         count = 0
         with_block.connection.data_to_send { count += 1 }

@@ -106,7 +106,8 @@ describe "Mica::HTTP2::FrameParser#feed_in_place with a frame waiting" do
       chunk.fill(0_u8)
     end
     list_of_frame_sizes.should eq [16_384]
-    parser.retained_bytesize.should eq H2::FrameParser::RETAINED_BUFFER_BYTESIZE
+    # Only the small frame's carry-over: its 100 bytes, with room for the rest.
+    parser.retained_bytesize.should eq small.size
   end
 
   it_satisfies "H2-API-parse-in-place", "keeps no more than max_retained_bytesize for a frame header declaring 16 MiB that arrives in pieces" do
@@ -205,14 +206,14 @@ describe "Mica::HTTP2::Connection parses each read in place" do
     end
   end
 
-  it_satisfies "H2-API-reuse", "counts a partial frame under RETAINED_BUFFER_BYTESIZE in retained_bytesize" do
+  it_satisfies "H2-API-reuse", "counts a partial frame's carry-over, sized to that frame, in retained_bytesize" do
     peer = Peer.new
     peer.request(1, end_stream: false)
     before = peer.connection.retained_bytesize
     frame = C.bytes(H2::DataFrame.new(1_u32, Bytes.new(2_000), end_stream: true))
     peer.connection.receive_data(frame[0, 1_000].dup) { }
     parser_bytes = peer.connection.@parser.retained_bytesize
-    parser_bytes.should eq H2::FrameParser::RETAINED_BUFFER_BYTESIZE
+    parser_bytes.should eq frame.size
     peer.connection.retained_bytesize.should eq before + parser_bytes
   end
 
