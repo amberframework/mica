@@ -304,8 +304,8 @@ module Mica::QUIC
     # Runs the timers due at *now*: the handshake and idle timeouts (the
     # connection closes silently) and the loss detection timer (packets
     # lost by the time threshold have their frames queued again; a PTO
-    # queues one or two probe packets). A pacing deadline needs nothing
-    # here: the next `each_datagram_to_send` sends what it held back.
+    # queues one or two probe packets), then refills the pacer at the new
+    # rate; the next `each_datagram_to_send` sends what the pacer held back.
     def handle_deadline(now : Time::Span) : Nil
       return if @closed
       if !@handshake_complete && now >= @created_at + @limits.handshake_timeout
