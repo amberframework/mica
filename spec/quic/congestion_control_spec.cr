@@ -62,6 +62,39 @@ describe Mica::QUIC::NewRenoCongestionController do
     small.congestion_window.should eq 2_400
   end
 
+  it_satisfies "QUIC-9002-7.3.2-recovery", "keys a congestion event on the latest lost send time, so a pass losing packets from before and after recovery began starts a new period" do
+    controller = QUIC::NewRenoCongestionController.new
+    controller.on_packet_sent(sent_packet(0, 1.second))
+    controller.on_packet_sent(sent_packet(1, 1.second))
+    controller.on_packet_sent(sent_packet(2, 3.seconds))
+    controller.on_packets_lost([sent_packet(0, 1.second)], 2.seconds)
+    controller.congestion_window.should eq 6_000
+    controller.end_recovery_packet_allowance
+    # Packet 1 was sent before the recovery period began at 2 s, packet 2
+    # after: the pass is a new congestion event (Appendix B.8).
+    controller.on_packets_lost([sent_packet(1, 1.second), sent_packet(2, 3.seconds)], 4.seconds)
+    controller.slow_start_threshold.should eq 3_000
+    controller.congestion_window.should eq 3_000
+    controller.congestion_recovery_started_at.should eq 4.seconds
+    controller.has_a_recovery_packet_allowance?.should be_true
+  end
+
+  it_satisfies "QUIC-9002-7.3.3-congestion-avoidance", "drops the bytes counted toward window growth at a congestion event" do
+    controller = QUIC::NewRenoCongestionController.new
+    controller.on_packet_sent(sent_packet(0, 1.second))
+    controller.on_packet_sent(sent_packet(1, 3.seconds))
+    controller.on_packet_sent(sent_packet(2, 4.seconds))
+    controller.on_packets_lost([sent_packet(0, 1.second)], 2.seconds)
+    # Packet 1, sent after recovery began, is acknowledged in congestion
+    # avoidance: its bytes count toward the next 1,200 bytes of growth.
+    controller.on_packets_acknowledged([sent_packet(1, 3.seconds)], 3_500.milliseconds)
+    controller.bytes_acknowledged_toward_window_growth.should eq 1_200
+    # A new congestion event counts again from zero (section 7.3.3).
+    controller.on_packets_lost([sent_packet(2, 4.seconds)], 5.seconds)
+    controller.congestion_window.should eq 3_000
+    controller.bytes_acknowledged_toward_window_growth.should eq 0
+  end
+
   it_satisfies "QUIC-9002-7.3.3-byte-counting", "grows by exactly one max_datagram_size per window of small packets acknowledged in congestion avoidance" do
     controller = QUIC::NewRenoCongestionController.new
     # Slow start to 240,000 bytes, then a loss halves it to 120,000.
@@ -162,8 +195,11 @@ describe Mica::QUIC::NewRenoCongestionController do
   it_satisfies "QUIC-9002-6.4-discard-space", "removes discarded packets from bytes in flight without a congestion event" do
     controller = QUIC::NewRenoCongestionController.new
     controller.on_packet_sent(sent_packet(0, 0.seconds))
-    controller.remove_discarded_packets([sent_packet(0, 0.seconds)])
-    controller.bytes_in_flight.should eq 0
+    controller.on_packet_sent(sent_packet(1, 0.seconds))
+    # Packet 2 carried only ACK frames: it was never in flight, so
+    # discarding it leaves the bytes of packet 1 in flight (Appendix B.9).
+    controller.remove_discarded_packets([sent_packet(0, 0.seconds), sent_packet(2, 0.seconds, sent_bytes: 50, in_flight: false)])
+    controller.bytes_in_flight.should eq 1_200
     controller.congestion_window.should eq 12_000
     controller.congestion_recovery_started_at.should be_nil
   end

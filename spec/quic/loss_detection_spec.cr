@@ -76,6 +76,38 @@ describe Mica::QUIC::LossDetection do
     detection.loss_detection_deadline(does_the_amplification_limit_block_sending: false).should eq 30.milliseconds
   end
 
+  it_satisfies "QUIC-9002-6.1.2-time-threshold", "arms the loss timer for the earliest of the packets waiting on the time threshold" do
+    detection = new_loss_detection
+    detection.record_packet_sent(Level::Handshake, sent_packet(0, 0.seconds))
+    detection.record_packet_sent(Level::Handshake, sent_packet(1, 1.millisecond))
+    detection.record_packet_sent(Level::Handshake, sent_packet(2, 2.milliseconds))
+    detection.record_packet_sent(Level::Handshake, sent_packet(3, 2.milliseconds))
+    # RTT 10 ms, loss delay 11.25 ms: packet 0 is lost by the packet
+    # threshold, and packet 1 (due at 12.25 ms) comes before packet 2.
+    detection.process_acknowledgment(Level::Handshake, ack_of({3, 3}), 0.seconds, 12.milliseconds)
+    detection.loss_detection_deadline(does_the_amplification_limit_block_sending: false).should eq 12_250.microseconds
+    expired = detection.handle_loss_detection_timeout(12_250.microseconds, does_the_amplification_limit_block_sending: false).should_not be_nil
+    expired.list_of_lost_packets.map(&.packet_number).should eq [1_u64]
+  end
+
+  it_satisfies "QUIC-9002-6.1.2-time-threshold", "arms the loss timer for the space whose loss time comes first" do
+    detection = new_loss_detection
+    # Both spaces get a 10 ms sample at 25 ms (loss delay 11.25 ms); the
+    # Handshake packet 1 is due at 25.25 ms, the Initial one at 26.25 ms.
+    {Level::Initial => 15.milliseconds, Level::Handshake => 14.milliseconds}.each do |level, second_packet_sent_at|
+      detection.record_packet_sent(level, sent_packet(0, 0.seconds))
+      detection.record_packet_sent(level, sent_packet(1, second_packet_sent_at))
+      detection.record_packet_sent(level, sent_packet(2, 15.milliseconds))
+      detection.record_packet_sent(level, sent_packet(3, 15.milliseconds))
+    end
+    detection.process_acknowledgment(Level::Initial, ack_of({3, 3}), 0.seconds, 25.milliseconds)
+    detection.process_acknowledgment(Level::Handshake, ack_of({3, 3}), 0.seconds, 25.milliseconds)
+    detection.loss_detection_deadline(does_the_amplification_limit_block_sending: false).should eq 25_250.microseconds
+    expired = detection.handle_loss_detection_timeout(25_250.microseconds, does_the_amplification_limit_block_sending: false).should_not be_nil
+    expired.level.should eq Level::Handshake
+    expired.list_of_lost_packets.map(&.packet_number).should eq [1_u64]
+  end
+
   it_satisfies({"QUIC-9002-6.2.1-pto-backoff", "QUIC-9002-6.2.1-pto-spaces"}, "arms the PTO on the earliest space, doubles it on each expiry and resets it on an acknowledgment") do
     detection = new_loss_detection
     detection.record_packet_sent(Level::Initial, sent_packet(0, 0.seconds))
@@ -242,6 +274,31 @@ describe Mica::QUIC::LossDetection do
     controller.congestion_recovery_started_at.should be_nil
   end
 
+  it_satisfies "QUIC-9002-7.6-persistent-congestion", "does not establish persistent congestion when the lost packets are exactly the duration apart" do
+    controller = QUIC::NewRenoCongestionController.new
+    detection = new_loss_detection(controller: controller)
+    detection.peer_max_ack_delay = 100.milliseconds
+    detection.confirm_handshake
+    # First sample 400 ms: the duration is (400 + 4 * 200 + 100) ms * 3.
+    detection.record_packet_sent(Level::Application, sent_packet(0, seconds(0.6)))
+    detection.process_acknowledgment(Level::Application, ack_of({0, 0}), 0.seconds, seconds(1.0))
+    detection.persistent_congestion_duration.should eq 3_900.milliseconds
+    detection.record_packet_sent(Level::Application, sent_packet(1, seconds(2.0)))
+    detection.record_packet_sent(Level::Application, sent_packet(2, seconds(5.9)))
+    detection.record_packet_sent(Level::Application, sent_packet(3, seconds(6.0)))
+    detection.record_packet_sent(Level::Application, sent_packet(4, seconds(6.0)))
+    # Packet 5 carries only ACK frames, so acknowledging it takes no RTT
+    # sample and leaves the duration as it was.
+    detection.record_packet_sent(Level::Application, sent_packet(5, seconds(6.0), ack_eliciting: false))
+    result = detection.process_acknowledgment(Level::Application, ack_of({5, 5}), 0.seconds, seconds(6.1))
+    result.list_of_lost_packets.map(&.packet_number).should eq [1_u64, 2_u64]
+    detection.persistent_congestion_duration.should eq 3_900.milliseconds
+    # 3.9 s apart does not exceed 3.9 s (section 7.6.2): the 13,200-byte
+    # window (grown by packet 0) is halved, not collapsed to 2,400.
+    controller.congestion_window.should eq 6_600
+    controller.congestion_recovery_started_at.should eq seconds(6.1)
+  end
+
   it_satisfies "QUIC-9002-7.6-persistent-congestion", "does not establish persistent congestion across a packet the same ACK frame acknowledges" do
     detection, controller = persistent_congestion_example
     # One ACK frame acknowledges packet 5 between the lost packets 2 to 4
@@ -313,5 +370,13 @@ describe Mica::QUIC::LossDetection do
     detection.process_acknowledgment(Level::Handshake, ack_of({0, 0}, ecn_counts: reordered_counts), 0.seconds, 11.milliseconds)
     detection.ecn_counts(Level::Handshake).should eq reordered_counts
     detection.ecn_validation_outcome.should eq QUIC::EcnValidationOutcome::NotMarking
+  end
+  it_satisfies "QUIC-9000-13.4.2.1-reordered-ack-ecn", "keeps the newer ECN counts when a reordered ACK frame carries older ones" do
+    detection = new_loss_detection
+    4.times { |packet_number| detection.record_packet_sent(Level::Handshake, sent_packet(packet_number, 0.seconds)) }
+    newer_counts = QUIC::EcnCounts.new(0_u64, 0_u64, 2_u64)
+    detection.process_acknowledgment(Level::Handshake, ack_of({3, 3}, ecn_counts: newer_counts), 0.seconds, 10.milliseconds)
+    detection.process_acknowledgment(Level::Handshake, ack_of({1, 1}, ecn_counts: QUIC::EcnCounts.new(0_u64, 0_u64, 1_u64)), 0.seconds, 11.milliseconds)
+    detection.ecn_counts(Level::Handshake).should eq newer_counts
   end
 end
