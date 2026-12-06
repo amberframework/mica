@@ -205,9 +205,20 @@ module QUICSpec
       @destination_connection_id = @original_destination_connection_id
     end
 
+    # The credit the client's transport parameters give the server: none
+    # for streams unless a spec sets it.
+    property initial_max_data : UInt64 = 65_536_u64
+    property initial_max_stream_data : UInt64 = 0_u64
+    property initial_max_streams_bidi : UInt64 = 0_u64
+    property initial_max_streams_uni : UInt64 = 0_u64
+
     def transport_parameters(initial_source_connection_id : Bytes = source_connection_id) : Bytes
       QUIC::TransportParameters.new(initial_source_connection_id: initial_source_connection_id,
-        initial_max_data: 65_536_u64, max_idle_timeout_milliseconds: 20_000_u64).encode
+        initial_max_data: initial_max_data, max_idle_timeout_milliseconds: 20_000_u64,
+        initial_max_stream_data_bidi_local: initial_max_stream_data,
+        initial_max_stream_data_bidi_remote: initial_max_stream_data,
+        initial_max_stream_data_uni: initial_max_stream_data,
+        initial_max_streams_bidi: initial_max_streams_bidi, initial_max_streams_uni: initial_max_streams_uni).encode
     end
 
     def client_hello(parameters : Bytes = transport_parameters) : Bytes
@@ -380,8 +391,9 @@ module QUICSpec
 
   # Runs the handshake to completion and returns the connection after the
   # server's HANDSHAKE_DONE datagram was read by the client.
-  def self.complete_handshake(limits : QUIC::ConnectionLimits = QUIC::ConnectionLimits::PUBLIC_SERVER) : {FakeClient, QUIC::ServerConnection}
-    client, connection, _ = start(limits)
+  def self.complete_handshake(limits : QUIC::ConnectionLimits = QUIC::ConnectionLimits::PUBLIC_SERVER,
+                              client : FakeClient = FakeClient.new) : {FakeClient, QUIC::ServerConnection}
+    client, connection, _ = start(limits, client: client)
     datagrams(connection).each { |datagram| client.open_datagram(datagram) }
     client.destination_connection_id = LOCAL_CONNECTION_ID
     finished = client.packet(QUIC::EncryptionLevel::Handshake, [QUIC::CryptoFrame.new(0_u64, client.finished)] of QUIC::Frame)

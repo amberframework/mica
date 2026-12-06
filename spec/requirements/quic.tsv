@@ -3,7 +3,8 @@
 # frames (RFC 9221), the sans-IO server connection core through the handshake
 # (RFC 9000 and RFC 9001), and its loss recovery and congestion control
 # (RFC 9002: RTT estimation, loss detection, PTO, NewReno, pacing, persistent
-# congestion; RFC 9000 13.3 and 13.4 for retransmission and ECN).
+# congestion; RFC 9000 13.3 and 13.4 for retransmission and ECN), and streams
+# and flow control (RFC 9000 sections 2 to 4, with their frames in section 19).
 # Format: id<TAB>section<TAB>summary.
 QUIC-9000-16-varint	RFC 9000 16, A.1	Variable-length integers use 1, 2, 4 or 8 bytes up to 2^62 - 1 and decode the Appendix A.1 examples; a cut-short integer is FRAME_ENCODING_ERROR
 QUIC-9000-17.1-packet-number	RFC 9000 17.1, A.2, A.3	Packet numbers are sent in the fewest bytes that let the peer decode them and decoded against the largest received, per Appendix A.2 and A.3
@@ -84,3 +85,26 @@ QUIC-9002-6.2.4-probe-allowance-ends	RFC 9002 7, 6.2.4, 7.5	A PTO's allowance to
 QUIC-9002-7-ack-only-unblocked	RFC 9002 7, 7.7	The congestion window holds back ack-eliciting packets but never a packet with only ACK frames (or CONNECTION_CLOSE)
 QUIC-9002-6-lossy-handshake	RFC 9002 6, RFC 9000 13.3	The handshake completes over a 20 ms RTT path that drops every 5th, and separately every 3rd, datagram in both directions
 QUIC-9001-4.8-transport-error-code	RFC 9001 4.1.3, 4.8, 8.4	A handshake failure carries a transport error code (CRYPTO_ERROR 0x0100 plus the alert by default) and the connection closes with it, PROTOCOL_VIOLATION (0x0a) when the driver names it
+QUIC-9000-10.1-idle-timeout-pto	RFC 9000 10.1	The idle timeout is raised to at least three times the current PTO
+QUIC-9000-2.1-stream-types	RFC 9000 2.1	Stream IDs carry their type in the two low bits: client- or server-initiated, bidirectional or unidirectional; the rest of the ID counts streams of that type
+QUIC-9000-2.2-ordered-delivery	RFC 9000 2.2, 2.4	STREAM data that arrives out of order or more than once is reassembled and delivered to the application once, as an ordered byte stream
+QUIC-9000-2.2-stream-multiplexing	RFC 9000 2.2	STREAM frames of several streams share the connection, each stream with data taking its turn
+QUIC-9000-3.1-send-states	RFC 9000 3.1	The sending part of a stream moves Ready, Send, Data Sent and Data Recvd (or Reset Sent and Reset Recvd); no data is queued after the end or after a reset
+QUIC-9000-3.2-implicit-open	RFC 9000 3.2	A frame for a peer-initiated stream opens every lower-numbered stream of the same type first
+QUIC-9000-3.3-stream-closure	RFC 9000 3.3	A stream whose parts are all terminal is closed and forgotten; frames that arrive for it afterward are ignored
+QUIC-9000-3.5-stop-sending-reset	RFC 9000 3.5	STOP_SENDING in Ready, Send or Data Sent is answered with RESET_STREAM carrying its error code; data after a local STOP_SENDING is counted for flow control and discarded
+QUIC-9000-4.1-blocked-signals	RFC 9000 4.1, 19.12, 19.13	Sending stops at the peer's stream and connection limits, and STREAM_DATA_BLOCKED or DATA_BLOCKED is sent once per limit
+QUIC-9000-4.1-credit-only-rises	RFC 9000 4.1, 19.11	MAX_DATA, MAX_STREAM_DATA and MAX_STREAMS that do not raise a limit are ignored
+QUIC-9000-4.1-flow-control-error	RFC 9000 4.1, 19.9, 19.10	Data past a stream limit or the connection limit, counting RESET_STREAM final sizes, closes the connection with FLOW_CONTROL_ERROR
+QUIC-9000-4.2-credit-updates	RFC 9000 4.2	MAX_STREAM_DATA and MAX_DATA raise the limits once the application has consumed more than half a window
+QUIC-9000-4.5-final-size-error	RFC 9000 4.5	A STREAM or RESET_STREAM that changes a known final size, data past it, or a final size below the bytes received closes with FINAL_SIZE_ERROR
+QUIC-9000-4.6-max-streams	RFC 9000 4.6	MAX_STREAMS raises the limit on the peer's streams as they close
+QUIC-9000-4.6-stream-limit-error	RFC 9000 4.6, 19.11	A frame for a peer stream past the advertised stream limit closes the connection with STREAM_LIMIT_ERROR
+QUIC-9000-4.6-streams-blocked	RFC 9000 4.6, 19.14	No stream is opened past the peer's stream limit; STREAMS_BLOCKED is sent, and MAX_STREAMS lets streams open again
+QUIC-9000-13.3-max-data-resend	RFC 9000 13.3	A lost MAX_DATA (and MAX_STREAM_DATA, MAX_STREAMS) is followed by one carrying the current limit
+QUIC-9000-13.3-stream-retransmission	RFC 9000 13.3	Bytes of a lost packet go out again in new STREAM frames unless the stream was reset, and not once they are acknowledged
+QUIC-9000-14-datagram-room	RFC 9000 14, 12.4	Frames fill a packet to its last byte and never past it: a frame that fits exactly goes in, one byte too long waits for the next packet, and no datagram passes its maximum size
+QUIC-9000-19-stream-state-error	RFC 9000 19.4, 19.5, 19.8, 19.10, 19.13	STREAM, RESET_STREAM or STREAM_DATA_BLOCKED on a send-only stream, STOP_SENDING or MAX_STREAM_DATA on a receive-only stream, and any of them on a local stream not yet created close with STREAM_STATE_ERROR
+QUIC-9000-19.4-reset-stream-unchanged	RFC 9000 13.3, 19.4	A lost RESET_STREAM is sent again with the same error code and final size
+QUIC-9000-19.8-stream-frames-fill-packets	RFC 9000 19.8	STREAM frames size their Offset and Length fields to the room left, and the last frame of a packet may omit Length to fill it to the byte
+QUIC-9000-21.7-reassembly-bound	RFC 9000 21.7	Out-of-order stream data is held within the stream window and a bounded number of holes; past the bound the connection closes with INTERNAL_ERROR

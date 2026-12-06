@@ -35,9 +35,18 @@ module Mica::QUIC
   #   them with a `Pacer`; packets that carry only ACK frames or
   #   CONNECTION_CLOSE are never held back, and probe packets may exceed
   #   the window (RFC 9002, sections 7.5 and 7.7);
-  # - closes silently at the idle or handshake timeout.
+  # - runs the connection's streams and flow control (`StreamMultiplexer`,
+  #   RFC 9000 sections 2 to 4) once the handshake completes: client streams
+  #   open as their frames arrive, the application opens server streams,
+  #   queues bytes on them, says how many received bytes it consumed, and
+  #   resets or stops streams; STREAM frames fill each packet to the byte,
+  #   round-robin across the streams with data, within the congestion
+  #   window, the pacer and the client's credit;
+  # - closes silently at the idle or handshake timeout, the idle timeout
+  #   never under three times the current PTO (RFC 9000, section 10.1).
   #
-  # 1-RTT frames other than ACK, CRYPTO and CONNECTION_CLOSE are parsed and
+  # 1-RTT frames for connection IDs and paths (NEW_CONNECTION_ID,
+  # RETIRE_CONNECTION_ID, PATH_CHALLENGE, PATH_RESPONSE) are parsed and
   # checked, then ignored; their packets are acknowledged.
   #
   # ```
@@ -48,7 +57,9 @@ module Mica::QUIC
   # connection.receive_datagram(bytes, now)
   # connection.next_deadline # => Time::Span?, for the caller's timer
   # connection.handle_deadline(now)
-  # connection.take_list_of_events
+  # connection.take_list_of_events # => [StreamOpened, StreamDataReceived, ...]
+  # stream_id = connection.open_bidirectional_stream
+  # connection.queue_stream_data(stream_id, response_bytes, ends_the_stream: true) if stream_id
   # ```
   class ServerConnection
     # Ack-eliciting datagrams a PTO lets out past the congestion window,
@@ -109,6 +120,9 @@ module Mica::QUIC
     @list_of_early_one_rtt_packets = [] of Bytes
     @header_protection_mask = Bytes.new(5)
     @handshake_driver_wiped = false
+    @stream_multiplexer : StreamMultiplexer
+    # NEW_TOKEN tokens waiting to be sent (RFC 9000, section 19.7).
+    @list_of_new_tokens_to_send = [] of Bytes
 
     # Starts a connection from the client's first datagram, which must hold
     # a version 1 Initial packet with a Destination Connection ID of at
@@ -154,6 +168,7 @@ module Mica::QUIC
         PacketNumberSpace.new(level, max_crypto_buffer_bytes: @limits.max_crypto_buffer_bytes,
           max_ack_ranges: @limits.max_ack_ranges)
       end
+      @stream_multiplexer = StreamMultiplexer.new(@limits, @list_of_events)
       initial_keys = initial_keys_provider.initial_keys_for(first_header.destination_connection_id)
       @list_of_spaces[EncryptionLevel::Initial.value].install(initial_keys.read_protector, initial_keys.write_protector)
       @handshake_driver = yield ServerConnection.local_transport_parameters_for(@limits,
@@ -220,6 +235,79 @@ module Mica::QUIC
       @handshake_driver.alpn_protocol
     end
 
+    # --- streams (RFC 9000, sections 2 to 4) ---
+
+    # Opens the next server-initiated bidirectional stream and returns its
+    # ID; nil before the handshake completes, after the connection closed,
+    # or when the client's stream limit allows none (a STREAMS_BLOCKED then
+    # goes out, section 4.6).
+    def open_bidirectional_stream : UInt64?
+      return nil unless @handshake_complete && !closing?
+      @stream_multiplexer.open_stream(true)
+    end
+
+    # Opens the next server-initiated unidirectional stream, like
+    # `open_bidirectional_stream`.
+    def open_unidirectional_stream : UInt64?
+      return nil unless @handshake_complete && !closing?
+      @stream_multiplexer.open_stream(false)
+    end
+
+    # Queues *stream_data* to send on *stream_id*, and the end of the
+    # stream with *ends_the_stream*. Returns false when the bytes are
+    # dropped: the stream was reset (by the application or after the
+    # client's STOP_SENDING), every byte was already acknowledged, or the
+    # connection is closing. Raises `ArgumentError` for a stream this end
+    # cannot send on or that was never opened, and for data after the end.
+    def queue_stream_data(stream_id : UInt64, stream_data : Bytes, *, ends_the_stream : Bool = false) : Bool
+      return false if closing?
+      @stream_multiplexer.queue_stream_data(stream_id, stream_data, ends_the_stream)
+    end
+
+    # Tells the connection the application consumed *bytesize* more bytes
+    # of *stream_id* (from `StreamDataReceived` events). The credit goes
+    # back to the client in MAX_STREAM_DATA and MAX_DATA frames once more
+    # than half a window is consumed (section 4.2). Raises `ArgumentError`
+    # for a stream this end cannot receive on or that was never opened.
+    def mark_stream_data_consumed(stream_id : UInt64, bytesize : Int) : Nil
+      raise ArgumentError.new("bytesize must not be negative") if bytesize < 0
+      @stream_multiplexer.mark_stream_data_consumed(stream_id, bytesize.to_u64)
+    end
+
+    # Resets the sending part of *stream_id* with the application error
+    # code *error_code* (RESET_STREAM, section 19.4); queued bytes are
+    # dropped. Returns false when it was already reset or fully
+    # acknowledged.
+    def reset_stream(stream_id : UInt64, error_code : UInt64) : Bool
+      return false if closing?
+      @stream_multiplexer.reset_stream(stream_id, error_code)
+    end
+
+    # Asks the client to stop sending on *stream_id* with the application
+    # error code *error_code* (STOP_SENDING, section 19.5); bytes that
+    # still arrive are discarded and their credit returned. Returns false
+    # when the stream no longer receives data.
+    def stop_sending(stream_id : UInt64, error_code : UInt64) : Bool
+      return false if closing?
+      @stream_multiplexer.stop_sending(stream_id, error_code)
+    end
+
+    # Queues a NEW_TOKEN frame carrying *token* (RFC 9000, section 19.7),
+    # sent once the handshake completes and again if it is lost.
+    def queue_new_token(token : Bytes) : Nil
+      raise ArgumentError.new("a NEW_TOKEN token must not be empty") if token.empty?
+      @list_of_new_tokens_to_send << token.dup
+    end
+
+    # Returns the number of streams open (not yet closed and forgotten).
+    def open_stream_count : Int32
+      @stream_multiplexer.open_stream_count
+    end
+
+    private def closing? : Bool
+      @closed || !@pending_close_frame.nil?
+    end
+
     # Takes one datagram from the client.
     def receive_datagram(bytes : Bytes, now : Time::Span) : Nil
       return if @closed || @pending_close_frame
@@ -278,8 +366,10 @@ module Mica::QUIC
 
     # Returns and forgets the events since the last call.
     def take_list_of_events : Array(Event)
-      list_of_events = @list_of_events
-      @list_of_events = [] of Event
+      # The stream multiplexer appends to the same list, so it is emptied
+      # in place rather than replaced.
+      list_of_events = @list_of_events.dup
+      @list_of_events.clear
       list_of_events
     end
 
@@ -321,12 +411,18 @@ module Mica::QUIC
       refill_pacer(now)
     end
 
+    # RFC 9000, section 10.1: the smaller of the two endpoints' nonzero
+    # max_idle_timeout values, raised to at least three times the current
+    # PTO (without backoff), so a slow path never idles out between a packet
+    # and its probe. Nil when neither endpoint set one.
     private def effective_idle_timeout : Time::Span?
       local_timeout = @limits.max_idle_timeout
       peer_milliseconds = @peer_transport_parameters.try(&.max_idle_timeout_milliseconds) || 0_u64
       peer_timeout = peer_milliseconds.to_i64.milliseconds
       list_of_timeouts = [local_timeout, peer_timeout].select(&.positive?)
-      list_of_timeouts.min?
+      negotiated_timeout = list_of_timeouts.min?
+      return nil unless negotiated_timeout
+      {negotiated_timeout, @loss_detection.current_probe_timeout * 3}.max
     end
 
     # Returns when the pacer lets the next ack-eliciting datagram go, when
@@ -380,6 +476,9 @@ module Mica::QUIC
     # RFC 9000, section 13.3: the frames of a lost packet are sent again as
     # new frames in new packets, never the packet itself; an ACK frame is
     # never resent (each packet carries the current acknowledgment state).
+    # Stream bytes are not resent once the stream is reset, a lost MAX_*
+    # frame sends the current limit, and a lost blocked signal goes again
+    # only while still blocked at its limit.
     private def requeue_frames_of_lost_packets(level : EncryptionLevel, list_of_lost_packets : Array(SentPacket)) : Nil
       space = space_for(level)
       list_of_lost_packets.each do |lost_packet|
@@ -388,7 +487,30 @@ module Mica::QUIC
             space.queue_crypto_range_to_resend(sent_frame.offset, sent_frame.length)
           elsif sent_frame.is_a?(SentHandshakeDone)
             @handshake_done_pending = true unless @handshake_done_acknowledged
+          elsif sent_frame.is_a?(SentStreamRange)
+            @stream_multiplexer.on_stream_range_lost(sent_frame.stream_id, sent_frame.offset, sent_frame.length,
+              sent_frame.carried_the_fin?)
+          elsif sent_frame.is_a?(SentResetStream)
+            @stream_multiplexer.on_reset_stream_lost(sent_frame.stream_id)
+          elsif sent_frame.is_a?(SentStopSending)
+            @stream_multiplexer.on_stop_sending_lost(sent_frame.stream_id)
+          elsif sent_frame.is_a?(SentMaxData)
+            @stream_multiplexer.on_max_data_lost(sent_frame.maximum_data)
+          elsif sent_frame.is_a?(SentMaxStreamData)
+            @stream_multiplexer.on_max_stream_data_lost(sent_frame.stream_id, sent_frame.maximum_stream_data)
+          elsif sent_frame.is_a?(SentMaxStreams)
+            @stream_multiplexer.on_max_streams_lost(sent_frame.for_bidirectional_streams?, sent_frame.maximum_streams)
+          elsif sent_frame.is_a?(SentDataBlocked)
+            @stream_multiplexer.on_data_blocked_lost(sent_frame.maximum_data)
+          elsif sent_frame.is_a?(SentStreamDataBlocked)
+            @stream_multiplexer.on_stream_data_blocked_lost(sent_frame.stream_id, sent_frame.maximum_stream_data)
+          elsif sent_frame.is_a?(SentStreamsBlocked)
+            @stream_multiplexer.on_streams_blocked_lost(sent_frame.for_bidirectional_streams?, sent_frame.maximum_streams)
+          elsif sent_frame.is_a?(SentNewToken)
+            @list_of_new_tokens_to_send << sent_frame.token
           end
+          # NEW_CONNECTION_ID and RETIRE_CONNECTION_ID records get their
+          # branches here (sent again with the same sequence number).
         end
       end
     end
@@ -405,7 +527,16 @@ module Mica::QUIC
           elsif sent_frame.is_a?(SentHandshakeDone)
             @handshake_done_acknowledged = true
             @handshake_done_pending = false
+          elsif sent_frame.is_a?(SentStreamRange)
+            @stream_multiplexer.on_stream_range_acknowledged(sent_frame.stream_id, sent_frame.offset, sent_frame.length,
+              sent_frame.carried_the_fin?)
+          elsif sent_frame.is_a?(SentResetStream)
+            @stream_multiplexer.on_reset_stream_acknowledged(sent_frame.stream_id)
           end
+          # The other records (STOP_SENDING, MAX_*, the blocked signals,
+          # NEW_TOKEN) need nothing on acknowledgment: their state already
+          # moved on when they were sent. NEW_CONNECTION_ID and
+          # RETIRE_CONNECTION_ID records get their branches here.
         end
       end
     end
@@ -423,7 +554,12 @@ module Mica::QUIC
       space = space_for(level)
       return false unless space.write_protector
       return true if space.has_crypto_data_to_send? || space.has_a_probe_ping_waiting?
-      level.application? && @handshake_done_pending
+      return false unless level.application?
+      return true if @handshake_done_pending
+      # Stream bytes held back only by the client's credit do not count:
+      # like an empty send buffer, they leave the window underused (RFC
+      # 9002, section 7.8). The blocked signal they raise does count.
+      @handshake_complete && (@stream_multiplexer.has_frames_to_send? || !@list_of_new_tokens_to_send.empty?)
     end
 
     private def amplification_blocked? : Bool
@@ -547,6 +683,8 @@ module Mica::QUIC
         # RFC 9000, sections 19.7 and 19.20: only a server sends these.
         raise TransportError.new("a client sent frame type 0x#{frame.frame_type.to_s(16)}",
           TransportErrorCode::ProtocolViolation, frame.frame_type)
+      elsif StreamMultiplexer.processes?(frame)
+        @stream_multiplexer.receive_frame(frame)
       elsif frame.is_a?(DatagramFrame)
         # RFC 9221, section 3.
         maximum = @limits.max_datagram_frame_size
@@ -602,6 +740,7 @@ module Mica::QUIC
       # reported delays and adds to the Application Data PTO.
       @loss_detection.peer_max_ack_delay = parameters.max_ack_delay_milliseconds.to_i64.milliseconds
       @peer_ack_delay_exponent = parameters.ack_delay_exponent.to_i32
+      @stream_multiplexer.accept_peer_transport_parameters(parameters)
     end
 
     private def complete_handshake : Nil
@@ -647,7 +786,7 @@ module Mica::QUIC
     end
 
     private record PacketPlan, level : EncryptionLevel, packet_number : UInt64, packet_number_bytesize : Int32,
-      list_of_frames : Array(Frame), carries_handshake_done : Bool
+      list_of_frames : Array(Frame)
 
     private def build_datagram(now : Time::Span) : Bytes?
       budget = datagram_budget
@@ -733,7 +872,9 @@ module Mica::QUIC
     # Chooses the frames of one packet within *room* bytes of payload: the
     # pending CONNECTION_CLOSE alone, or the current ACK frame and, when
     # *can_this_packet_carry_ack_eliciting_frames*, HANDSHAKE_DONE, CRYPTO data (data
-    # waiting to be resent first) and a probe's PING.
+    # waiting to be resent first), then in 1-RTT packets after the handshake
+    # NEW_TOKEN, the stream and flow-control frames and STREAM data filling
+    # the packet to the byte, and last a probe's PING.
     private def plan_packet(level : EncryptionLevel, space : PacketNumberSpace, packet_number : UInt64,
                             packet_number_bytesize : Int32, room : Int32, now : Time::Span,
                             can_this_packet_carry_ack_eliciting_frames : Bool) : PacketPlan?
@@ -743,7 +884,7 @@ module Mica::QUIC
         # Only a transport CONNECTION_CLOSE (0x1c) may go in every level.
         return nil if close_frame.bytesize > remaining
         list_of_frames << close_frame
-        return PacketPlan.new(level, packet_number, packet_number_bytesize, list_of_frames, false)
+        return PacketPlan.new(level, packet_number, packet_number_bytesize, list_of_frames)
       end
       if space.acknowledgment_pending?
         if ack_frame = space.take_ack_frame(now, ACK_DELAY_EXPONENT)
@@ -753,13 +894,11 @@ module Mica::QUIC
           end
         end
       end
-      carries_handshake_done = false
       if can_this_packet_carry_ack_eliciting_frames
         if level.application? && @handshake_done_pending && remaining >= 1
           list_of_frames << HandshakeDoneFrame.new
           remaining -= 1
           @handshake_done_pending = false
-          carries_handshake_done = true
         end
         while remaining > 0 && space.has_crypto_data_to_send?
           crypto_frame = space.take_crypto_frame(remaining)
@@ -767,13 +906,33 @@ module Mica::QUIC
           list_of_frames << crypto_frame
           remaining -= crypto_frame.bytesize
         end
+        if level.application? && @handshake_complete
+          remaining -= append_new_token_frames(list_of_frames, remaining)
+          # After the handshake no Initial packet shares the datagram, so
+          # nothing pads this packet past its frames, and a STREAM frame that
+          # fills the room may run to its end without a Length field.
+          remaining -= @stream_multiplexer.append_frames_to_send(list_of_frames, remaining, may_omit_the_length_field: true)
+        end
         if space.has_a_probe_ping_waiting? && remaining >= 1
           list_of_frames << PingFrame.new unless list_of_frames.any?(&.ack_eliciting?)
           space.has_a_probe_ping_waiting = false
         end
       end
       return nil if list_of_frames.empty?
-      PacketPlan.new(level, packet_number, packet_number_bytesize, list_of_frames, carries_handshake_done)
+      PacketPlan.new(level, packet_number, packet_number_bytesize, list_of_frames)
+    end
+
+    # Appends the NEW_TOKEN frames that fit in *room*; returns the bytes used.
+    private def append_new_token_frames(list_of_frames : Array(Frame), room : Int32) : Int32
+      used_bytesize = 0
+      until @list_of_new_tokens_to_send.empty?
+        new_token_frame = NewTokenFrame.new(@list_of_new_tokens_to_send.first)
+        break if new_token_frame.bytesize > room - used_bytesize
+        @list_of_new_tokens_to_send.shift
+        list_of_frames << new_token_frame
+        used_bytesize += new_token_frame.bytesize
+      end
+      used_bytesize
     end
 
     private def write_packet(datagram : IO::Memory, plan : PacketPlan, padding_bytesize : Int32, now : Time::Span) : Nil
@@ -821,9 +980,10 @@ module Mica::QUIC
       ack_eliciting = plan.list_of_frames.any?(&.ack_eliciting?)
       list_of_sent_frames = [] of SentFrame
       plan.list_of_frames.each do |frame|
-        list_of_sent_frames << SentCryptoRange.new(frame.offset, frame.crypto_data.size) if frame.is_a?(CryptoFrame)
+        if sent_frame = SentFrame.for(frame)
+          list_of_sent_frames << sent_frame
+        end
       end
-      list_of_sent_frames << SentHandshakeDone.new if plan.carries_handshake_done
       space.record_sent(plan.packet_number)
       in_flight = SentPacket.counts_toward_bytes_in_flight?(has_ack_eliciting_frames: ack_eliciting,
         has_padding_frames: has_padding_frames)

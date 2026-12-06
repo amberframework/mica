@@ -472,6 +472,29 @@ describe "Mica::QUIC::ServerConnection loss recovery" do
     connection.next_deadline.should eq earlier_deadline
   end
 
+  it_satisfies "QUIC-9002-7.7-pacing", "refills the pacer when a timer fires, so no pacing deadline is left in the past" do
+    client, connection, _ = start_with_validated_address(certificate_bytesize: 60_000)
+    connection.receive_datagram(handshake_datagram(client, [client.ack_frame_for!(Level::Handshake)] of QUIC::Frame), 50.milliseconds)
+    open_all(client, QUICSpec.datagrams(connection, 50.milliseconds))
+    # The datagram at 50 ms emptied the pacer with room left in the window
+    # and data waiting: the pacer's deadline, just after 50 ms, is next.
+    connection.congestion_controller.can_send?(1_200).should be_true
+    pacing_deadline = connection.next_deadline.should_not be_nil
+    pacing_deadline.should be < 60.milliseconds
+    # No send opportunity comes until the PTO, long after the pacer
+    # refilled. The PTO counts, and its probes wait for the next one.
+    probe_timeout_at = 50.milliseconds + connection.round_trip_time_estimator.probe_timeout_base * 2
+    connection.handle_deadline(probe_timeout_at)
+    connection.probe_timeout_count.should eq 1
+    # handle_deadline brought the pacer up to the timer's time, so no
+    # deadline it reports is earlier than now (the expired PTO, its probes
+    # unsent, is now). A pacer left at its last refill would report the
+    # deadline from just after 50 ms, already past.
+    next_deadline = connection.next_deadline.should_not be_nil
+    next_deadline.should eq probe_timeout_at
+    QUICSpec.datagrams(connection, probe_timeout_at).should_not be_empty
+  end
+
   it_satisfies({"QUIC-MICA-sent-packet-records", "QUIC-9002-7.7-pacing"},
     "reports no pacing deadline while data waits only for the sent-packet record bound") do
     limits = QUIC::ConnectionLimits.custom(max_sent_packet_records: 10)
@@ -511,14 +534,40 @@ describe "Mica::QUIC::ServerConnection loss recovery" do
   end
 
   it_satisfies "QUIC-9000-10.1-idle-timeout", "restarts the idle timer when it sends an ack-eliciting packet" do
+    limits = QUIC::ConnectionLimits.custom(max_idle_timeout: 1.second)
+    client, connection, _ = QUICSpec.start(limits, client: reordering_client)
+    open_all(client, QUICSpec.datagrams(connection))
+    finish_handshake(client, connection, 100.milliseconds)
+    # HANDSHAKE_DONE, ack-eliciting, goes at 150 ms; its PTO (325 ms)
+    # expires at 475 ms and the probe goes then.
+    QUICSpec.datagrams(connection, 150.milliseconds).size.should eq 1
+    connection.next_deadline.should eq 475.milliseconds
+    connection.handle_deadline(475.milliseconds)
+    QUICSpec.datagrams(connection, 475.milliseconds).size.should eq 1
+    # The probe restarted the idle timer at 475 ms (to 1,475 ms), so the
+    # doubled PTO at 1,125 ms comes first; from the client's last packet at
+    # 100 ms the idle timeout would have come at 1,100 ms.
+    connection.next_deadline.should eq 1_125.milliseconds
+  end
+
+  it_satisfies "QUIC-9000-10.1-idle-timeout-pto", "holds the idle timeout to at least three times the current PTO" do
     limits = QUIC::ConnectionLimits.custom(max_idle_timeout: 300.milliseconds)
     client, connection, _ = QUICSpec.start(limits, client: reordering_client)
     open_all(client, QUICSpec.datagrams(connection))
     finish_handshake(client, connection, 100.milliseconds)
-    # HANDSHAKE_DONE, ack-eliciting, goes at 150 ms: the idle timer runs
-    # from then, and the 300 ms idle timeout comes before the PTO.
-    QUICSpec.datagrams(connection, 150.milliseconds).size.should eq 1
-    connection.next_deadline.should eq 450.milliseconds
+    client.destination_connection_id = QUICSpec::LOCAL_CONNECTION_ID
+    QUICSpec.datagrams(connection, 150.milliseconds).each { |datagram| client.open_datagram(datagram) }
+    connection.receive_datagram(client.packet(Level::Application, [client.ack_frame_for!(Level::Application)] of QUIC::Frame), 160.milliseconds)
+    connection.probe_timeout_count.should eq 0
+    # Nothing is in flight; the current PTO is over 100 ms, so the 300 ms
+    # idle timeout is raised to three PTOs from the last activity.
+    current_probe_timeout = connection.round_trip_time_estimator.probe_timeout_base + QUIC::LossDetection::DEFAULT_MAX_ACK_DELAY
+    (current_probe_timeout * 3).should be > 300.milliseconds
+    connection.next_deadline.should eq 160.milliseconds + current_probe_timeout * 3
+    connection.handle_deadline(160.milliseconds + 300.milliseconds)
+    connection.closed?.should be_false
+    connection.handle_deadline(160.milliseconds + current_probe_timeout * 3)
+    connection.closed?.should be_true
   end
 
   it_satisfies "QUIC-9000-13.4-ecn-counts", "records the ECN counts a client reports, fails validation on ECT(0) counts, and keeps the connection open" do
