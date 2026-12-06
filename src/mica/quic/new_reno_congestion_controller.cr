@@ -34,7 +34,7 @@ module Mica::QUIC
     # kInitialWindow: min(10 * max_datagram_size, max(14720, 2 *
     # max_datagram_size)) (RFC 9002, section 7.2).
     def initial_window : Int64
-      {10_i64 * max_datagram_size, {14_720_i64, 2_i64 * max_datagram_size}.max}.min
+      CongestionController.initial_window_for(max_datagram_size)
     end
 
     # kMinimumWindow: 2 * max_datagram_size (RFC 9002, section 7.2).

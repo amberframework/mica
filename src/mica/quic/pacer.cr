@@ -3,12 +3,15 @@ module Mica::QUIC
   # window at once (RFC 9002, section 7.7): a leaky bucket that fills at
   # the congestion controller's pacing rate (about 1.25 *
   # congestion_window / smoothed_rtt) and holds at most a burst of
-  # `burst_packet_count` full-size packets. Packets that carry only ACK
-  # frames are not paced.
+  # `burst_packet_count` full-size packets, never more than the initial
+  # congestion window (section 7.7). Packets that carry only ACK frames
+  # are not paced.
   #
   # ```
   # pacer = Mica::QUIC::Pacer.new(max_datagram_size: 1_200)
-  # pacer.earliest_send_time(now, 1_200, bytes_per_second) # => now while the burst lasts
+  # bytes_per_second = 150_000.0 # 1.25 * 12,000 bytes / 100 ms
+  # now = Time::Span.zero
+  # pacer.earliest_send_time(now, 1_200, bytes_per_second) # => 00:00:00, while the burst lasts
   # pacer.record_packet_sent(1_200, now, bytes_per_second)
   # ```
   class Pacer
@@ -32,9 +35,11 @@ module Mica::QUIC
       @available_bytes = burst_bytesize.to_f64
     end
 
-    # Returns the largest burst in bytes.
+    # Returns the largest burst in bytes: `burst_packet_count` full-size
+    # packets, at most the initial congestion window (RFC 9002, section 7.7).
     def burst_bytesize : Int32
-      @max_datagram_size * @burst_packet_count
+      packet_burst_bytesize = @max_datagram_size.to_i64 * @burst_packet_count
+      {packet_burst_bytesize, CongestionController.initial_window_for(@max_datagram_size)}.min.to_i32
     end
 
     # Returns when a packet of *packet_bytesize* may be sent: *now* when the

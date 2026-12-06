@@ -27,6 +27,13 @@ module Mica::QUIC
     # and on persistent congestion. It never lets a packet past the pacer.
     getter? has_a_recovery_packet_allowance : Bool = false
 
+    # kInitialWindow for *max_datagram_size*: min(10 * max_datagram_size,
+    # max(14720, 2 * max_datagram_size)) (RFC 9002, section 7.2). The pacer
+    # limits its bursts to it too (section 7.7).
+    def self.initial_window_for(max_datagram_size : Int32) : Int64
+      {10_i64 * max_datagram_size, {14_720_i64, 2_i64 * max_datagram_size}.max}.min
+    end
+
     def initialize(@max_datagram_size : Int32 = MINIMUM_INITIAL_DATAGRAM_BYTESIZE)
       raise ArgumentError.new("max_datagram_size must be at least 1200") if @max_datagram_size < MINIMUM_INITIAL_DATAGRAM_BYTESIZE
     end

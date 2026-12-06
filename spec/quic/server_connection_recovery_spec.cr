@@ -348,6 +348,12 @@ describe "Mica::QUIC::ServerConnection loss recovery" do
     handshake_packets.should_not be_empty
   end
 
+  it_satisfies "QUIC-9002-7.7-pacer-burst", "refuses a congestion controller whose max_datagram_size differs from the datagrams it sends" do
+    expect_raises(ArgumentError, /1500-byte datagrams/) do
+      QUICSpec.start(congestion_controller: QUIC::NewRenoCongestionController.new(1_500))
+    end
+  end
+
   it_satisfies "QUIC-9001-4.8-transport-error-code", "closes with the transport error code a handshake failure names, PROTOCOL_VIOLATION here" do
     client = QUICSpec::FakeClient.new
     datagram = client.initial_datagram([QUIC::CryptoFrame.new(0_u64, client.client_hello)] of QUIC::Frame)

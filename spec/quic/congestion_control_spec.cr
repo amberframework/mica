@@ -158,4 +158,11 @@ describe Mica::QUIC::Pacer do
     pacer.earliest_send_time(10.seconds, 1_200, rate)
     pacer.available_bytes.should eq 12_000.0
   end
+
+  it_satisfies "QUIC-9002-7.7-pacer-burst", "limits a burst to the initial congestion window" do
+    # Ten 1,500-byte packets would be 15,000 bytes; the initial window for
+    # 1,500-byte datagrams is 14,720.
+    QUIC::Pacer.new(max_datagram_size: 1_500).burst_bytesize.should eq 14_720
+    QUIC::Pacer.new(max_datagram_size: 1_200, burst_packet_count: 20).burst_bytesize.should eq 12_000
+  end
 end

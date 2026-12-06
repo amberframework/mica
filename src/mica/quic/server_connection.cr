@@ -64,6 +64,11 @@ module Mica::QUIC
     # scaled, so the shift cannot overflow.
     private MAXIMUM_ACK_DELAY_MICROSECONDS = 1_u64 << 40
 
+    # The largest datagram this end sends. The congestion controller's
+    # max_datagram_size must equal it, so the window and the pacer's burst
+    # count in the datagrams actually sent (RFC 9002, Appendix B.2).
+    MAXIMUM_SENT_DATAGRAM_BYTESIZE = MINIMUM_INITIAL_DATAGRAM_BYTESIZE
+
     # The ack_delay_exponent this end uses (the protocol default, so it is
     # not sent as a transport parameter).
     ACK_DELAY_EXPONENT = 3
@@ -115,8 +120,9 @@ module Mica::QUIC
     # original_destination_connection_id and initial_source_connection_id,
     # RFC 9000 section 7.3) and returns the `HandshakeDriver` to use; the
     # first datagram is then processed. *congestion_controller* holds
-    # ack-eliciting packets to its window; it starts empty and is this
-    # connection's alone.
+    # ack-eliciting packets to its window; it starts empty, is this
+    # connection's alone, and its max_datagram_size must be
+    # `MAXIMUM_SENT_DATAGRAM_BYTESIZE` (otherwise `ArgumentError`).
     def initialize(first_datagram : Bytes, *, @limits : ConnectionLimits, now : Time::Span, local_connection_id : Bytes,
                    initial_keys_provider : InitialKeysProvider,
                    congestion_controller : CongestionController = NewRenoCongestionController.new,
@@ -126,6 +132,10 @@ module Mica::QUIC
       end
       unless 1 <= local_connection_id.size <= MAXIMUM_CONNECTION_ID_BYTESIZE
         raise ArgumentError.new("a server's connection ID is 1 to 20 bytes")
+      end
+      unless congestion_controller.max_datagram_size == MAXIMUM_SENT_DATAGRAM_BYTESIZE
+        raise ArgumentError.new("the congestion controller counts #{congestion_controller.max_datagram_size}-byte datagrams; " \
+                                "this connection sends #{MAXIMUM_SENT_DATAGRAM_BYTESIZE}-byte datagrams")
       end
       first_packet = PacketHeader.parse(first_datagram, short_header_connection_id_bytesize: local_connection_id.size)
       first_header = first_packet.header
@@ -139,7 +149,7 @@ module Mica::QUIC
       @created_at = now
       @last_activity_at = now
       @loss_detection = LossDetection.new(congestion_controller, max_sent_packet_records: @limits.max_sent_packet_records)
-      @pacer = Pacer.new(max_datagram_size: congestion_controller.max_datagram_size)
+      @pacer = Pacer.new(max_datagram_size: MAXIMUM_SENT_DATAGRAM_BYTESIZE)
       @list_of_spaces = EncryptionLevel.values.map do |level|
         PacketNumberSpace.new(level, max_crypto_buffer_bytes: @limits.max_crypto_buffer_bytes,
           max_ack_ranges: @limits.max_ack_ranges)
@@ -611,7 +621,7 @@ module Mica::QUIC
 
     private def maximum_datagram_bytesize : Int32
       peer_maximum = @peer_transport_parameters.try(&.max_udp_payload_size) || TransportParameters::DEFAULT_MAX_UDP_PAYLOAD_SIZE
-      Math.min(MINIMUM_INITIAL_DATAGRAM_BYTESIZE.to_u64, peer_maximum).to_i32
+      Math.min(MAXIMUM_SENT_DATAGRAM_BYTESIZE.to_u64, peer_maximum).to_i32
     end
 
     # Returns the bytes this end may still send before the client's address
