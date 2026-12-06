@@ -674,34 +674,45 @@ describe Mica::HTTP2::Connection do
 
   describe "#data_to_send" do
     context "with a block" do
-      it_satisfies "H2-API-reuse", "yields the bytes the plain call returns and reuses two outbound buffers in turn" do
-        plain = Peer.new
-        with_block = Peer.new
-        plain.frames
-        with_block.frames
-        list_of_addresses = [] of UInt64
-        3.times do |index|
-          stream_id = 1 + index * 2
-          [plain, with_block].each do |peer|
-            peer.request(stream_id)
-            peer.connection.send_headers(stream_id, C.response + [C.header("x-index", index.to_s)])
-            peer.connection.send_data(stream_id, "body".to_slice, end_stream: true)
+      it_satisfies "H2-API-reuse", "yields the bytes the plain call returns, then gives its buffer back to OutboundBin and holds none" do
+        bin = H2::OutboundBin::INSTANCE
+        # The bin is shared by every connection in the process: empty it,
+        # so it has room for the buffer given back below, and refill it
+        # afterwards. Which buffer the bin hands out next is its own
+        # business; the spec checks only what the connection holds.
+        list_of_drained = Array.new(bin.count_of_idle_buffers) { bin.take }
+        begin
+          plain = Peer.new
+          with_block = Peer.new
+          plain.frames
+          with_block.frames
+          3.times do |index|
+            stream_id = 1 + index * 2
+            [plain, with_block].each do |peer|
+              peer.request(stream_id)
+              peer.connection.send_headers(stream_id, C.response + [C.header("x-index", index.to_s)])
+              peer.connection.send_data(stream_id, "body".to_slice, end_stream: true)
+            end
+            expected = plain.connection.data_to_send
+            with_block.connection.@outbound.should_not be_nil
+            idle_before = bin.count_of_idle_buffers
+            list_of_yields = [] of Bytes
+            with_block.connection.data_to_send { |bytes| list_of_yields << bytes.dup }
+            list_of_yields.should eq [expected]
+            # At rest the connection holds no outbound buffer (the
+            # header-block buffer is only ever held inside `send_headers`),
+            # and the bin got the yielded one back.
+            with_block.connection.outbound_bytes.should eq 0
+            with_block.connection.@outbound.should be_nil
+            bin.count_of_idle_buffers.should eq idle_before + 1
           end
-          expected = plain.connection.data_to_send
-          list_of_yields = [] of Bytes
-          with_block.connection.data_to_send do |bytes|
-            list_of_yields << bytes.dup
-            list_of_addresses << bytes.to_unsafe.address
-          end
-          list_of_yields.should eq [expected]
-          with_block.connection.outbound_bytes.should eq 0
-        end
-        list_of_addresses.uniq.size.should eq 2
-        list_of_addresses[2].should eq list_of_addresses[0]
 
-        count = 0
-        with_block.connection.data_to_send { count += 1 }
-        count.should eq 0
+          count = 0
+          with_block.connection.data_to_send { count += 1 }
+          count.should eq 0
+        ensure
+          list_of_drained.each { |buffer| bin.give_back(buffer) }
+        end
       end
 
       it_satisfies "H2-API-reuse", "sends frames the block queues with the next call" do
@@ -733,24 +744,33 @@ describe Mica::HTTP2::Connection do
       end
 
       it_satisfies "H2-API-reuse", "lets go of an outbound buffer grown past RETAINED_BUFFER_BYTESIZE" do
-        peer = Peer.new
-        peer.frames
-        peer.request(1)
-        peer.frames
-        peer.connection.send_headers(1, C.response)
-        # Within the default 65,535-byte windows; the core splits it into frames.
-        large = H2::Connection::RETAINED_BUFFER_BYTESIZE + 1
-        peer.connection.send_data(1, Bytes.new(large), end_stream: true).should eq large
-        list_of_addresses = [] of UInt64
-        peer.connection.data_to_send { |bytes| list_of_addresses << bytes.to_unsafe.address }
-        {3, 5}.each do |stream_id|
-          peer.request(stream_id)
-          peer.connection.send_headers(stream_id, C.response, end_stream: true)
-          peer.connection.data_to_send { |bytes| list_of_addresses << bytes.to_unsafe.address }
+        bin = H2::OutboundBin::INSTANCE
+        # Emptied so the bin has room for every buffer given back; refilled
+        # afterwards.
+        list_of_drained = Array.new(bin.count_of_idle_buffers) { bin.take }
+        begin
+          peer = Peer.new
+          peer.frames
+          peer.request(1)
+          peer.frames
+          peer.connection.send_headers(1, C.response)
+          # Within the default 65,535-byte windows; the core splits it into frames.
+          large = H2::Connection::RETAINED_BUFFER_BYTESIZE + 1
+          peer.connection.send_data(1, Bytes.new(large), end_stream: true).should eq large
+          idle_before = bin.count_of_idle_buffers
+          peer.connection.data_to_send { }
+          # The large buffer went to the collector, not to the bin.
+          bin.count_of_idle_buffers.should eq idle_before
+          peer.connection.@outbound.should be_nil
+          peer.request(3)
+          peer.connection.send_headers(3, C.response, end_stream: true)
+          idle_before = bin.count_of_idle_buffers
+          peer.connection.data_to_send { }
+          # A small one goes back to the bin.
+          bin.count_of_idle_buffers.should eq idle_before + 1
+        ensure
+          list_of_drained.each { |buffer| bin.give_back(buffer) }
         end
-        # The buffer of the large write would come back third if it were kept.
-        list_of_addresses.size.should eq 3
-        list_of_addresses[2].should_not eq list_of_addresses[0]
       end
 
       it_satisfies "H2-API-reuse", "keeps at most MAX_RETAINED_BYTESIZE of buffers once a burst is sent" do
@@ -778,7 +798,7 @@ describe Mica::HTTP2::Connection do
         peer.connection.retained_bytesize.should be <= H2::Connection::RETAINED_BUFFER_BYTESIZE
       end
 
-      it_satisfies "H2-API-reuse", "keeps at most MAX_RETAINED_BYTESIZE when every kept buffer and both event lists are full, also while a full-size frame arrives" do
+      it_satisfies "H2-API-reuse", "keeps at most MAX_RETAINED_BYTESIZE when both event lists are full, also while a full-size frame arrives" do
         peer = Peer.new
         peer.frames
         # Reads of 64 events (32 requests, each RequestReceived and
@@ -801,13 +821,14 @@ describe Mica::HTTP2::Connection do
           peer.connection.data_to_send { }
         end
         # Two flushes of about 4 KB (header values differ, so neither is
-        # sent as an index), so both outbound buffers and the header block
-        # buffer grow to RETAINED_BUFFER_BYTESIZE.
+        # sent as an index): the outbound and header-block buffers they
+        # grow go back to OutboundBin, so the connection keeps neither.
         list_of_open_streams.zip({'y', 'z'}) do |stream_id, filler|
           peer.connection.send_headers(stream_id, C.response + [C.header("x-large", filler.to_s * 3_000)])
           peer.connection.send_data(stream_id, Bytes.new(1_000), end_stream: true)
           peer.connection.data_to_send { }
         end
+        peer.connection.@outbound.should be_nil
         peer.connection.retained_bytesize.should be <= H2::Connection::MAX_RETAINED_BYTESIZE
         # A full-size frame still arriving, one byte short: the parser
         # holds that whole frame, and the bound still holds.
@@ -815,6 +836,11 @@ describe Mica::HTTP2::Connection do
         peer.connection.receive_data(pending[0, pending.size - 1].dup) { }
         peer.connection.@parser.retained_bytesize.should eq H2::FRAME_HEADER_SIZE + H2::DEFAULT_MAX_FRAME_SIZE
         peer.connection.retained_bytesize.should be <= H2::Connection::MAX_RETAINED_BYTESIZE
+        # The arithmetic in the constant\x27s comment: two event lists of 64
+        # 48-byte events and one 16,393-byte frame.
+        {% if flag?(:bits64) %}
+          H2::Connection::MAX_RETAINED_BYTESIZE.should eq 22_537
+        {% end %}
       end
     end
   end

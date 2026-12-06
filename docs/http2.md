@@ -139,27 +139,29 @@ end
 - **Block forms that reuse buffers.** `receive_data(bytes) { |event| ... }`
   yields the events in order instead of returning a new list, and
   `data_to_send { |bytes| ... }` yields the queued bytes (it does not
-  yield when nothing is queued) and then clears that buffer for reuse, so
-  the slice is valid only inside the block: write or copy it there. The
-  core keeps two outbound buffers, so frames the block queues (it may
-  call back into the connection) come out of the next call. A buffer
-  that grew past `Connection::RETAINED_BUFFER_BYTESIZE` (4 KiB), or an
-  event list with room for more than `Connection::RETAINED_EVENT_COUNT`
-  (64) events, is let go after use. A connection keeps up to three
-  buffers of at most `RETAINED_BUFFER_BYTESIZE` each, two event lists
-  of at most `RETAINED_EVENT_COUNT` events each, and the frame parser's
-  buffer between calls. The core parses each read where it lies, so the
-  parser keeps no buffer while reads hold whole frames; while a frame
-  arrives in pieces it keeps that one frame, at most 16,393 bytes with
-  the default SETTINGS_MAX_FRAME_SIZE (16,384, every preset's), and lets
-  a buffer past `FrameParser::RETAINED_BUFFER_BYTESIZE` (4 KiB) go once
-  the frame is parsed. A connection therefore holds at most
-  `Connection::MAX_RETAINED_BYTESIZE` (34,825 bytes, 34 KiB) of them
-  between calls, however large a burst it sent or read before; limits
-  that allow larger frames raise the parser's share to one frame of
-  their size. A server that answers one small
-  request per read makes no new event list and no new outbound buffer
-  per request.
+  yield when nothing is queued) and then gives that buffer back for
+  reuse, so the slice is valid only inside the block: write or copy it
+  there. Frames the block queues (it may call back into the connection)
+  go to another buffer and come out of the next call. Outbound and
+  header-block buffers come from `HTTP2::OutboundBin`, which every
+  connection in the process shares: a connection takes one when it
+  queues its first frame after a write and gives it back once
+  `data_to_send` with a block has yielded it, so a connection at rest
+  holds none. The bin keeps at most `OutboundBin::MAX_IDLE_BUFFERS` (64)
+  idle buffers of at most `Connection::RETAINED_BUFFER_BYTESIZE` (4 KiB)
+  each; a larger one goes to the collector. An event list with room for
+  more than `Connection::RETAINED_EVENT_COUNT` (64) events is let go
+  after use. The core parses each read where it lies, so the parser
+  keeps no buffer while reads hold whole frames; while a frame arrives in
+  pieces it keeps that one frame, at most 16,393 bytes with the default
+  SETTINGS_MAX_FRAME_SIZE (16,384, every preset's), sized to that frame,
+  and lets it go once the frame is parsed. A connection at rest therefore
+  holds at most `Connection::MAX_RETAINED_BYTESIZE` (22,537 bytes, 22 KiB:
+  two event lists and the one frame still arriving) of reused storage,
+  however large a burst it sent or read before; limits that allow larger
+  frames raise the parser's share to one frame of their size. A server
+  that answers one small request per read makes no new event list and no
+  new outbound buffer per request.
 - **Events** (structs under `Mica::HTTP2::Event`): `RequestReceived`,
   `ResponseReceived` and `InformationalResponseReceived` (client side),
   `DataReceived`, `TrailersReceived`, `StreamEnded` (the peer half-closed
