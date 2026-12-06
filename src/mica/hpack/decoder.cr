@@ -12,6 +12,14 @@ module Mica::HPACK
   #
   # WARNING: A decoder is not concurrency-safe; one fiber owns it.
   class Decoder
+    # How many literal fields not added to a table (`#recent_literal`) the
+    # decoder keeps, and the longest value it keeps one for.
+    RECENT_LITERAL_COUNT     =   8
+    RECENT_LITERAL_MAX_BYTES = 256
+
+    # The largest Huffman scratch buffer a decoder keeps between strings.
+    HUFFMAN_SCRATCH_MAX_BYTES = 4_096
+
     # The limits this decoder enforces.
     getter limits : DecodeLimits
 
@@ -27,6 +35,17 @@ module Mica::HPACK
     # Set when the advertised maximum dropped below the table's capacity:
     # the next block must start with a size update (RFC 7541, section 4.2).
     @size_update_required = false
+    # The literal fields without indexing this decoder made lately, checked
+    # well-formed (`Header#known_well_formed?`), in a ring the next new one
+    # overwrites. A client that never indexes a field (h2load and many
+    # libraries send `:path` and `content-length` so) repeats it with every
+    # request; a repeat shares the field made before instead of making new
+    # Strings and scanning them again. Never-indexed fields are not kept.
+    @list_of_recent_literals = [] of Header
+    @next_recent_literal_slot = 0
+    # Where a Huffman-coded string is decoded before it becomes a String of
+    # its exact size; grown as needed, up to `HUFFMAN_SCRATCH_MAX_BYTES`.
+    @huffman_scratch = Bytes.empty
 
     # *max_table_size* is the table size both sides start with: the
     # protocol default, or a size agreed before the first block.
@@ -128,9 +147,11 @@ module Mica::HPACK
           @size_update_required = false if size <= @max_table_size
           charge(position - start, start)
           next
-        else
+        elsif first >= 0x10
           header, position = read_literal(block, position, 4, start)
-          header = header.copy_with(never_indexed: true) if first >= 0x10
+          header = header.copy_with(never_indexed: true)
+        else
+          header, position = read_literal_without_indexing(block, position, start)
         end
         if @size_update_required
           raise TableSizeError.new("Expected a dynamic table size update at the start of the block",
@@ -185,8 +206,60 @@ module Mica::HPACK
       {Header.new(name, value), position}
     end
 
+    # Reads a literal field without indexing (RFC 7541, section 6.2.2):
+    # the same field as one made lately when its name and value repeat
+    # (see `@list_of_recent_literals`), otherwise a new field, checked and
+    # kept for the next repeat when it is short and well-formed. Charges
+    # the work `#read_literal` charges.
+    private def read_literal_without_indexing(block : Bytes, position : Int32, start : Int32) : {Header, Int32}
+      index, position = PrefixInteger.decode(block, position, 4)
+      if index == 0
+        name, position = read_string(block, position)
+      else
+        name = lookup(index, start).name
+      end
+      value_bytes, position = read_string_bytes(block, position)
+      charge(position - start + name.bytesize + value_bytes.size, start)
+      if recent = recent_literal(name, value_bytes)
+        return {recent, position}
+      end
+      header = Header.new(name, String.new(value_bytes))
+      return {header, position} if value_bytes.size > RECENT_LITERAL_MAX_BYTES
+      header = header.with_syntax_checked
+      keep_recent_literal(header) if header.known_well_formed?
+      {header, position}
+    end
+
+    # Returns the kept literal field with *name* and a value of
+    # *value_bytes*, or nil.
+    private def recent_literal(name : String, value_bytes : Bytes) : Header?
+      @list_of_recent_literals.each do |header|
+        next unless header.value.bytesize == value_bytes.size
+        next unless header.name.same?(name) || header.name == name
+        return header if header.value.to_slice == value_bytes
+      end
+      nil
+    end
+
+    private def keep_recent_literal(header : Header) : Nil
+      if @list_of_recent_literals.size < RECENT_LITERAL_COUNT
+        @list_of_recent_literals << header
+      else
+        @list_of_recent_literals[@next_recent_literal_slot] = header
+        @next_recent_literal_slot = (@next_recent_literal_slot + 1) % RECENT_LITERAL_COUNT
+      end
+    end
+
     # Reads a string literal (RFC 7541, section 5.2).
     private def read_string(block : Bytes, position : Int32) : {String, Int32}
+      bytes, position = read_string_bytes(block, position)
+      {String.new(bytes), position}
+    end
+
+    # Reads a string literal (RFC 7541, section 5.2) and returns its
+    # decoded bytes, which stay valid until the next read: a raw string
+    # lies in *block*, a Huffman-coded one in the decoder's scratch buffer.
+    private def read_string_bytes(block : Bytes, position : Int32) : {Bytes, Int32}
       if position >= block.size
         raise TruncatedBlockError.new("Header block ends before a string", Core::Position.new(position.to_i64))
       end
@@ -199,19 +272,22 @@ module Mica::HPACK
       end
       raw = block[position, length.to_i32]
       position += length.to_i32
-      return {String.new(raw), position} unless huffman
+      return {raw, position} unless huffman
       charge(raw.size * 2, start)
+      # The shortest Huffman code is 5 bits.
       capacity = raw.size * 8 // 5
-      failed = false
-      text = String.new(capacity) do |buffer|
-        written = Huffman.decode(raw, buffer)
-        failed = written < 0
-        {failed ? 0 : written, 0}
+      scratch = @huffman_scratch
+      if scratch.size < capacity
+        scratch = Bytes.new(Math.max(capacity, 64))
+        # A string longer than the kept scratch allows decodes into a
+        # buffer of its own, which the collector takes back.
+        @huffman_scratch = scratch if capacity <= HUFFMAN_SCRATCH_MAX_BYTES
       end
-      if failed
+      written = Huffman.decode(raw, scratch.to_unsafe)
+      if written < 0
         raise HuffmanError.new("Huffman string contains EOS or invalid padding", Core::Position.new(start.to_i64))
       end
-      {text, position}
+      {scratch[0, written], position}
     end
   end
 end

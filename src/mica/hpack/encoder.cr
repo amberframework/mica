@@ -27,6 +27,14 @@ module Mica::HPACK
     # encoder is given others: credentials and cookies.
     NEVER_INDEXED_NAMES = {"authorization", "cookie", "proxy-authorization", "set-cookie"}
 
+    # How many fields the encoder sent lately as an index it remembers
+    # (`#recent_field_index`).
+    RECENT_FIELD_COUNT = 8
+
+    # A field sent as an index: its static index, or 0 and the insertion
+    # number of its dynamic entry.
+    private record RecentField, name : String, value : String, static_index : Int32, insertion : Int64
+
     # Whether strings are Huffman-coded when that is shorter.
     getter? huffman : Bool
 
@@ -39,6 +47,12 @@ module Mica::HPACK
     @name_insertions = {} of String => Int64
     # Size updates to send at the start of the next block.
     @pending_size_updates = [] of Int32
+    # The fields sent lately as an index, in a ring the next one
+    # overwrites. A server repeats the same few response fields (`:status`
+    # 200, a content type) with every response; finding one here compares
+    # a few bytes instead of hashing its name and value into two tables.
+    @list_of_recent_fields = [] of RecentField
+    @next_recent_field_slot = 0
 
     # *max_table_size* is the peer's SETTINGS_HEADER_TABLE_SIZE (4,096
     # until its first SETTINGS frame says otherwise). Names in
@@ -94,7 +108,7 @@ module Mica::HPACK
     private def encode_field(header : Header, output : IO) : Nil
       never_indexed = header.never_indexed? || @never_indexed_names.includes?(header.name)
       unless never_indexed
-        if index = field_index(header)
+        if index = recent_field_index(header) || field_index(header)
           PrefixInteger.encode(output, 0x80_u8, 7, index.to_i64)
           return
         end
@@ -107,6 +121,7 @@ module Mica::HPACK
         @table.add(header) { |evicted, insertion| forget(evicted, insertion) }
         @field_insertions[{header.name, header.value}] = @table.insertions
         @name_insertions[header.name] = @table.insertions
+        remember_field(header, 0, @table.insertions)
       else
         write_literal(output, 0x00_u8, 4, name_index, header)
       end
@@ -114,10 +129,39 @@ module Mica::HPACK
 
     private def field_index(header : Header) : Int32?
       if index = StaticTable::FIELD_INDEX[{header.name, header.value}]?
+        remember_field(header, index, 0_i64)
         return index
       end
       if insertion = @field_insertions[{header.name, header.value}]?
+        remember_field(header, 0, insertion)
         dynamic_index(insertion)
+      end
+    end
+
+    # Returns the index of *header* when it is among the fields sent lately
+    # and, for a dynamic entry, still in the table; otherwise nil, and the
+    # tables decide (`#field_index`).
+    private def recent_field_index(header : Header) : Int32?
+      name = header.name
+      value = header.value
+      @list_of_recent_fields.each do |field|
+        next unless field.value.bytesize == value.bytesize
+        next unless field.name.same?(name) || field.name == name
+        next unless field.value.same?(value) || field.value == value
+        return field.static_index if field.static_index > 0
+        # Entries still in the table are the newest `length` insertions.
+        return dynamic_index(field.insertion) if field.insertion > @table.insertions - @table.length
+      end
+      nil
+    end
+
+    private def remember_field(header : Header, static_index : Int32, insertion : Int64) : Nil
+      field = RecentField.new(header.name, header.value, static_index, insertion)
+      if @list_of_recent_fields.size < RECENT_FIELD_COUNT
+        @list_of_recent_fields << field
+      else
+        @list_of_recent_fields[@next_recent_field_slot] = field
+        @next_recent_field_slot = (@next_recent_field_slot + 1) % RECENT_FIELD_COUNT
       end
     end
 
