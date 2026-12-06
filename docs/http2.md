@@ -140,7 +140,12 @@ end
   yields the events in order instead of returning a new list, and
   `data_to_send { |bytes| ... }` yields the queued bytes (it does not
   yield when nothing is queued) and then clears that buffer for reuse, so
-  the slice is valid only inside the block: write or copy it there. The
+  the slice is valid only inside the block: write or copy it there. In
+  the block form of `receive_data` a `DataReceived` whose DATA frame lay
+  whole in *bytes* lends its payload: `#data` views *bytes* and is valid
+  only while the caller leaves them unchanged, so copy it before reusing
+  the read buffer if you keep it (a frame that arrived in pieces, and
+  every event of the form without a block, carries its own copy). The
   core keeps two outbound buffers, so frames the block queues (it may
   call back into the connection) come out of the next call. A buffer
   that grew past `Connection::RETAINED_BUFFER_BYTESIZE` (4 KiB), or an

@@ -62,9 +62,24 @@ module Mica::HTTP2
     # decode or copy it first. The connection core, which decodes each
     # block (or copies a partial one) before it feeds more bytes, lends;
     # every other caller gets copies.
-    def initialize(*, @limits : FrameLimits, expect_preface : Bool, @lends_field_blocks : Bool = false)
+    #
+    # With *lends_data_payloads* the payload of a DATA frame parsed from a
+    # chunk `#feed_in_place` lends is a view of that chunk instead of a
+    # copy: it stays valid as long as the caller leaves the chunk unchanged,
+    # after the block too. A DATA frame completed from the parser's own
+    # buffer (one that arrived in pieces, or through `#feed`) still gets a
+    # copy, since that buffer is reused. The connection core turns it on
+    # for the block form of `Connection#receive_data` only (see
+    # `#lends_data_payloads=`).
+    def initialize(*, @limits : FrameLimits, expect_preface : Bool, @lends_field_blocks : Bool = false,
+                   @lends_data_payloads : Bool = false)
       @preface_left = expect_preface ? PREFACE.size : 0
     end
+
+    # Whether the payload of a DATA frame parsed from a lent chunk views
+    # that chunk (see `.new`); set it to change that for the frames parsed
+    # from then on.
+    property? lends_data_payloads : Bool
 
     # Returns true once the client preface has arrived (always true for a
     # parser that does not expect one).
@@ -399,7 +414,7 @@ module Mica::HTTP2
     private def parse_data(flags : UInt8, stream_id : UInt32, payload : Bytes) : Frame
       require_stream(FrameType::Data, stream_id)
       content, padding = unpad(FrameType::Data, flags, payload, 0)
-      DataFrame.new(stream_id, content.dup, end_stream: flags & Flags::END_STREAM != 0, padding: padding)
+      DataFrame.new(stream_id, data_payload_of(content), end_stream: flags & Flags::END_STREAM != 0, padding: padding)
     end
 
     private def parse_headers(flags : UInt8, stream_id : UInt32, payload : Bytes) : Frame
@@ -539,6 +554,13 @@ module Mica::HTTP2
       end_headers = flags & Flags::END_HEADERS != 0
       @open_block_stream = nil if end_headers
       ContinuationFrame.new(stream_id, field_block_of(payload), end_headers: end_headers)
+    end
+
+    # Returns *bytes* itself when this parser lends DATA payloads and
+    # *bytes* lie in the chunk `#feed_in_place` lends, otherwise a copy the
+    # frame owns.
+    private def data_payload_of(bytes : Bytes) : Bytes
+      @lends_data_payloads && @is_lending_input ? bytes : bytes.dup
     end
 
     # Returns *bytes* itself when this parser lends field blocks, otherwise

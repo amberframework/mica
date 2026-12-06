@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+The block form of `Mica::HTTP2::Connection#receive_data` lends DATA
+payloads instead of copying each one, so a connection that receives
+whole DATA frames in its reads (a WebSocket over HTTP/2, an upload in
+full-size reads) allocates nothing per DATA frame in the core.
+
+- **Contract change.** A `HTTP2::DataReceived` yielded by
+  `receive_data(bytes) { ... }` whose DATA frame lay whole in *bytes* has
+  a `#data` that views *bytes*: it is valid only while the caller leaves
+  *bytes* unchanged. A receiver that keeps it past its next read into that
+  buffer copies it first. A DATA frame that arrived in pieces still gets a
+  copy of its own, and `receive_data(bytes)` without a block still gives
+  every `DataReceived` its own copy. 0.6.0 documented `#data` as the
+  event's own copy in both forms; a receiver of the block form that keeps
+  payloads past its next read must now copy them.
+- `HTTP2::FrameParser.new` takes `lends_data_payloads:` (off by default),
+  and `#lends_data_payloads?` / `#lends_data_payloads=` read and change it:
+  with it on, the payload of a DATA frame parsed from a chunk
+  `#feed_in_place` lends is a view of that chunk. Frames completed from the
+  parser's own buffer, and every frame fed through `#feed`, still get
+  copies.
+
 ## 0.7.0 (2026-12-05)
 
 `Mica::HTTP2::Connection` parses each read where it lies instead of
