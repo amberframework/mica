@@ -28,7 +28,9 @@
 # the file. A mutant is killed when an example fails or the run passes its
 # deadline (a spec that spins), survives when every example passes, and is
 # stillborn when it does not compile. Survivors need a spec or a written
-# reason; stillborn mutants count for nothing.
+# reason; stillborn mutants count for nothing. --only reruns chosen mutants
+# (survivors, after new specs) by the numbers the full list gave them, as
+# long as the mutated files have not changed since.
 require "fileutils"
 require "optparse"
 
@@ -212,6 +214,7 @@ timeout_seconds = 180
 output_path = "tmp/mutation_sweep/results.txt"
 work_directory = "tmp/mutation_sweep"
 only_list = false
+list_of_only_identifiers = nil
 OptionParser.new do |parser|
   parser.on("--base REV") { |value| base = value }
   parser.on("--file PATH") { |value| list_of_whole_files << value }
@@ -222,11 +225,13 @@ OptionParser.new do |parser|
   parser.on("--output PATH") { |value| output_path = value }
   parser.on("--work-directory PATH") { |value| work_directory = value }
   parser.on("--list", "print the mutants and stop") { only_list = true }
+  parser.on("--only IDS", "run only these mutants (M0001,M0002), as numbered by the full list") { |value| list_of_only_identifiers = value.split(",") }
 end.parse!
 abort "--changed-lines needs --base" if !list_of_changed_files.empty? && base.nil?
 abort "give at least one --spec" if list_of_spec_paths.empty?
 
 list_of_mutants = MutationSweep.list_of_mutants(list_of_whole_files, list_of_changed_files, base)
+list_of_mutants.select! { |mutant| list_of_only_identifiers.include?(mutant.identifier) } if list_of_only_identifiers
 if only_list
   list_of_mutants.each { |mutant| puts "#{mutant.identifier} #{mutant.path}:#{mutant.line_number} #{mutant.operator}" }
   puts "#{list_of_mutants.size} mutants"
@@ -285,7 +290,7 @@ list_of_threads = list_of_lane_directories.map do |lane_directory|
   end
 end
 list_of_threads.each(&:join)
-counts = list_of_verdicts.values.tally
+counts = list_of_verdicts.values.group_by(&:itself).transform_values(&:size)
 results.puts "# Totals: #{list_of_mutants.size} mutants; killed #{counts.fetch("KILLED", 0)}, " \
              "survived #{counts.fetch("SURVIVED", 0)}, stillborn #{counts.fetch("STILLBORN", 0)}; " \
              "#{(Time.now - started_at).round} s"
