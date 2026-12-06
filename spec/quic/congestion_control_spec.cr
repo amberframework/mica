@@ -95,6 +95,16 @@ describe Mica::QUIC::NewRenoCongestionController do
     controller.bytes_acknowledged_toward_window_growth.should eq 0
   end
 
+  it_satisfies "QUIC-9002-7.3.2-recovery", "ignores a lost packet that was not in flight: no bytes leave flight and no congestion event starts" do
+    controller = QUIC::NewRenoCongestionController.new
+    controller.on_packet_sent(sent_packet(0, 0.seconds))
+    controller.on_packets_lost([sent_packet(1, 10.milliseconds, in_flight: false)], 1.second)
+    controller.bytes_in_flight.should eq 1_200
+    controller.congestion_window.should eq 12_000
+    controller.congestion_recovery_started_at.should be_nil
+    controller.has_a_recovery_packet_allowance?.should be_false
+  end
+
   it_satisfies "QUIC-9002-7.3.2-recovery-allowance", "allows one packet only from entering recovery until it is spent, the recovery period ends, or persistent congestion" do
     controller = QUIC::NewRenoCongestionController.new
     controller.has_a_recovery_packet_allowance?.should be_false

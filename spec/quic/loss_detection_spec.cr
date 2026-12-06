@@ -80,7 +80,7 @@ describe Mica::QUIC::LossDetection do
     detection = new_loss_detection
     detection.record_packet_sent(Level::Initial, sent_packet(0, 0.seconds))
     detection.record_packet_sent(Level::Handshake, sent_packet(0, 100.milliseconds))
-    # Nothing in flight in Application Data is not armed before confirmation.
+    # Application Data's PTO is not armed before confirmation.
     detection.record_packet_sent(Level::Application, sent_packet(0, 50.milliseconds))
     detection.loss_detection_deadline(does_the_amplification_limit_block_sending: false).should eq 999.milliseconds
     # RFC 9002, section 6.2.2.1: no PTO while the amplification limit blocks.
@@ -115,6 +115,41 @@ describe Mica::QUIC::LossDetection do
     detection.probe_timeout_count.should eq 1
   end
 
+  it_satisfies "QUIC-9002-5.1-rtt-sample", "takes no RTT sample from an ACK frame that newly acknowledges no ack-eliciting packet" do
+    detection = new_loss_detection
+    detection.record_packet_sent(Level::Handshake, sent_packet(0, 0.seconds))
+    detection.record_packet_sent(Level::Handshake, sent_packet(1, 10.milliseconds, ack_eliciting: false))
+    # The largest acknowledged, packet 1, is newly acknowledged but carried
+    # only ACK frames.
+    result = detection.process_acknowledgment(Level::Handshake, ack_of({1, 1}), 0.seconds, 100.milliseconds)
+    result.list_of_newly_acknowledged_packets.map(&.packet_number).should eq [1_u64]
+    detection.round_trip_time_estimator.has_a_sample?.should be_false
+    detection.round_trip_time_estimator.latest_round_trip_time.should eq Time::Span.zero
+  end
+
+  it_satisfies "QUIC-9002-5.1-rtt-sample", "takes no RTT sample from an ACK frame whose largest acknowledged packet was acknowledged before" do
+    detection = new_loss_detection
+    detection.record_packet_sent(Level::Handshake, sent_packet(0, 0.seconds))
+    detection.record_packet_sent(Level::Handshake, sent_packet(1, 0.seconds))
+    detection.process_acknowledgment(Level::Handshake, ack_of({1, 1}), 0.seconds, 100.milliseconds)
+    detection.round_trip_time_estimator.latest_round_trip_time.should eq 100.milliseconds
+    # Packet 0 is newly acknowledged and ack-eliciting, but the frame's
+    # largest acknowledged, packet 1, is not newly acknowledged.
+    result = detection.process_acknowledgment(Level::Handshake, ack_of({0, 1}), 0.seconds, 300.milliseconds)
+    result.list_of_newly_acknowledged_packets.map(&.packet_number).should eq [0_u64]
+    detection.round_trip_time_estimator.latest_round_trip_time.should eq 100.milliseconds
+    detection.round_trip_time_estimator.smoothed_round_trip_time.should eq 100.milliseconds
+  end
+
+  it_satisfies "QUIC-9002-6.2.1-pto-duration", "times the PTO from the last ack-eliciting packet, not a later padded packet without ack-eliciting frames" do
+    detection = new_loss_detection
+    detection.record_packet_sent(Level::Handshake, sent_packet(0, 0.seconds))
+    # In flight (it carries PADDING) but not ack-eliciting.
+    detection.record_packet_sent(Level::Handshake, sent_packet(1, 500.milliseconds, ack_eliciting: false, in_flight: true))
+    detection.congestion_controller.bytes_in_flight.should eq 2_400
+    detection.loss_detection_deadline(does_the_amplification_limit_block_sending: false).should eq 999.milliseconds
+  end
+
   it_satisfies "QUIC-9002-5.3-ack-delay", "ignores the ACK Delay of Initial acknowledgments and uses it for Handshake ones" do
     {Level::Initial => 112_500.microseconds, Level::Handshake => 107_500.microseconds}.each do |level, expected_smoothed|
       detection = new_loss_detection
@@ -141,6 +176,21 @@ describe Mica::QUIC::LossDetection do
     detection.list_of_unacknowledged_packets(Level::Initial).should be_empty
     detection.probe_timeout_count.should eq 0
     detection.loss_detection_deadline(does_the_amplification_limit_block_sending: false).should eq 999.milliseconds
+  end
+
+  it_satisfies "QUIC-9002-6.4-discard-space", "resets the loss timer of a discarded space, so the deadline falls back to the PTO of the spaces left" do
+    detection = new_loss_detection
+    detection.record_packet_sent(Level::Initial, sent_packet(0, 0.seconds))
+    detection.record_packet_sent(Level::Initial, sent_packet(1, 0.seconds))
+    detection.record_packet_sent(Level::Handshake, sent_packet(0, 50.milliseconds))
+    # Packet 1 acknowledged at 100 ms: packet 0 is lost 9/8 * 100 ms after
+    # it was sent, so Initial's loss timer is armed for 112.5 ms.
+    detection.process_acknowledgment(Level::Initial, ack_of({1, 1}), 0.seconds, 100.milliseconds)
+    detection.loss_detection_deadline(does_the_amplification_limit_block_sending: false).should eq 112_500.microseconds
+    detection.discard_packet_number_space(Level::Initial)
+    # Handshake's PTO: 50 ms + 100 ms + 4 * 50 ms.
+    detection.loss_detection_deadline(does_the_amplification_limit_block_sending: false).should eq 350.milliseconds
+    detection.handle_loss_detection_timeout(112_500.microseconds, does_the_amplification_limit_block_sending: false).should be_nil
   end
 
   it_satisfies "QUIC-MICA-sent-packet-records", "bounds sent-packet records per space, forgetting ack-only records first" do
@@ -249,5 +299,19 @@ describe Mica::QUIC::LossDetection do
     detection.process_acknowledgment(Level::Application, ack_of({0, 1}, ecn_counts: QUIC::EcnCounts.new(0_u64, 1_u64, 0_u64)), 0.seconds, 10.milliseconds)
     detection.ecn_counts(Level::Application).should eq QUIC::EcnCounts.new(0_u64, 1_u64, 0_u64)
     detection.ecn_validation_outcome.should eq QUIC::EcnValidationOutcome::Failed
+  end
+  it_satisfies "QUIC-9000-13.4.2.1-reordered-ack-ecn", "records a reordered ACK frame's first ECN counts without failing validation" do
+    detection = new_loss_detection
+    2.times { |packet_number| detection.record_packet_sent(Level::Handshake, sent_packet(packet_number, 0.seconds)) }
+    # The first ACK frame raises the largest acknowledged and carries no
+    # ECN counts.
+    detection.process_acknowledgment(Level::Handshake, ack_of({1, 1}), 0.seconds, 10.milliseconds)
+    detection.ecn_counts(Level::Handshake).should be_nil
+    # A reordered ACK frame, the first with counts, has an ECT(0) count
+    # that would fail validation had it raised the largest acknowledged.
+    reordered_counts = QUIC::EcnCounts.new(1_u64, 0_u64, 0_u64)
+    detection.process_acknowledgment(Level::Handshake, ack_of({0, 0}, ecn_counts: reordered_counts), 0.seconds, 11.milliseconds)
+    detection.ecn_counts(Level::Handshake).should eq reordered_counts
+    detection.ecn_validation_outcome.should eq QUIC::EcnValidationOutcome::NotMarking
   end
 end

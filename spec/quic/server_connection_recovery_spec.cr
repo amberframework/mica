@@ -239,6 +239,38 @@ describe "Mica::QUIC::ServerConnection loss recovery" do
     controller.bytes_in_flight.should be <= controller.congestion_window
   end
 
+  it_satisfies "QUIC-9002-6.2.4-probe-allowance-ends", "ends a PTO's probe allowance with its send opportunity, though a probe it allowed found nothing to send" do
+    # A 12,052-byte certificate: ten datagrams fill the 12,000-byte window
+    # and about 640 bytes of CRYPTO data wait.
+    client, connection, _ = start_with_validated_address(certificate_bytesize: 12_052)
+    controller = connection.congestion_controller
+    controller.can_send?(1_200).should be_false
+    # Packets 1 to 3 acknowledged and packet 0 lost by the packet threshold:
+    # recovery begins at 300 ms and its one packet carries packet 0's data.
+    connection.receive_datagram(handshake_datagram(client, [ack_of_handshake({1, 3})] of QUIC::Frame), 300.milliseconds)
+    controller.congestion_window.should eq 6_000
+    QUICSpec.datagrams(connection, 300.milliseconds).size.should eq 1
+    controller.has_a_recovery_packet_allowance?.should be_false
+    # The PTO allows two probes; the waiting data fits in the first, so
+    # the second finds nothing ack-eliciting to send.
+    deadline = connection.next_deadline.should_not be_nil
+    connection.handle_deadline(deadline)
+    connection.probe_timeout_count.should eq 1
+    probes = open_all(client, QUICSpec.datagrams(connection, deadline))
+    probes.size.should eq 1
+    probes.first.list_of_frames.any?(QUIC::CryptoFrame).should be_true
+    # Packet 7 acknowledged: packet 4, sent before recovery began, is lost
+    # with no new congestion event, and its CRYPTO data waits again.
+    acknowledged_at = deadline + 10.milliseconds
+    connection.receive_datagram(handshake_datagram(client, [ack_of_handshake({7, 7})] of QUIC::Frame), acknowledged_at)
+    controller.congestion_window.should eq 6_000
+    controller.can_send?(1_200).should be_false
+    in_flight_before = controller.bytes_in_flight
+    # The window is full and the probes are over: nothing goes.
+    QUICSpec.datagrams(connection, acknowledged_at).should be_empty
+    controller.bytes_in_flight.should eq in_flight_before
+  end
+
   it_satisfies "QUIC-9002-7.8-application-limited", "marks itself application limited only when no data waits and the window has room for another datagram" do
     # A 1,500-byte certificate: everything is sent and the window has room.
     _, small_connection, _ = start_with_validated_address(certificate_bytesize: 1_500)
