@@ -39,5 +39,6 @@ describe Mica::QUIC::PacketNumberSpace do
     space.forget_acknowledged_crypto_range(500_u64, 40)
     space.forget_acknowledged_crypto_range(860_u64, 40)
     take_all_crypto_ranges(space).should eq [{0_u64, 100}, {540_u64, 60}, {800_u64, 60}]
+    space.has_crypto_data_to_resend?.should be_false
   end
 end
