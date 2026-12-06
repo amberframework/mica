@@ -287,7 +287,7 @@ module Mica::QUIC
       if idle_timeout = effective_idle_timeout
         list_of_deadlines << @last_activity_at + idle_timeout
       end
-      if loss_detection_deadline = @loss_detection.loss_detection_deadline(is_amplification_blocked: amplification_blocked?)
+      if loss_detection_deadline = @loss_detection.loss_detection_deadline(does_the_amplification_limit_block_sending: amplification_blocked?)
         list_of_deadlines << loss_detection_deadline
       end
       if pacing_deadline = next_pacing_deadline
@@ -340,9 +340,10 @@ module Mica::QUIC
     # RFC 9002, Appendix A.9, with section 6.2.2.1's rule that no PTO is
     # armed while the anti-amplification limit blocks sending.
     private def run_loss_detection_timer(now : Time::Span) : Nil
-      expired_timer = @loss_detection.handle_loss_detection_timeout(now, is_amplification_blocked: amplification_blocked?)
+      expired_timer = @loss_detection.handle_loss_detection_timeout(now,
+        does_the_amplification_limit_block_sending: amplification_blocked?)
       return unless expired_timer
-      if expired_timer.probe_timeout?
+      if expired_timer.has_the_probe_timeout_expired?
         prepare_probe_packets(expired_timer.level)
       else
         requeue_frames_of_lost_packets(expired_timer.level, expired_timer.list_of_lost_packets)
@@ -521,7 +522,7 @@ module Mica::QUIC
           collect_handshake_output
         end
       elsif frame.is_a?(AckFrame)
-        space.process_ack_frame(frame)
+        space.verify_only_sent_packets_are_acknowledged(frame)
         acknowledgment_result = @loss_detection.process_acknowledgment(level, frame, decoded_ack_delay(frame), now)
         forget_frames_of_acknowledged_packets(level, acknowledgment_result.list_of_newly_acknowledged_packets)
         requeue_frames_of_lost_packets(level, acknowledgment_result.list_of_lost_packets)
@@ -660,7 +661,8 @@ module Mica::QUIC
         # goes out only when the budget has room for that.
         next if level.initial? && budget < MINIMUM_INITIAL_DATAGRAM_BYTESIZE
         packet_number = space.next_packet_number
-        packet_number_bytesize = PacketNumber.bytesize_to_send(packet_number, space.largest_acknowledged_by_peer)
+        packet_number_bytesize = PacketNumber.bytesize_to_send(packet_number,
+          @loss_detection.largest_acknowledged_packet_number(level))
         overhead = packet_overhead_bytesize(level, packet_number_bytesize, write_protector)
         room = budget - used_bytesize - overhead
         next if room < 1

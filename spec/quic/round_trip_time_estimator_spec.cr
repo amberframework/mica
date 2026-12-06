@@ -1,8 +1,8 @@
 require "./support"
 
 private def sample(estimator : QUIC::RoundTripTimeEstimator, latest : Time::Span, ack_delay : Time::Span = 0.seconds,
-                   is_handshake_confirmed : Bool = true, max_ack_delay : Time::Span = 25.milliseconds) : Nil
-  estimator.record_sample(latest, ack_delay: ack_delay, now: 1.second, is_handshake_confirmed: is_handshake_confirmed,
+                   has_the_handshake_been_confirmed : Bool = true, max_ack_delay : Time::Span = 25.milliseconds) : Nil
+  estimator.record_sample(latest, ack_delay: ack_delay, now: 1.second, has_the_handshake_been_confirmed: has_the_handshake_been_confirmed,
     max_ack_delay: max_ack_delay)
 end
 
@@ -45,9 +45,9 @@ describe Mica::QUIC::RoundTripTimeEstimator do
     capped.minimum_round_trip_time.should eq 100.milliseconds
 
     uncapped = QUIC::RoundTripTimeEstimator.new
-    sample(uncapped, 100.milliseconds, is_handshake_confirmed: false)
+    sample(uncapped, 100.milliseconds, has_the_handshake_been_confirmed: false)
     # Not confirmed: the whole 60 ms comes off, leaving 140 ms.
-    sample(uncapped, 200.milliseconds, ack_delay: 60.milliseconds, is_handshake_confirmed: false)
+    sample(uncapped, 200.milliseconds, ack_delay: 60.milliseconds, has_the_handshake_been_confirmed: false)
     uncapped.smoothed_round_trip_time.should eq (100.milliseconds * 7 + 140.milliseconds) / 8
 
     implausible = QUIC::RoundTripTimeEstimator.new

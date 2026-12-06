@@ -9,7 +9,7 @@ module Mica::QUIC
   # estimator = Mica::QUIC::RoundTripTimeEstimator.new
   # estimator.smoothed_round_trip_time # => 333.milliseconds, before any sample
   # estimator.record_sample(40.milliseconds, ack_delay: 0.seconds, now: 1.second,
-  #   is_handshake_confirmed: false, max_ack_delay: 25.milliseconds)
+  #   has_the_handshake_been_confirmed: false, max_ack_delay: 25.milliseconds)
   # estimator.smoothed_round_trip_time # => 40.milliseconds
   # ```
   class RoundTripTimeEstimator
@@ -46,7 +46,7 @@ module Mica::QUIC
     # the peer's *max_ack_delay* once the handshake is confirmed, and taken
     # off the sample only when that leaves it at or above min_rtt.
     def record_sample(latest_round_trip_time : Time::Span, *, ack_delay : Time::Span, now : Time::Span,
-                      is_handshake_confirmed : Bool, max_ack_delay : Time::Span) : Nil
+                      has_the_handshake_been_confirmed : Bool, max_ack_delay : Time::Span) : Nil
       @latest_round_trip_time = latest_round_trip_time
       unless @first_sample_taken_at
         @first_sample_taken_at = now
@@ -56,7 +56,7 @@ module Mica::QUIC
         return
       end
       @minimum_round_trip_time = {@minimum_round_trip_time, latest_round_trip_time}.min
-      effective_ack_delay = is_handshake_confirmed ? {ack_delay, max_ack_delay}.min : ack_delay
+      effective_ack_delay = has_the_handshake_been_confirmed ? {ack_delay, max_ack_delay}.min : ack_delay
       adjusted_round_trip_time = latest_round_trip_time
       if latest_round_trip_time >= @minimum_round_trip_time + effective_ack_delay
         adjusted_round_trip_time = latest_round_trip_time - effective_ack_delay

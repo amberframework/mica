@@ -35,9 +35,8 @@ private class LossyHandshakeSimulation
   @has_sent_finished = false
 
   def initialize(@drop_every : Int32)
-    @client = QUICSpec::FakeClient.new
-    @client.accepts_reordered_crypto = true
-    @client, @connection, _ = QUICSpec.start(certificate_bytesize: CERTIFICATE_BYTESIZE, client: @client)
+    @client, @connection, _ = QUICSpec.start(certificate_bytesize: CERTIFICATE_BYTESIZE,
+      client: QUICSpec::FakeClient.new.tap(&.accepts_reordered_crypto = true))
     @client.destination_connection_id = QUICSpec::LOCAL_CONNECTION_ID
   end
 

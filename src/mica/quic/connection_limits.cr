@@ -53,12 +53,16 @@ module Mica::QUIC
     # (probe packets on a PTO still go).
     getter max_sent_packet_records : Int32
 
+    # The sent-packet records per packet number space when the caller
+    # names none.
+    DEFAULT_MAX_SENT_PACKET_RECORDS = 1_024
+
     def initialize(*, @max_crypto_buffer_bytes : Int32, @max_idle_timeout : Time::Span, @handshake_timeout : Time::Span,
                    @max_ack_ranges : Int32, @max_buffered_early_one_rtt_packets : Int32, @initial_max_data : UInt64,
                    @initial_max_stream_data : UInt64, @initial_max_streams_bidi : UInt64,
                    @initial_max_streams_uni : UInt64, @max_datagram_frame_size : Int32,
                    @active_connection_id_limit : Int32, @max_udp_payload_size : Int32,
-                   @max_sent_packet_records : Int32)
+                   @max_sent_packet_records : Int32 = DEFAULT_MAX_SENT_PACKET_RECORDS)
       raise ArgumentError.new("max_crypto_buffer_bytes must be at least 4096") if @max_crypto_buffer_bytes < 4_096
       raise ArgumentError.new("max_idle_timeout must not be negative") if @max_idle_timeout.negative?
       raise ArgumentError.new("handshake_timeout must be positive") unless @handshake_timeout.positive?

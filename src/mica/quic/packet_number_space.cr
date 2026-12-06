@@ -14,7 +14,7 @@ module Mica::QUIC
     getter largest_received_packet_number : UInt64?
     getter? acknowledgment_pending : Bool = false
     getter next_packet_number : UInt64 = 0_u64
-    getter largest_acknowledged_by_peer : UInt64?
+
     # True when a PTO asked for a probe in this space and nothing else
     # ack-eliciting waits to be sent: the next packet carries a PING.
     property? has_a_probe_ping_waiting : Bool = false
@@ -140,19 +140,13 @@ module Mica::QUIC
       @next_packet_number = packet_number + 1
     end
 
-    # Checks *ack_frame* and records its largest acknowledged packet
-    # number, which later packet numbers are encoded against. Raises `TransportError`
-    # (PROTOCOL_VIOLATION) when it acknowledges a packet number never sent
-    # (RFC 9000, section 13.1).
-    def process_ack_frame(ack_frame : AckFrame) : Nil
-      if ack_frame.largest_acknowledged >= @next_packet_number
-        raise TransportError.new("ACK of packet #{ack_frame.largest_acknowledged}, which was never sent",
-          TransportErrorCode::ProtocolViolation, ack_frame.frame_type)
-      end
-      largest_so_far = @largest_acknowledged_by_peer
-      if largest_so_far.nil? || ack_frame.largest_acknowledged > largest_so_far
-        @largest_acknowledged_by_peer = ack_frame.largest_acknowledged
-      end
+    # Raises `TransportError` (PROTOCOL_VIOLATION) when *ack_frame*
+    # acknowledges a packet number never sent (RFC 9000, section 13.1).
+    # `LossDetection` keeps the largest acknowledged packet number.
+    def verify_only_sent_packets_are_acknowledged(ack_frame : AckFrame) : Nil
+      return if ack_frame.largest_acknowledged < @next_packet_number
+      raise TransportError.new("ACK of packet #{ack_frame.largest_acknowledged}, which was never sent",
+        TransportErrorCode::ProtocolViolation, ack_frame.frame_type)
     end
 
     # Queues a CRYPTO range sent in a packet that was lost (or that a PTO

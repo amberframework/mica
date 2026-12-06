@@ -129,8 +129,8 @@ describe "Mica::QUIC::ServerConnection loss recovery" do
     connection.next_deadline.should eq 10.seconds
     connection.handle_deadline(2.seconds)
     connection.probe_timeout_count.should eq 0
-    # A padded Initial with a PING lifts the limit at 1.5 s, after the
-    # 999 ms PTO would have expired: it runs at once.
+    # A padded Initial with a PING lifts the limit at 2 s, after the 999 ms
+    # PTO would have expired: it runs at once.
     client.destination_connection_id = QUICSpec::LOCAL_CONNECTION_ID
     connection.receive_datagram(client.initial_datagram([QUIC::PingFrame.new] of QUIC::Frame), 2.seconds)
     connection.probe_timeout_count.should eq 1
@@ -333,11 +333,20 @@ describe "Mica::QUIC::ServerConnection loss recovery" do
     deadline.should be > 50.milliseconds
     deadline.should be < 50.milliseconds + connection.round_trip_time_estimator.probe_timeout_base
     connection.handle_deadline(deadline)
-    QUICSpec.datagrams(connection, deadline).size.should be > 0
+    paced_datagrams = QUICSpec.datagrams(connection, deadline)
+    paced_datagrams.size.should eq 1
+    # The next datagram waits for the bytes just sent to drain at the
+    # pacing rate, 1.25 * congestion_window / smoothed_rtt.
+    rate = controller.pacing_rate_in_bytes_per_second(connection.round_trip_time_estimator.smoothed_round_trip_time)
+    spacing = Time::Span.new(nanoseconds: (paced_datagrams.first.size / rate * 1_000_000_000).round.to_i64)
+    next_deadline = connection.next_deadline.should_not be_nil
+    (next_deadline - deadline - spacing).abs.should be <= 1.microsecond
+    connection.handle_deadline(next_deadline)
+    QUICSpec.datagrams(connection, next_deadline).size.should eq 1
   end
 
-  it_satisfies "QUIC-9000-13.4-ecn-counts", "records the ECN counts a client reports and keeps sending not-ECT after validation fails" do
-    client, connection, handshake_packets = start_with_validated_address
+  it_satisfies "QUIC-9000-13.4-ecn-counts", "records the ECN counts a client reports, fails validation on ECT(0) counts, and keeps the connection open" do
+    client, connection, _ = start_with_validated_address
     connection.ecn_counts(Level::Handshake).should be_nil
     counts = QUIC::EcnCounts.new(3_u64, 0_u64, 0_u64)
     ack = client.ack_frame_for!(Level::Handshake, counts)
@@ -345,7 +354,6 @@ describe "Mica::QUIC::ServerConnection loss recovery" do
     connection.ecn_counts(Level::Handshake).should eq counts
     connection.ecn_validation_outcome.should eq QUIC::EcnValidationOutcome::Failed
     connection.closed?.should be_false
-    handshake_packets.should_not be_empty
   end
 
   it_satisfies "QUIC-9002-7.7-pacer-burst", "refuses a congestion controller whose max_datagram_size differs from the datagrams it sends" do

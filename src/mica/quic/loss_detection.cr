@@ -1,31 +1,4 @@
 module Mica::QUIC
-  # What this end has learned about ECN on the path (RFC 9000, section
-  # 13.4.2).
-  enum EcnValidationOutcome
-    # This end sends every packet as not-ECT, so ECN is not in use and
-    # there is no marking to validate; the peer's counts are recorded only.
-    NotMarking
-    # The peer reported a nonzero ECT(0) or ECT(1) count, a codepoint this
-    # end never applied (section 13.4.2.1): validation fails, and ECN stays
-    # off on this path (section 13.4.2.2).
-    Failed
-  end
-
-  # What processing one ACK frame changed: the packets it newly
-  # acknowledged and the packets it let loss detection declare lost.
-  record AcknowledgmentResult, list_of_newly_acknowledged_packets : Array(SentPacket),
-    list_of_lost_packets : Array(SentPacket)
-
-  # What the loss detection timer did when it expired: declared packets of
-  # *level* lost by the time threshold, or (when `probe_timeout?`) asked
-  # for one or two probe packets in *level* (RFC 9002, Appendix A.9).
-  record ExpiredLossDetectionTimer, level : EncryptionLevel, list_of_lost_packets : Array(SentPacket),
-    probe_timeout : Bool do
-    def probe_timeout? : Bool
-      @probe_timeout
-    end
-  end
-
   # Loss detection for a server connection, sans-IO (RFC 9002, section 6
   # and Appendix A): the packets sent in each packet number space and not
   # yet acknowledged or lost, RTT samples from the ACK frames that
@@ -95,6 +68,13 @@ module Mica::QUIC
       @list_of_sent_packets_by_level[level.value].dup
     end
 
+    # Returns the largest packet number of *level* the peer has
+    # acknowledged, nil before any; packet numbers are encoded against it
+    # (RFC 9000, section 17.1). This is its only record.
+    def largest_acknowledged_packet_number(level : EncryptionLevel) : UInt64?
+      @largest_acknowledged_by_level[level.value]
+    end
+
     # Returns true while *level* has an ack-eliciting packet in flight.
     def has_ack_eliciting_packets_in_flight?(level : EncryptionLevel) : Bool
       @list_of_sent_packets_by_level[level.value].any?(&.ack_eliciting?)
@@ -145,7 +125,7 @@ module Mica::QUIC
          list_of_newly_acknowledged_packets.any?(&.ack_eliciting?)
         effective_ack_delay = level.initial? ? Time::Span.zero : ack_delay
         @round_trip_time_estimator.record_sample(now - largest_newly_acknowledged.time_sent,
-          ack_delay: effective_ack_delay, now: now, is_handshake_confirmed: @handshake_confirmed,
+          ack_delay: effective_ack_delay, now: now, has_the_handshake_been_confirmed: @handshake_confirmed,
           max_ack_delay: @peer_max_ack_delay)
       end
       if ecn_counts = ack_frame.ecn_counts
@@ -164,11 +144,11 @@ module Mica::QUIC
     # threshold loss time if any, else the PTO, which is not armed while
     # the anti-amplification limit blocks sending (RFC 9002, section
     # 6.2.2.1) or when no ack-eliciting packet is in flight.
-    def loss_detection_deadline(*, is_amplification_blocked : Bool) : Time::Span?
+    def loss_detection_deadline(*, does_the_amplification_limit_block_sending : Bool) : Time::Span?
       if earliest_loss = earliest_loss_time_and_level
         return earliest_loss[0]
       end
-      return nil if is_amplification_blocked
+      return nil if does_the_amplification_limit_block_sending
       probe_timeout = probe_timeout_and_level
       probe_timeout ? probe_timeout[0] : nil
     end
@@ -178,19 +158,20 @@ module Mica::QUIC
     # time threshold, or counts a PTO (doubling the next one) and returns
     # the space to send probes in. Returns nil when the timer has not
     # expired.
-    def handle_loss_detection_timeout(now : Time::Span, *, is_amplification_blocked : Bool) : ExpiredLossDetectionTimer?
-      deadline = loss_detection_deadline(is_amplification_blocked: is_amplification_blocked)
+    def handle_loss_detection_timeout(now : Time::Span, *,
+                                      does_the_amplification_limit_block_sending : Bool) : ExpiredLossDetectionTimer?
+      deadline = loss_detection_deadline(does_the_amplification_limit_block_sending: does_the_amplification_limit_block_sending)
       return nil unless deadline && deadline <= now
       if earliest_loss = earliest_loss_time_and_level
         level = earliest_loss[1]
         list_of_lost_packets = detect_and_remove_lost_packets(level, now)
         declare_lost(list_of_lost_packets, now) unless list_of_lost_packets.empty?
-        return ExpiredLossDetectionTimer.new(level, list_of_lost_packets, false)
+        return ExpiredLossDetectionTimer.new(level, list_of_lost_packets, has_the_probe_timeout_expired: false)
       end
       probe_timeout = probe_timeout_and_level
       return nil unless probe_timeout
       @probe_timeout_count += 1
-      ExpiredLossDetectionTimer.new(probe_timeout[1], [] of SentPacket, true)
+      ExpiredLossDetectionTimer.new(probe_timeout[1], [] of SentPacket, has_the_probe_timeout_expired: true)
     end
 
     # Forgets the records of a space whose keys were discarded and takes

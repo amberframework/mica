@@ -60,20 +60,20 @@ describe Mica::QUIC::LossDetection do
     5.times { |packet_number| detection.record_packet_sent(Level::Handshake, sent_packet(packet_number, 0.seconds)) }
     detection.process_acknowledgment(Level::Handshake, ack_of({3, 3}), 0.seconds, 10.milliseconds)
     # RTT 10 ms: packets 1 and 2 are lost 9/8 * 10 ms after they were sent.
-    deadline = detection.loss_detection_deadline(is_amplification_blocked: false)
+    deadline = detection.loss_detection_deadline(does_the_amplification_limit_block_sending: false)
     deadline.should eq 11_250.microseconds
     # The time threshold timer runs even while the amplification limit holds.
-    detection.loss_detection_deadline(is_amplification_blocked: true).should eq 11_250.microseconds
-    detection.handle_loss_detection_timeout(11.milliseconds, is_amplification_blocked: false).should be_nil
-    expired = detection.handle_loss_detection_timeout(11_250.microseconds, is_amplification_blocked: false)
+    detection.loss_detection_deadline(does_the_amplification_limit_block_sending: true).should eq 11_250.microseconds
+    detection.handle_loss_detection_timeout(11.milliseconds, does_the_amplification_limit_block_sending: false).should be_nil
+    expired = detection.handle_loss_detection_timeout(11_250.microseconds, does_the_amplification_limit_block_sending: false)
     expired = expired.should_not be_nil
-    expired.probe_timeout?.should be_false
+    expired.has_the_probe_timeout_expired?.should be_false
     expired.level.should eq Level::Handshake
     expired.list_of_lost_packets.map(&.packet_number).should eq [1_u64, 2_u64]
     # Packet 4 is above the largest acknowledged: only the PTO covers it.
     detection.list_of_unacknowledged_packets(Level::Handshake).map(&.packet_number).should eq [4_u64]
     # PTO from the 10 ms sample: 10 ms + 4 * 5 ms after packet 4 was sent.
-    detection.loss_detection_deadline(is_amplification_blocked: false).should eq 30.milliseconds
+    detection.loss_detection_deadline(does_the_amplification_limit_block_sending: false).should eq 30.milliseconds
   end
 
   it_satisfies({"QUIC-9002-6.2.1-pto-backoff", "QUIC-9002-6.2.1-pto-spaces"}, "arms the PTO on the earliest space, doubles it on each expiry and resets it on an acknowledgment") do
@@ -82,18 +82,18 @@ describe Mica::QUIC::LossDetection do
     detection.record_packet_sent(Level::Handshake, sent_packet(0, 100.milliseconds))
     # Nothing in flight in Application Data is not armed before confirmation.
     detection.record_packet_sent(Level::Application, sent_packet(0, 50.milliseconds))
-    detection.loss_detection_deadline(is_amplification_blocked: false).should eq 999.milliseconds
+    detection.loss_detection_deadline(does_the_amplification_limit_block_sending: false).should eq 999.milliseconds
     # RFC 9002, section 6.2.2.1: no PTO while the amplification limit blocks.
-    detection.loss_detection_deadline(is_amplification_blocked: true).should be_nil
-    expired = detection.handle_loss_detection_timeout(999.milliseconds, is_amplification_blocked: false).should_not be_nil
-    expired.probe_timeout?.should be_true
+    detection.loss_detection_deadline(does_the_amplification_limit_block_sending: true).should be_nil
+    expired = detection.handle_loss_detection_timeout(999.milliseconds, does_the_amplification_limit_block_sending: false).should_not be_nil
+    expired.has_the_probe_timeout_expired?.should be_true
     expired.level.should eq Level::Initial
     detection.probe_timeout_count.should eq 1
     # Doubled: 0 + 1,998 ms for Initial, 100 + 1,998 ms for Handshake.
-    detection.loss_detection_deadline(is_amplification_blocked: false).should eq 1_998.milliseconds
-    detection.handle_loss_detection_timeout(1_998.milliseconds, is_amplification_blocked: false)
+    detection.loss_detection_deadline(does_the_amplification_limit_block_sending: false).should eq 1_998.milliseconds
+    detection.handle_loss_detection_timeout(1_998.milliseconds, does_the_amplification_limit_block_sending: false)
     detection.probe_timeout_count.should eq 2
-    detection.loss_detection_deadline(is_amplification_blocked: false).should eq 999.milliseconds * 4
+    detection.loss_detection_deadline(does_the_amplification_limit_block_sending: false).should eq 999.milliseconds * 4
     detection.process_acknowledgment(Level::Initial, ack_of({0, 0}), 0.seconds, 4.seconds)
     detection.probe_timeout_count.should eq 0
   end
@@ -102,13 +102,13 @@ describe Mica::QUIC::LossDetection do
     detection = new_loss_detection
     detection.peer_max_ack_delay = 40.milliseconds
     detection.record_packet_sent(Level::Application, sent_packet(0, 10.milliseconds))
-    detection.loss_detection_deadline(is_amplification_blocked: false).should be_nil
+    detection.loss_detection_deadline(does_the_amplification_limit_block_sending: false).should be_nil
     detection.confirm_handshake
-    detection.loss_detection_deadline(is_amplification_blocked: false).should eq 10.milliseconds + 999.milliseconds + 40.milliseconds
-    detection.handle_loss_detection_timeout(2.seconds, is_amplification_blocked: false)
+    detection.loss_detection_deadline(does_the_amplification_limit_block_sending: false).should eq 10.milliseconds + 999.milliseconds + 40.milliseconds
+    detection.handle_loss_detection_timeout(2.seconds, does_the_amplification_limit_block_sending: false)
     detection.probe_timeout_count.should eq 1
     # Backoff doubles max_ack_delay as well.
-    detection.loss_detection_deadline(is_amplification_blocked: false).should eq 10.milliseconds + (999.milliseconds + 40.milliseconds) * 2
+    detection.loss_detection_deadline(does_the_amplification_limit_block_sending: false).should eq 10.milliseconds + (999.milliseconds + 40.milliseconds) * 2
     # Confirming the handshake leaves the backoff alone (RFC 9002 resets it
     # only on an acknowledgment and on discarding keys).
     detection.confirm_handshake
@@ -133,14 +133,14 @@ describe Mica::QUIC::LossDetection do
     detection.record_packet_sent(Level::Initial, sent_packet(0, 0.seconds))
     detection.record_packet_sent(Level::Initial, sent_packet(1, 0.seconds))
     detection.record_packet_sent(Level::Handshake, sent_packet(0, 0.seconds))
-    detection.handle_loss_detection_timeout(1.second, is_amplification_blocked: false)
+    detection.handle_loss_detection_timeout(1.second, does_the_amplification_limit_block_sending: false)
     detection.probe_timeout_count.should eq 1
     detection.congestion_controller.bytes_in_flight.should eq 3_600
     detection.discard_packet_number_space(Level::Initial)
     detection.congestion_controller.bytes_in_flight.should eq 1_200
     detection.list_of_unacknowledged_packets(Level::Initial).should be_empty
     detection.probe_timeout_count.should eq 0
-    detection.loss_detection_deadline(is_amplification_blocked: false).should eq 999.milliseconds
+    detection.loss_detection_deadline(does_the_amplification_limit_block_sending: false).should eq 999.milliseconds
   end
 
   it_satisfies "QUIC-MICA-sent-packet-records", "bounds sent-packet records per space, forgetting ack-only records first" do
