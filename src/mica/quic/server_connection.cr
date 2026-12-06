@@ -248,9 +248,12 @@ module Mica::QUIC
         wipe_handshake_driver
         return
       end
-      # RFC 9002, section 7.8: stopping for lack of data (not of window or
-      # pacing) leaves the window underused, and it must not grow then.
-      congestion_controller.application_limited = !has_ack_eliciting_data_waiting?
+      # RFC 9002, section 7.8: stopping for lack of data while the window
+      # still has room leaves it underused, and it must not grow then. Data
+      # the pacer holds counts as waiting. A window without room for one
+      # more full datagram is in use, however few bytes it has left.
+      congestion_controller.application_limited = !has_ack_eliciting_data_waiting? &&
+                                                  congestion_controller.can_send?(maximum_datagram_bytesize)
       @probe_datagrams_owed = 0
       # The packet entering recovery allows goes at the first send
       # opportunity after the congestion event or not at all (RFC 9002,
@@ -749,10 +752,6 @@ module Mica::QUIC
       space = space_for(plan.level)
       write_protector = space.write_protector
       raise ArgumentError.new("no write keys for #{plan.level}") unless write_protector
-      # RFC 9002, section 2: PADDING that brings the datagram to 1,200 bytes
-      # puts the packet in flight; the few bytes added below for the
-      # header protection sample do not.
-      carries_datagram_padding = padding_bytesize > 0
       payload = IO::Memory.new
       plan.list_of_frames.each(&.write(payload))
       # Header protection samples 16 bytes starting 4 bytes after the start
@@ -760,6 +759,8 @@ module Mica::QUIC
       sample_padding = minimum_payload_bytesize(plan.packet_number_bytesize, write_protector) - payload.size
       padding_bytesize = Math.max(padding_bytesize, sample_padding)
       padding_bytesize.times { payload.write_byte(0_u8) }
+      # RFC 9002, section 2: any PADDING frame puts the packet in flight.
+      has_padding_frames = padding_bytesize > 0
       plaintext = payload.to_slice
       header = if plan.level.application?
                  PacketHeader.short(destination_connection_id: @peer_connection_id,
@@ -784,11 +785,11 @@ module Mica::QUIC
       packet[0] ^= mask[0] & (header.long_header? ? 0x0f_u8 : 0x1f_u8)
       plan.packet_number_bytesize.times { |index| packet[packet_number_offset + index] ^= mask[1 + index] }
       datagram.write(packet)
-      record_packet_sent(space, plan, packet.size, carries_datagram_padding, now)
+      record_packet_sent(space, plan, packet.size, has_padding_frames, now)
     end
 
     private def record_packet_sent(space : PacketNumberSpace, plan : PacketPlan, packet_bytesize : Int32,
-                                   carries_datagram_padding : Bool, now : Time::Span) : Nil
+                                   has_padding_frames : Bool, now : Time::Span) : Nil
       ack_eliciting = plan.list_of_frames.any?(&.ack_eliciting?)
       list_of_sent_frames = [] of SentFrame
       plan.list_of_frames.each do |frame|
@@ -796,8 +797,10 @@ module Mica::QUIC
       end
       list_of_sent_frames << SentHandshakeDone.new if plan.carries_handshake_done
       space.record_sent(plan.packet_number)
+      in_flight = SentPacket.counts_toward_bytes_in_flight?(has_ack_eliciting_frames: ack_eliciting,
+        has_padding_frames: has_padding_frames)
       sent_packet = SentPacket.new(plan.packet_number, now, packet_bytesize, ack_eliciting: ack_eliciting,
-        in_flight: ack_eliciting || carries_datagram_padding, list_of_sent_frames: list_of_sent_frames)
+        in_flight: in_flight, list_of_sent_frames: list_of_sent_frames)
       @loss_detection.record_packet_sent(plan.level, sent_packet)
       @last_activity_at = now if ack_eliciting
     end

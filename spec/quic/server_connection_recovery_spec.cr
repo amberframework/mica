@@ -41,6 +41,13 @@ private def ack_of_handshake(*list_of_ranges : {Int32, Int32}) : QUIC::AckFrame
   QUIC::AckFrame.from_list_of_packet_number_ranges(ranges, 0_u64)
 end
 
+# Sends the client's Handshake flight (an ACK of every Handshake packet it
+# opened and its Finished) at *now*, which completes the handshake.
+private def finish_handshake(client : QUICSpec::FakeClient, connection : QUIC::ServerConnection, now : Time::Span) : Nil
+  connection.receive_datagram(handshake_datagram(client, [client.ack_frame_for!(Level::Handshake),
+                                                          QUIC::CryptoFrame.new(0_u64, client.finished)] of QUIC::Frame), now)
+end
+
 describe "Mica::QUIC::ServerConnection loss recovery" do
   it_satisfies({"QUIC-9002-6.1.1-packet-threshold", "QUIC-9000-13.3-retransmit-as-new-frames"},
     "detects a lost Handshake packet by the packet threshold and resends its CRYPTO data in a new packet") do
@@ -227,6 +234,76 @@ describe "Mica::QUIC::ServerConnection loss recovery" do
     rounds.should eq 5
     QUICSpec.datagrams(connection, connection.next_deadline.should_not be_nil).should be_empty
     controller.bytes_in_flight.should be <= controller.congestion_window
+  end
+
+  it_satisfies "QUIC-9002-7.8-application-limited", "marks itself application limited only when no data waits and the window has room for another datagram" do
+    # A 1,500-byte certificate: everything is sent and the window has room.
+    _, small_connection, _ = start_with_validated_address(certificate_bytesize: 1_500)
+    small_connection.congestion_controller.application_limited?.should be_true
+    # A 30,000-byte certificate: data waits for the window.
+    _, large_connection, _ = start_with_validated_address(certificate_bytesize: 30_000)
+    large_connection.congestion_controller.application_limited?.should be_false
+    # An 11,250-byte certificate: everything is sent and the 11,698 bytes in
+    # flight leave no room for another 1,200-byte datagram in 12,000.
+    client, full_connection, _ = start_with_validated_address(certificate_bytesize: 11_250)
+    controller = full_connection.congestion_controller
+    client.list_of_received_crypto_bytes[Level::Handshake].size.should eq 11_254
+    controller.bytes_in_flight.should eq 11_698
+    controller.application_limited?.should be_false
+  end
+
+  it_satisfies({"QUIC-9002-5.3-ack-delay", "QUIC-9002-6.2.1-pto-duration"},
+    "decodes ACK Delay with the client's ack_delay_exponent and uses its max_ack_delay for the cap and the PTO") do
+    client = reordering_client
+    parameters = QUIC::TransportParameters.new(initial_source_connection_id: client.source_connection_id,
+      max_idle_timeout_milliseconds: 20_000_u64, ack_delay_exponent: 4_u64, max_ack_delay_milliseconds: 40_u64)
+    client, connection, _ = QUICSpec.start(client: client, client_hello: client.client_hello(parameters.encode))
+    open_all(client, QUICSpec.datagrams(connection))
+    # The Handshake flight sent at 0 ms is acknowledged at 100 ms: the first
+    # sample, 100 ms. HANDSHAKE_DONE goes at 100 ms.
+    finish_handshake(client, connection, 100.milliseconds)
+    open_all(client, QUICSpec.datagrams(connection, 100.milliseconds))
+    estimator = connection.round_trip_time_estimator
+    estimator.smoothed_round_trip_time.should eq 100.milliseconds
+    # Application Data PTO: 100 ms + 100 ms + 4 * 50 ms + the client's 40 ms.
+    connection.next_deadline.should eq 440.milliseconds
+    # ACK Delay 2,000 scaled by 2^4 is 32 ms (2^3 would give 16 ms, and the
+    # 25 ms default max_ack_delay would cap it at 25 ms). The 200 ms sample
+    # less 32 ms is 168 ms: smoothed_rtt = (7 * 100 + 168) / 8 = 108.5 ms.
+    connection.receive_datagram(client.packet(Level::Application, [QUIC::AckFrame.new(0_u64, 2_000_u64, 0_u64)] of QUIC::Frame),
+      300.milliseconds)
+    estimator.latest_round_trip_time.should eq 200.milliseconds
+    estimator.smoothed_round_trip_time.should eq 108_500.microseconds
+  end
+
+  it_satisfies({"QUIC-MICA-sent-packet-records", "QUIC-9002-6.2.4-probe-packets"},
+    "sends PTO probes in a space whose sent-packet records are full") do
+    limits = QUIC::ConnectionLimits.custom(max_sent_packet_records: 4)
+    client, connection, handshake_packets = start_with_validated_address(limits)
+    handshake_packets.count(&.list_of_frames.any?(&.ack_eliciting?)).should eq 4
+    deadline = connection.next_deadline.should_not be_nil
+    connection.handle_deadline(deadline)
+    connection.probe_timeout_count.should eq 1
+    probes = open_all(client, QUICSpec.datagrams(connection, deadline))
+    probes.count { |packet| packet.packet_type == QUIC::PacketType::Handshake && packet.list_of_frames.any?(&.ack_eliciting?) }.should eq 2
+  end
+
+  it_satisfies "QUIC-9000-13.3-retransmit-as-new-frames", "drops CRYPTO ranges queued by a probe once the packets that first carried them are acknowledged" do
+    # An 11,250-byte certificate is all sent and fills the window, so the
+    # PTO's two probes resend the start of the unacknowledged flight and
+    # the rest waits for the window.
+    client, connection, _ = start_with_validated_address(certificate_bytesize: 11_250)
+    deadline = connection.next_deadline.should_not be_nil
+    connection.handle_deadline(deadline)
+    probes = open_all(client, QUICSpec.datagrams(connection, deadline))
+    probes.flat_map { |packet| crypto_offsets_of(packet) }.should eq [0_u64, 1_157_u64]
+    connection.congestion_controller.can_send?(1_200).should be_false
+    # The client acknowledges every packet: the queued ranges arrived the
+    # first time, so nothing is resent.
+    acknowledged_at = deadline + 10.milliseconds
+    connection.receive_datagram(handshake_datagram(client, [client.ack_frame_for!(Level::Handshake)] of QUIC::Frame), acknowledged_at)
+    connection.congestion_controller.bytes_in_flight.should eq 0
+    QUICSpec.datagrams(connection, acknowledged_at).should be_empty
   end
 
   it_satisfies "QUIC-MICA-sent-packet-records", "stops sending ack-eliciting packets in a space whose sent-packet records are full until some clear" do

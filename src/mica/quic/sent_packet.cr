@@ -38,13 +38,28 @@ module Mica::QUIC
     getter sent_bytes : Int32
     getter? ack_eliciting : Bool
     # True when the packet counts toward bytes in flight: it is
-    # ack-eliciting or carries PADDING that brings its datagram to the
-    # 1,200-byte minimum (RFC 9002, section 2).
+    # ack-eliciting or carries PADDING (RFC 9002, section 2).
     getter? in_flight : Bool
     getter list_of_sent_frames : Array(SentFrame)
 
     def initialize(@packet_number : UInt64, @time_sent : Time::Span, @sent_bytes : Int32, *, @ack_eliciting : Bool,
                    @in_flight : Bool, @list_of_sent_frames : Array(SentFrame) = [] of SentFrame)
+    end
+
+    # Returns true when a packet counts toward bytes in flight (RFC 9002,
+    # section 2): it carries an ack-eliciting frame or a PADDING frame of
+    # any length, the datagram padding to 1,200 bytes and the few bytes
+    # added for the header protection sample alike.
+    def self.counts_toward_bytes_in_flight?(*, has_ack_eliciting_frames : Bool, has_padding_frames : Bool) : Bool
+      has_ack_eliciting_frames || has_padding_frames
+    end
+
+    # Returns true when dropping this record under the sent-packet record
+    # bound loses nothing loss recovery needs: the packet is neither
+    # ack-eliciting nor in flight, so it is never declared lost, never arms
+    # a timer and holds no bytes in flight.
+    def forgettable? : Bool
+      !@ack_eliciting && !@in_flight
     end
   end
 end

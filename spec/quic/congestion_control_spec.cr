@@ -130,6 +130,14 @@ describe Mica::QUIC::NewRenoCongestionController do
   end
 end
 
+describe Mica::QUIC::SentPacket do
+  it_satisfies "QUIC-9002-2-in-flight", "counts a packet in flight when it is ack-eliciting or carries any PADDING frame" do
+    QUIC::SentPacket.counts_toward_bytes_in_flight?(has_ack_eliciting_frames: true, has_padding_frames: false).should be_true
+    QUIC::SentPacket.counts_toward_bytes_in_flight?(has_ack_eliciting_frames: false, has_padding_frames: true).should be_true
+    QUIC::SentPacket.counts_toward_bytes_in_flight?(has_ack_eliciting_frames: false, has_padding_frames: false).should be_false
+  end
+end
+
 describe Mica::QUIC::Pacer do
   it_satisfies "QUIC-9002-7.7-pacing", "lets a burst of ten packets go, then spaces packets at 1.25 * cwnd / smoothed_rtt" do
     controller = QUIC::NewRenoCongestionController.new

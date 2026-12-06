@@ -47,10 +47,10 @@ module Mica::QUIC
     getter max_udp_payload_size : Int32
     # Sent-packet records kept per packet number space for loss recovery
     # (RFC 9002, Appendix A.1), at least 4. Past it the oldest records of
-    # packets that are not ack-eliciting are forgotten, and while every
-    # record is of an ack-eliciting packet the connection sends no new
-    # ack-eliciting packet in that space until acknowledgments or losses
-    # clear some (probe packets on a PTO still go).
+    # packets that are neither ack-eliciting nor in flight are forgotten,
+    # and while no record can be, the connection sends no new ack-eliciting
+    # packet in that space until acknowledgments or losses clear some
+    # (probe packets on a PTO still go).
     getter max_sent_packet_records : Int32
 
     def initialize(*, @max_crypto_buffer_bytes : Int32, @max_idle_timeout : Time::Span, @handshake_timeout : Time::Span,

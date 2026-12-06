@@ -2,8 +2,9 @@ require "./support"
 
 private alias Level = QUIC::EncryptionLevel
 
-private def sent_packet(packet_number : Int, time_sent : Time::Span, ack_eliciting : Bool = true) : QUIC::SentPacket
-  QUIC::SentPacket.new(packet_number.to_u64, time_sent, 1_200, ack_eliciting: ack_eliciting, in_flight: ack_eliciting)
+private def sent_packet(packet_number : Int, time_sent : Time::Span, ack_eliciting : Bool = true,
+                        in_flight : Bool = ack_eliciting) : QUIC::SentPacket
+  QUIC::SentPacket.new(packet_number.to_u64, time_sent, 1_200, ack_eliciting: ack_eliciting, in_flight: in_flight)
 end
 
 # An ACK frame for ranges given as {smallest, largest}, largest first.
@@ -108,9 +109,10 @@ describe Mica::QUIC::LossDetection do
     detection.probe_timeout_count.should eq 1
     # Backoff doubles max_ack_delay as well.
     detection.loss_detection_deadline(is_amplification_blocked: false).should eq 10.milliseconds + (999.milliseconds + 40.milliseconds) * 2
-    # Confirming the handshake resets the backoff.
+    # Confirming the handshake leaves the backoff alone (RFC 9002 resets it
+    # only on an acknowledgment and on discarding keys).
     detection.confirm_handshake
-    detection.probe_timeout_count.should eq 0
+    detection.probe_timeout_count.should eq 1
   end
 
   it_satisfies "QUIC-9002-5.3-ack-delay", "ignores the ACK Delay of Initial acknowledgments and uses it for Handshake ones" do
@@ -154,6 +156,26 @@ describe Mica::QUIC::LossDetection do
     detection.list_of_unacknowledged_packets(Level::Handshake).size.should eq 4
     detection.process_acknowledgment(Level::Handshake, ack_of({0, 0}), 0.seconds, 10.milliseconds)
     detection.has_room_for_an_ack_eliciting_packet?(Level::Handshake).should be_true
+  end
+
+  it_satisfies "QUIC-MICA-sent-packet-records", "never forgets or leaves unrecorded a packet in flight, so bytes in flight stay exact at the bound" do
+    detection = new_loss_detection(max_sent_packet_records: 4)
+    # A padded ACK-only packet is in flight though not ack-eliciting.
+    detection.record_packet_sent(Level::Handshake, sent_packet(0, 0.seconds, ack_eliciting: false, in_flight: true))
+    3.times { |index| detection.record_packet_sent(Level::Handshake, sent_packet(index + 1, 0.seconds)) }
+    detection.congestion_controller.bytes_in_flight.should eq 4_800
+    # Its record cannot be forgotten, so the space has no room.
+    detection.has_room_for_an_ack_eliciting_packet?(Level::Handshake).should be_false
+    # Another padded packet past the bound is still recorded and counted.
+    detection.record_packet_sent(Level::Handshake, sent_packet(4, 0.seconds, ack_eliciting: false, in_flight: true))
+    detection.list_of_unacknowledged_packets(Level::Handshake).map(&.packet_number).should eq (0_u64..4_u64).to_a
+    detection.congestion_controller.bytes_in_flight.should eq 6_000
+    # An ACK-only packet that is not in flight needs no record.
+    detection.record_packet_sent(Level::Handshake, sent_packet(5, 0.seconds, ack_eliciting: false))
+    detection.list_of_unacknowledged_packets(Level::Handshake).size.should eq 5
+    # Acknowledging them takes their bytes out of flight exactly.
+    detection.process_acknowledgment(Level::Handshake, ack_of({0, 4}), 0.seconds, 10.milliseconds)
+    detection.congestion_controller.bytes_in_flight.should eq 0
   end
 
   it_satisfies "QUIC-9002-7.6-persistent-congestion", "establishes persistent congestion on the RFC's example and collapses the window" do
@@ -218,6 +240,14 @@ describe Mica::QUIC::LossDetection do
     # This end sends only not-ECT packets, so an ECT(0) count fails it.
     detection.process_acknowledgment(Level::Handshake, ack_of({3, 3}, ecn_counts: QUIC::EcnCounts.new(2_u64, 0_u64, 1_u64)), 0.seconds, 12.milliseconds)
     detection.ecn_counts(Level::Handshake).should eq QUIC::EcnCounts.new(2_u64, 0_u64, 1_u64)
+    detection.ecn_validation_outcome.should eq QUIC::EcnValidationOutcome::Failed
+  end
+
+  it_satisfies "QUIC-9000-13.4-ecn-counts", "fails ECN validation on an ECT(1) count, a codepoint this end never sends" do
+    detection = new_loss_detection
+    2.times { |packet_number| detection.record_packet_sent(Level::Application, sent_packet(packet_number, 0.seconds)) }
+    detection.process_acknowledgment(Level::Application, ack_of({0, 1}, ecn_counts: QUIC::EcnCounts.new(0_u64, 1_u64, 0_u64)), 0.seconds, 10.milliseconds)
+    detection.ecn_counts(Level::Application).should eq QUIC::EcnCounts.new(0_u64, 1_u64, 0_u64)
     detection.ecn_validation_outcome.should eq QUIC::EcnValidationOutcome::Failed
   end
 end

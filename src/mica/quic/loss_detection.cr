@@ -39,9 +39,12 @@ module Mica::QUIC
   # anti-deadlock timer and resets the PTO backoff on every acknowledgment.
   #
   # Sent-packet records are bounded by `max_sent_packet_records` per space:
-  # past it the oldest records of packets that are not ack-eliciting are
-  # forgotten, and `has_room_for_an_ack_eliciting_packet?` turns false
-  # while every record is of an ack-eliciting packet.
+  # past it the oldest record of a packet that is neither ack-eliciting nor
+  # in flight is forgotten, and `has_room_for_an_ack_eliciting_packet?`
+  # turns false while no record can be. A packet in flight is always
+  # recorded, so bytes in flight never lose track of it; only probes (which
+  # the connection sends past the bound) and padded packets can take a
+  # space past the bound, and they leave as they are acknowledged or lost.
   class LossDetection
     # kPacketThreshold (RFC 9002, section 6.1.1).
     PACKET_THRESHOLD = 3_u64
@@ -101,20 +104,19 @@ module Mica::QUIC
     # a record within `max_sent_packet_records`.
     def has_room_for_an_ack_eliciting_packet?(level : EncryptionLevel) : Bool
       list_of_sent_packets = @list_of_sent_packets_by_level[level.value]
-      list_of_sent_packets.size < @max_sent_packet_records || list_of_sent_packets.any? { |sent_packet| !sent_packet.ack_eliciting? }
+      list_of_sent_packets.size < @max_sent_packet_records || list_of_sent_packets.any?(&.forgettable?)
     end
 
     # Records a packet sent in *level* (OnPacketSent, Appendix A.5).
     def record_packet_sent(level : EncryptionLevel, sent_packet : SentPacket) : Nil
       list_of_sent_packets = @list_of_sent_packets_by_level[level.value]
       if list_of_sent_packets.size >= @max_sent_packet_records
-        forgettable_index = list_of_sent_packets.index { |recorded_packet| !recorded_packet.ack_eliciting? }
+        forgettable_index = list_of_sent_packets.index(&.forgettable?)
         if forgettable_index
-          forgotten_packet = list_of_sent_packets.delete_at(forgettable_index)
-          @congestion_controller.remove_discarded_packets([forgotten_packet]) if forgotten_packet.in_flight?
-        elsif !sent_packet.ack_eliciting?
-          # Every record is of an ack-eliciting packet: this one goes
-          # unrecorded and, if padded into flight, uncounted.
+          list_of_sent_packets.delete_at(forgettable_index)
+        elsif sent_packet.forgettable?
+          # No record can be forgotten, and this packet (ACK frames only,
+          # not in flight) needs none.
           return
         end
       end
@@ -203,11 +205,12 @@ module Mica::QUIC
     end
 
     # Records that the handshake is confirmed: the Application Data space
-    # may arm the PTO, ack delays are capped by max_ack_delay, and the PTO
-    # backoff starts again.
+    # may arm the PTO and ack delays are capped by max_ack_delay. The PTO
+    # backoff is left as it is (RFC 9002, Appendix A.7 and A.11 reset it on
+    # an acknowledgment and on discarding keys; a server discards its
+    # Handshake keys at confirmation, which resets it there).
     def confirm_handshake : Nil
       @handshake_confirmed = true
-      @probe_timeout_count = 0
     end
 
     # Returns (smoothed_rtt + max(4 * rttvar, kGranularity) + max_ack_delay)
