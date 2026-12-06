@@ -29,8 +29,10 @@ and allocates about what an HTTP/1.1 server does per connection.
   `Connection::RETAINED_BUFFER_BYTESIZE` = 4 KiB). A connection takes one
   when it queues its first frame after a write and gives it back once
   `data_to_send` with a block has yielded it; the header-block buffer is
-  taken and given back inside each header block written. The connection's
-  spare outbound buffer is gone.
+  taken and given back inside each header block written. `data_to_send`
+  without a block now returns a copy the caller owns and gives its buffer
+  back too, so a client that flushes that way never drains the bin. The
+  connection's spare outbound buffer is gone.
 - The frame parser's carry-over is sized to the one incomplete frame and
   let go once that frame is parsed (it kept up to 4 KiB before).
 - `Connection::MAX_RETAINED_BYTESIZE`, the most reused storage a connection

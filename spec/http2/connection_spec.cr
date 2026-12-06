@@ -836,7 +836,7 @@ describe Mica::HTTP2::Connection do
         peer.connection.receive_data(pending[0, pending.size - 1].dup) { }
         peer.connection.@parser.retained_bytesize.should eq H2::FRAME_HEADER_SIZE + H2::DEFAULT_MAX_FRAME_SIZE
         peer.connection.retained_bytesize.should be <= H2::Connection::MAX_RETAINED_BYTESIZE
-        # The arithmetic in the constant\x27s comment: two event lists of 64
+        # The arithmetic in the constant's comment: two event lists of 64
         # 48-byte events and one 16,393-byte frame.
         {% if flag?(:bits64) %}
           H2::Connection::MAX_RETAINED_BYTESIZE.should eq 22_537

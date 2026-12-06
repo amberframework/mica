@@ -41,3 +41,27 @@ describe Mica::HTTP2::OutboundBin do
     peer.connection.outbound_bytes.should eq 0
   end
 end
+
+describe "Mica::HTTP2::Connection#data_to_send without a block" do
+  it_satisfies "H2-API-reuse", "returns a copy the caller owns and gives its buffer back to OutboundBin" do
+    bin = H2::OutboundBin::INSTANCE
+    list_of_drained = Array.new(bin.count_of_idle_buffers) { bin.take }
+    begin
+      peer = Peer.new
+      peer.frames
+      peer.request(1)
+      peer.connection.send_headers(1, C.response)
+      idle_before = bin.count_of_idle_buffers
+      bytes = peer.connection.data_to_send
+      kept = bytes.dup
+      bin.count_of_idle_buffers.should eq idle_before + 1
+      peer.connection.@outbound.should be_nil
+      # Frames queued next go to a buffer from the bin; the bytes returned
+      # before are the caller's and stay as they were.
+      peer.connection.send_data(1, "later".to_slice, end_stream: true)
+      bytes.should eq kept
+    ensure
+      list_of_drained.each { |buffer| bin.give_back(buffer) }
+    end
+  end
+end

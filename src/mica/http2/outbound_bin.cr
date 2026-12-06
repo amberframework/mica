@@ -8,7 +8,12 @@ module Mica::HTTP2
   # `MAX_IDLE_BUFFERS` of them; larger ones and the rest go to the
   # collector.
   #
-  # Safe to share across fibers and threads.
+  # Safe to share across fibers and threads. The bin is process-wide,
+  # behind one Mutex: under `-Dpreview_mt` every header block and every
+  # flush takes that lock twice, from every thread. That is cheap next to
+  # a socket write while connections are few per thread; a server with
+  # many threads that finds the lock contended would key the bin per
+  # thread instead, as h2o does.
   class OutboundBin
     # Idle buffers kept for reuse.
     MAX_IDLE_BUFFERS = 64
@@ -34,6 +39,8 @@ module Mica::HTTP2
       end
     end
 
+    # :nodoc:
+    #
     # Returns how many idle buffers the bin holds (for specs).
     def count_of_idle_buffers : Int32
       @lock.synchronize { @list_of_idle_buffers.size }

@@ -254,13 +254,19 @@ module Mica::HTTP2
     end
 
     # Returns the bytes to write to the socket now and forgets them; an
-    # empty slice when nothing is queued.
+    # empty slice when nothing is queued. The bytes are a copy the caller
+    # owns, and the buffer they were queued in goes back to `OutboundBin`,
+    # so a caller of this form (Amber's client) never drains the bin. The
+    # block form below hands out the buffer itself and makes no copy: a
+    # server writing many small responses uses that one.
     def data_to_send : Bytes
       taken = @outbound
       return Bytes.empty if taken.nil? || taken.size == 0
       @outbound = nil
       @response_bytes_pending = 0_i64
-      taken.to_slice
+      bytes = taken.to_slice.dup
+      OutboundBin::INSTANCE.give_back(taken)
+      bytes
     end
 
     # Yields the bytes to write to the socket now, then forgets them; does

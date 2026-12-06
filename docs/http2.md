@@ -151,8 +151,9 @@ end
   header-block buffers come from `HTTP2::OutboundBin`, which every
   connection in the process shares: a connection takes one when it
   queues its first frame after a write and gives it back once
-  `data_to_send` with a block has yielded it, so a connection at rest
-  holds none. The bin keeps at most `OutboundBin::MAX_IDLE_BUFFERS` (64)
+  `data_to_send` has taken its bytes, so a connection at rest holds
+  none. The block form recycles the buffer it yields; the form without a
+  block returns a copy the caller owns and recycles the buffer too. The bin keeps at most `OutboundBin::MAX_IDLE_BUFFERS` (64)
   idle buffers of at most `Connection::RETAINED_BUFFER_BYTESIZE` (4 KiB)
   each; a larger one goes to the collector. An event list with room for
   more than `Connection::RETAINED_EVENT_COUNT` (64) events is let go
