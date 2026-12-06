@@ -46,16 +46,37 @@ describe Mica::QUIC::NewRenoCongestionController do
     # Acknowledgments of packets sent before it do not grow the window.
     controller.on_packets_acknowledged([sent_packet(2, 1.second)], 3.seconds)
     controller.congestion_window.should eq 6_000
-    # After recovery: congestion avoidance, 1,200 * 1,200 / 6,000 = 240 bytes.
-    controller.on_packet_sent(sent_packet(4, 3.seconds))
-    controller.on_packets_acknowledged([sent_packet(4, 3.seconds)], 3_100.milliseconds)
+    # After recovery: congestion avoidance, one 1,200-byte datagram once a
+    # full 6,000-byte window has been acknowledged, not before.
+    list_of_packets_after_recovery = (4..8).map { |packet_number| sent_packet(packet_number, 3.seconds) }
+    list_of_packets_after_recovery.each { |packet| controller.on_packet_sent(packet) }
+    controller.on_packets_acknowledged(list_of_packets_after_recovery[0, 4], 3_100.milliseconds)
     controller.in_slow_start?.should be_false
-    controller.congestion_window.should eq 6_240
+    controller.congestion_window.should eq 6_000
+    controller.on_packets_acknowledged(list_of_packets_after_recovery[4, 1], 3_100.milliseconds)
+    controller.congestion_window.should eq 7_200
     # A loss after recovery is a new event, floored at the minimum window.
     small = QUIC::NewRenoCongestionController.new
     small.on_persistent_congestion
     small.on_packets_lost([sent_packet(9, 5.seconds)], 6.seconds)
     small.congestion_window.should eq 2_400
+  end
+
+  it_satisfies "QUIC-9002-7.3.3-byte-counting", "grows by exactly one max_datagram_size per window of small packets acknowledged in congestion avoidance" do
+    controller = QUIC::NewRenoCongestionController.new
+    # Slow start to 240,000 bytes, then a loss halves it to 120,000.
+    controller.on_packets_acknowledged([sent_packet(0, 0.seconds, sent_bytes: 228_000)], 10.milliseconds)
+    controller.congestion_window.should eq 240_000
+    controller.on_packets_lost([sent_packet(1, 0.seconds)], 20.milliseconds)
+    controller.congestion_window.should eq 120_000
+    # 2,400 packets of 50 bytes sent after recovery began: one full window.
+    list_of_small_packets = (2...2_402).map { |packet_number| sent_packet(packet_number, 30.milliseconds, sent_bytes: 50) }
+    list_of_small_packets.each { |packet| controller.on_packet_sent(packet) }
+    list_of_small_packets[0, 2_399].each { |packet| controller.on_packets_acknowledged([packet], 40.milliseconds) }
+    controller.congestion_window.should eq 120_000
+    controller.on_packets_acknowledged([list_of_small_packets.last], 40.milliseconds)
+    controller.congestion_window.should eq 121_200
+    controller.bytes_acknowledged_toward_window_growth.should eq 0
   end
 
   it_satisfies "QUIC-9002-7.8-application-limited", "does not grow the window while the sender is application limited" do

@@ -64,7 +64,8 @@ QUIC-9002-6.4-discard-space	RFC 9002 6.4, A.11, B.9	Discarding a space's keys di
 QUIC-9002-7.2-initial-window	RFC 9002 7.2	The initial window is min(10 * max_datagram_size, max(14720, 2 * max_datagram_size)) and the minimum window 2 * max_datagram_size
 QUIC-9002-7.3.1-slow-start	RFC 9002 7.3.1, B.4, B.5	In slow start the window grows by the bytes acknowledged; only in-flight packets count toward bytes in flight
 QUIC-9002-7.3.2-recovery	RFC 9002 7.3.2, B.6, B.8	A loss starts a recovery period (keyed on the lost packet's send time) that halves the window, floored at the minimum, once per period; acknowledgments of packets sent before it do not grow the window
-QUIC-9002-7.3.3-congestion-avoidance	RFC 9002 7.3.3, B.5	Above the slow start threshold the window grows by max_datagram_size * acknowledged bytes / window
+QUIC-9002-7.3.3-congestion-avoidance	RFC 9002 7.3.3, B.5	Above the slow start threshold the window grows by at most one max_datagram_size per congestion window acknowledged
+QUIC-9002-7.3.3-byte-counting	RFC 9002 7.3.3, B.5	Congestion avoidance counts acknowledged bytes and adds exactly one max_datagram_size each time a full window has been acknowledged, so small packets never grow the window faster than full-size ones
 QUIC-9002-7.8-application-limited	RFC 9002 7.8	The window does not grow while the sender is application limited
 QUIC-9002-7.6-persistent-congestion	RFC 9002 7.6, B.8	Two ack-eliciting packets lost in one space, both sent after the first RTT sample, more than (smoothed_rtt + max(4 * rttvar, 1 ms) + max_ack_delay) * 3 apart with no acknowledged packet between them, collapse the window to the minimum (the RFC's 7.6.3 example)
 QUIC-9002-7.7-pacing	RFC 9002 7.7	A pacer lets a burst of up to 10 packets go and then spaces ack-eliciting packets at 1.25 * congestion_window / smoothed_rtt; the connection's next deadline carries its time

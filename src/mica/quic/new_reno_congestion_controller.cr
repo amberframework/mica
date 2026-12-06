@@ -22,6 +22,9 @@ module Mica::QUIC
     # congestion_recovery_start_time: when the current recovery period
     # began, nil outside one (Appendix B.2).
     getter congestion_recovery_started_at : Time::Span?
+    # Bytes acknowledged in congestion avoidance since the window last grew:
+    # each full window of them adds one max_datagram_size (section 7.3.3).
+    getter bytes_acknowledged_toward_window_growth : Int64 = 0_i64
 
     def initialize(max_datagram_size : Int32 = MINIMUM_INITIAL_DATAGRAM_BYTESIZE)
       super(max_datagram_size)
@@ -59,9 +62,7 @@ module Mica::QUIC
         if in_slow_start?
           @congestion_window += acknowledged_packet.sent_bytes
         else
-          # Congestion avoidance: about one max_datagram_size per window
-          # acknowledged (section 7.3.3).
-          @congestion_window += {max_datagram_size.to_i64 * acknowledged_packet.sent_bytes // @congestion_window, 1_i64}.max
+          grow_in_congestion_avoidance(acknowledged_packet.sent_bytes)
         end
       end
     end
@@ -81,6 +82,7 @@ module Mica::QUIC
     def on_persistent_congestion : Nil
       @congestion_window = minimum_window
       @congestion_recovery_started_at = nil
+      @bytes_acknowledged_toward_window_growth = 0_i64
     end
 
     def remove_discarded_packets(list_of_discarded_packets : Array(SentPacket)) : Nil
@@ -104,7 +106,20 @@ module Mica::QUIC
       @congestion_recovery_started_at = now
       @slow_start_threshold = @congestion_window * LOSS_REDUCTION_NUMERATOR // LOSS_REDUCTION_DENOMINATOR
       @congestion_window = {@slow_start_threshold, minimum_window}.max
+      @bytes_acknowledged_toward_window_growth = 0_i64
       @has_a_recovery_packet_allowance = true
+    end
+
+    # Congestion avoidance by byte counting (section 7.3.3, which limits
+    # growth to one max_datagram_size per congestion window acknowledged):
+    # acknowledged bytes accumulate, and each time they reach the window
+    # it grows by exactly one max_datagram_size. Small packets add up to
+    # the same growth per window as full-size ones.
+    private def grow_in_congestion_avoidance(acknowledged_bytes : Int32) : Nil
+      @bytes_acknowledged_toward_window_growth += acknowledged_bytes
+      return if @bytes_acknowledged_toward_window_growth < @congestion_window
+      @bytes_acknowledged_toward_window_growth -= @congestion_window
+      @congestion_window += max_datagram_size
     end
 
     private def remove_from_bytes_in_flight(sent_bytes : Int32) : Nil
