@@ -1,0 +1,52 @@
+# Requirements for Mica::QUIC: the transport codec of RFC 9000 (variable-length
+# integers, packet headers and numbers, frames, transport parameters), DATAGRAM
+# frames (RFC 9221) and the sans-IO server connection core through the handshake
+# (RFC 9000 and RFC 9001, with RFC 9002's probe timeout simplified).
+# Format: id<TAB>section<TAB>summary.
+QUIC-9000-16-varint	RFC 9000 16, A.1	Variable-length integers use 1, 2, 4 or 8 bytes up to 2^62 - 1 and decode the Appendix A.1 examples; a cut-short integer is FRAME_ENCODING_ERROR
+QUIC-9000-17.1-packet-number	RFC 9000 17.1, A.2, A.3	Packet numbers are sent in the fewest bytes that let the peer decode them and decoded against the largest received, per Appendix A.2 and A.3
+QUIC-9000-17.2-long-header	RFC 9000 17.2, 17.2.2-17.2.4	Initial (with token), 0-RTT and Handshake headers parse, give the packet number offset and length, and serialize back
+QUIC-9000-17.2-fixed-bit	RFC 9000 17.2, 17.3.1	A version 1 packet whose fixed bit is 0 is discarded
+QUIC-9000-17.2-connection-id-length	RFC 9000 17.2	A version 1 connection ID over 20 bytes, a cut-short header, or a Length past the datagram discards the packet
+QUIC-9000-17.2-reserved-bits	RFC 9000 17.2, 17.3.1	Reserved bits set after removing header and packet protection close the connection with PROTOCOL_VIOLATION
+QUIC-9000-17.2.1-version-negotiation	RFC 9000 17.2.1	Version Negotiation packets parse and serialize with their list of versions
+QUIC-9000-17.2.5-retry	RFC 9000 17.2.5	Retry packets parse and serialize with their token and 16-byte integrity tag
+QUIC-9000-17.3-short-header	RFC 9000 17.3.1	1-RTT short headers carry the spin and key phase bits and a connection ID of the endpoint's own length
+QUIC-9000-12.2-coalesced	RFC 9000 12.2	Coalesced packets are split in order; a packet with another Destination Connection ID is skipped and unreadable trailing bytes are dropped
+QUIC-9000-12.2-coalesced-send	RFC 9000 12.2	The server coalesces Initial, Handshake and 1-RTT packets into datagrams of at most 1,200 bytes
+QUIC-9000-12.4-empty-payload	RFC 9000 12.4	A payload without frames, or a frame type not in its shortest encoding, is PROTOCOL_VIOLATION
+QUIC-9000-12.4-frame-types-table	RFC 9000 12.4 Table 3, RFC 9221 4	A frame in a packet type Table 3 does not allow it in is PROTOCOL_VIOLATION
+QUIC-9000-12.4-frame-in-packet-type	RFC 9000 12.4	The server closes the connection with PROTOCOL_VIOLATION when a frame arrives in a packet type that may not carry it
+QUIC-9000-12.4-unknown-frame	RFC 9000 12.4	An unknown frame type is FRAME_ENCODING_ERROR
+QUIC-9000-19-frames	RFC 9000 19, RFC 9221 4	Every frame type of section 19 and DATAGRAM parses and serializes back to identical bytes
+QUIC-9000-19-frame-encoding	RFC 9000 19	A frame cut short or with a length past the payload is FRAME_ENCODING_ERROR, never an index error
+QUIC-9000-19.3-ack-ranges	RFC 9000 19.3.1	ACK ranges that run below packet number 0 are FRAME_ENCODING_ERROR
+QUIC-9000-19.7-new-token	RFC 9000 19.7	An empty NEW_TOKEN is FRAME_ENCODING_ERROR
+QUIC-9000-19.8-stream-offset	RFC 9000 19.6, 19.8	STREAM or CRYPTO data that ends past 2^62 - 1 is FRAME_ENCODING_ERROR
+QUIC-9000-19.11-max-streams	RFC 9000 19.11, 19.14	MAX_STREAMS and STREAMS_BLOCKED over 2^60 are FRAME_ENCODING_ERROR
+QUIC-9000-19.15-new-connection-id	RFC 9000 19.15	NEW_CONNECTION_ID with a connection ID outside 1 to 20 bytes or Retire Prior To above its sequence number is FRAME_ENCODING_ERROR
+QUIC-9000-19.20-server-only-frames	RFC 9000 19.7, 19.20	A server receiving NEW_TOKEN or HANDSHAKE_DONE closes with PROTOCOL_VIOLATION
+QUIC-9221-3-datagram-negotiated	RFC 9221 3	A DATAGRAM frame when none was advertised, or larger than max_datagram_frame_size, closes with PROTOCOL_VIOLATION
+QUIC-9000-18-transport-parameters	RFC 9000 18, RFC 9221 3	Transport parameters encode and decode with their defaults, max_datagram_frame_size included; unknown and reserved ids are ignored
+QUIC-9000-18.2-duplicate	RFC 9000 7.4, 18.2	A transport parameter sent twice is TRANSPORT_PARAMETER_ERROR
+QUIC-9000-18.2-server-only	RFC 9000 18.2	A server-only parameter from a client, or a server's parameters without original_destination_connection_id, is TRANSPORT_PARAMETER_ERROR
+QUIC-9000-18.2-values	RFC 9000 18.2	Out-of-range or malformed values (max_udp_payload_size under 1200, ack_delay_exponent over 20, max_ack_delay of 2^14 or more, active_connection_id_limit under 2, over 2^60 streams, bad lengths) are TRANSPORT_PARAMETER_ERROR
+QUIC-9000-7.3-initial-source-connection-id	RFC 9000 7.3	Transport parameters without initial_source_connection_id are TRANSPORT_PARAMETER_ERROR
+QUIC-9000-7.3-server-parameters	RFC 9000 7.3	The server's transport parameters carry original_destination_connection_id and initial_source_connection_id
+QUIC-9000-7.3-client-parameters	RFC 9000 7.3	A client initial_source_connection_id that differs from its Initial's Source Connection ID closes with TRANSPORT_PARAMETER_ERROR
+QUIC-9000-7.2-short-original-destination	RFC 9000 7.2	A client's first Initial with a Destination Connection ID under 8 bytes is refused
+QUIC-9000-7.5-crypto-buffer	RFC 9000 7.5	CRYPTO data is reassembled in order per level within a byte bound; data past it closes with CRYPTO_BUFFER_EXCEEDED
+QUIC-9000-8.1-amplification	RFC 9000 8.1, RFC 9002 6.2.2.1	Until a Handshake packet validates the client's address the server sends at most three times the bytes received, with no probe timer while blocked
+QUIC-9000-13.1-ack-unsent	RFC 9000 13.1	An ACK of a packet number never sent closes with PROTOCOL_VIOLATION
+QUIC-9000-13.2-ack-generation	RFC 9000 13.2, 19.3	Ack-eliciting packets are acknowledged in their own packet number space with their ranges and ACK Delay
+QUIC-9000-14.1-initial-datagram-size	RFC 9000 14.1	An Initial in a datagram under 1,200 bytes is discarded
+QUIC-9000-14.1-server-padding	RFC 9000 14.1	Every server datagram with an ack-eliciting Initial is padded to 1,200 bytes
+QUIC-9000-10.1-idle-timeout	RFC 9000 10.1	The connection closes silently after the smaller nonzero idle timeout of the two endpoints without activity
+QUIC-9001-A.2-client-initial	RFC 9001 A.2	The unprotected payload of the RFC's client Initial (CRYPTO with the ClientHello, then PADDING) parses, and its transport parameters decode
+QUIC-9001-4.1.2-handshake-done	RFC 9001 4.1.2	The server sends HANDSHAKE_DONE in a 1-RTT packet once the handshake completes
+QUIC-9001-4.8-crypto-error	RFC 9001 4.8	A TLS handshake failure closes with CRYPTO_ERROR 0x0100 plus the alert
+QUIC-9001-4.9-key-discard	RFC 9001 4.9.1, 4.9.2	The server discards Initial keys when it first opens a Handshake packet and Handshake keys when the handshake completes
+QUIC-9001-5.2-drop-unopenable	RFC 9001 5.2, RFC 9000 12.2	A packet that fails to open is dropped silently and the connection goes on
+QUIC-9001-5.7-early-one-rtt	RFC 9001 5.7	1-RTT packets that arrive before the handshake completes are held (up to a bound) and processed after
+QUIC-9002-6.2-probe-resend	RFC 9002 6.2	Unacknowledged CRYPTO data is sent again after a probe timeout (fixed at three times an initial RTT of 333 ms)
+QUIC-MICA-handshake-timeout	Mica limits	The connection closes silently when the handshake has not completed within ConnectionLimits#handshake_timeout
