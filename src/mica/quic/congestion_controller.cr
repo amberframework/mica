@@ -19,10 +19,12 @@ module Mica::QUIC
     # connection sets it after each round of sending.
     property? application_limited : Bool = false
 
-    # True from a congestion event until one ack-eliciting packet has gone
-    # past the window: entering recovery lets a single packet out to speed
-    # up loss recovery (RFC 9002, section 7, and MaybeSendOnePacket in
-    # Appendix B.6).
+    # True only at the moment recovery is entered: a congestion event lets
+    # a single ack-eliciting packet past a full window to speed up loss
+    # recovery (RFC 9002, sections 7 and 7.3.2, and MaybeSendOnePacket in
+    # Appendix B.6). It ends when that packet is sent, at the end of the
+    # connection's next send opportunity, when the recovery period ends,
+    # and on persistent congestion. It never lets a packet past the pacer.
     getter? has_a_recovery_packet_allowance : Bool = false
 
     def initialize(@max_datagram_size : Int32 = MINIMUM_INITIAL_DATAGRAM_BYTESIZE)
@@ -56,8 +58,9 @@ module Mica::QUIC
     # flight without treating them as acknowledged or lost (Appendix B.9).
     abstract def remove_discarded_packets(list_of_discarded_packets : Array(SentPacket)) : Nil
 
-    # Spends the single packet entering recovery allows past the window.
-    def use_recovery_packet_allowance : Nil
+    # Ends the single packet entering recovery allows past the window,
+    # because it was sent or because the moment of entering recovery passed.
+    def end_recovery_packet_allowance : Nil
       @has_a_recovery_packet_allowance = false
     end
 

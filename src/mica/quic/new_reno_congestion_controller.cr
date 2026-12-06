@@ -59,6 +59,9 @@ module Mica::QUIC
         next if application_limited?
         # Section 7.3.2: no growth during a recovery period.
         next if in_congestion_recovery?(acknowledged_packet.time_sent)
+        # A packet sent after recovery began is acknowledged: the recovery
+        # period has ended, and so has the packet entering it allowed.
+        end_recovery_packet_allowance
         if in_slow_start?
           @congestion_window += acknowledged_packet.sent_bytes
         else
@@ -83,6 +86,7 @@ module Mica::QUIC
       @congestion_window = minimum_window
       @congestion_recovery_started_at = nil
       @bytes_acknowledged_toward_window_growth = 0_i64
+      end_recovery_packet_allowance
     end
 
     def remove_discarded_packets(list_of_discarded_packets : Array(SentPacket)) : Nil

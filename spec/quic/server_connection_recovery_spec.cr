@@ -184,6 +184,51 @@ describe "Mica::QUIC::ServerConnection loss recovery" do
     controller.bytes_in_flight.should be > controller.congestion_window - 1_200
   end
 
+  it_satisfies "QUIC-9002-7.3.2-recovery-allowance", "lets one packet past a full window at the send opportunity that follows entering recovery, and no more" do
+    client, connection, _ = start_with_validated_address(certificate_bytesize: 30_000)
+    controller = connection.congestion_controller
+    # Packet 3 is acknowledged at 30 ms (the pacer has refilled): packet 0
+    # is lost, the window halves to 6,000 and bytes in flight stay above it.
+    connection.receive_datagram(handshake_datagram(client, [ack_of_handshake({3, 3})] of QUIC::Frame), 30.milliseconds)
+    controller.congestion_window.should eq 6_000
+    controller.can_send?(1_200).should be_false
+    controller.has_a_recovery_packet_allowance?.should be_true
+    in_flight_before = controller.bytes_in_flight
+    past_the_window = open_all(client, QUICSpec.datagrams(connection, 30.milliseconds))
+    past_the_window.count(&.list_of_frames.any?(&.ack_eliciting?)).should eq 1
+    controller.bytes_in_flight.should eq in_flight_before + 1_200
+    controller.has_a_recovery_packet_allowance?.should be_false
+    QUICSpec.datagrams(connection, 30.milliseconds).should be_empty
+  end
+
+  it_satisfies({"QUIC-9002-7.3.2-recovery-allowance", "QUIC-9002-7.7-pacing"},
+    "ends the recovery allowance with the send opportunity after the loss and never spends it on the pacer") do
+    client, connection, _ = start_with_validated_address(certificate_bytesize: 30_000)
+    controller = connection.congestion_controller
+    # At 5 ms, when the pacer's burst is spent, packets 3 to 9 are
+    # acknowledged and 0 to 2 lost: the halved window has room.
+    connection.receive_datagram(handshake_datagram(client, [ack_of_handshake({3, 9})] of QUIC::Frame), 5.milliseconds)
+    controller.congestion_window.should eq 6_000
+    controller.can_send?(1_200).should be_true
+    controller.has_a_recovery_packet_allowance?.should be_true
+    # The pacer holds: nothing goes, and the allowance ends unspent.
+    QUICSpec.datagrams(connection, 5.milliseconds).should be_empty
+    controller.has_a_recovery_packet_allowance?.should be_false
+    # Later rounds, each at the pacer's deadline, fill the window and stop
+    # there: no packet goes past it.
+    rounds = 0
+    while controller.can_send?(1_200)
+      deadline = connection.next_deadline.should_not be_nil
+      connection.handle_deadline(deadline)
+      QUICSpec.datagrams(connection, deadline).size.should eq 1
+      controller.bytes_in_flight.should be <= controller.congestion_window
+      rounds += 1
+    end
+    rounds.should eq 5
+    QUICSpec.datagrams(connection, connection.next_deadline.should_not be_nil).should be_empty
+    controller.bytes_in_flight.should be <= controller.congestion_window
+  end
+
   it_satisfies "QUIC-MICA-sent-packet-records", "stops sending ack-eliciting packets in a space whose sent-packet records are full until some clear" do
     limits = QUIC::ConnectionLimits.custom(max_sent_packet_records: 4)
     client, connection, handshake_packets = start_with_validated_address(limits)

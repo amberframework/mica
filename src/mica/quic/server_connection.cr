@@ -252,6 +252,10 @@ module Mica::QUIC
       # pacing) leaves the window underused, and it must not grow then.
       congestion_controller.application_limited = !has_ack_eliciting_data_waiting?
       @probe_datagrams_owed = 0
+      # The packet entering recovery allows goes at the first send
+      # opportunity after the congestion event or not at all (RFC 9002,
+      # Appendix B.6).
+      congestion_controller.end_recovery_packet_allowance
     end
 
     # Returns and forgets the events since the last call.
@@ -624,11 +628,15 @@ module Mica::QUIC
       return nil if budget <= 0
       is_probe = @probe_datagrams_owed > 0
       # Ack-eliciting frames wait for the window and the pacer, except in
-      # a probe and in the one packet entering recovery allows (RFC 9002,
-      # sections 7, 7.5 and 7.7); ACK and CONNECTION_CLOSE never wait.
-      is_within_window_and_pace = congestion_and_pacing_allow_a_datagram?(now)
-      uses_recovery_allowance = !is_probe && !is_within_window_and_pace && congestion_controller.has_a_recovery_packet_allowance?
-      is_ack_eliciting_allowed = is_probe || is_within_window_and_pace || uses_recovery_allowance
+      # a probe (RFC 9002, sections 7, 7.5 and 7.7). The one packet entering
+      # recovery allows goes past a full window, never past the pacer. ACK
+      # and CONNECTION_CLOSE never wait.
+      does_the_window_have_room = congestion_controller.can_send?(maximum_datagram_bytesize)
+      does_the_pacer_allow_a_datagram = @pacer.earliest_send_time(now, maximum_datagram_bytesize, pacing_rate) <= now
+      uses_recovery_allowance = !is_probe && !does_the_window_have_room && does_the_pacer_allow_a_datagram &&
+                                congestion_controller.has_a_recovery_packet_allowance?
+      is_ack_eliciting_allowed = is_probe || (does_the_window_have_room && does_the_pacer_allow_a_datagram) ||
+                                 uses_recovery_allowance
       list_of_plans = [] of PacketPlan
       used_bytesize = 0
       EncryptionLevel.each do |level|
@@ -664,14 +672,9 @@ module Mica::QUIC
       if is_ack_eliciting_datagram
         @pacer.record_packet_sent(datagram.size, now, pacing_rate)
         @probe_datagrams_owed -= 1 if is_probe
-        congestion_controller.use_recovery_packet_allowance if uses_recovery_allowance
+        congestion_controller.end_recovery_packet_allowance if uses_recovery_allowance
       end
       datagram.to_slice
-    end
-
-    private def congestion_and_pacing_allow_a_datagram?(now : Time::Span) : Bool
-      return false unless congestion_controller.can_send?(maximum_datagram_bytesize)
-      @pacer.earliest_send_time(now, maximum_datagram_bytesize, pacing_rate) <= now
     end
 
     private def pacing_rate : Float64

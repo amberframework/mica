@@ -37,7 +37,7 @@ describe Mica::QUIC::NewRenoCongestionController do
     controller.congestion_recovery_started_at.should eq 2.seconds
     # Entering recovery lets one packet past the window (Appendix B.6).
     controller.has_a_recovery_packet_allowance?.should be_true
-    controller.use_recovery_packet_allowance
+    controller.end_recovery_packet_allowance
     controller.has_a_recovery_packet_allowance?.should be_false
     # A loss of a packet sent before the recovery period began is part of
     # the same event.
@@ -77,6 +77,30 @@ describe Mica::QUIC::NewRenoCongestionController do
     controller.on_packets_acknowledged([list_of_small_packets.last], 40.milliseconds)
     controller.congestion_window.should eq 121_200
     controller.bytes_acknowledged_toward_window_growth.should eq 0
+  end
+
+  it_satisfies "QUIC-9002-7.3.2-recovery-allowance", "allows one packet only from entering recovery until it is spent, the recovery period ends, or persistent congestion" do
+    controller = QUIC::NewRenoCongestionController.new
+    controller.has_a_recovery_packet_allowance?.should be_false
+    4.times { |packet_number| controller.on_packet_sent(sent_packet(packet_number, 1.second)) }
+    controller.on_packets_lost([sent_packet(0, 1.second)], 2.seconds)
+    controller.has_a_recovery_packet_allowance?.should be_true
+    # A packet sent before recovery began is acknowledged: still recovering.
+    controller.on_packets_acknowledged([sent_packet(1, 1.second)], 2_100.milliseconds)
+    controller.has_a_recovery_packet_allowance?.should be_true
+    # A packet sent after recovery began is acknowledged: recovery is over.
+    controller.on_packet_sent(sent_packet(4, 2_200.milliseconds))
+    controller.on_packets_acknowledged([sent_packet(4, 2_200.milliseconds)], 2_300.milliseconds)
+    controller.has_a_recovery_packet_allowance?.should be_false
+    # A later loss in the same recovery period gives no new allowance.
+    controller.on_packets_lost([sent_packet(2, 1.second)], 2_400.milliseconds)
+    controller.has_a_recovery_packet_allowance?.should be_false
+    # A new congestion event gives one; persistent congestion ends it.
+    controller.on_packet_sent(sent_packet(5, 2_500.milliseconds))
+    controller.on_packets_lost([sent_packet(5, 2_500.milliseconds)], 3.seconds)
+    controller.has_a_recovery_packet_allowance?.should be_true
+    controller.on_persistent_congestion
+    controller.has_a_recovery_packet_allowance?.should be_false
   end
 
   it_satisfies "QUIC-9002-7.8-application-limited", "does not grow the window while the sender is application limited" do
