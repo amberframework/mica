@@ -12,7 +12,7 @@ mkdir -p results/qlog
   echo "host: $(hostname)"; echo "date_utc: $(date -u +%Y-%m-%dT%H:%M:%SZ)"; sw_vers -productVersion; uname -m
   crystal-alpha --version | head -1
   /opt/homebrew/opt/curl/bin/curl --version | head -1
-  brew info --json=v2 --installed curl | /usr/bin/ruby -rjson -e 'f=JSON.parse(STDIN.read)["formulae"][0]; i=f["installed"][0]; puts "curl bottle installed #{i["version"]}; formula bottle sha256 #{f["bottle"]["stable"]["files"].values.first["sha256"]}"'
+  brew info --json=v2 curl | /usr/bin/ruby -rjson -e 'f=JSON.parse(STDIN.read)["formulae"][0]; puts "curl formula #{f["versions"]["stable"]}; bottles #{f["bottle"]["stable"]["files"].map { |tag, file| "#{tag} sha256 #{file["sha256"]}" }.join(", ")}"'
   git -C mica rev-parse HEAD 2>/dev/null || echo "mica tree copied without .git"
 } > results/environment.txt 2>&1
 cd mica/interop/quic
