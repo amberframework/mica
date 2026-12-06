@@ -273,6 +273,21 @@ module Mica::HTTP2
       end
     end
 
+    # Hands over the queued bytes without copying them: returns the buffer
+    # that holds them and queues later frames into *empty_buffer* in its
+    # place. A writer that owns two buffers swaps them each turn, writes
+    # the returned one to the socket outside its lock, clears it and passes
+    # it back on the next call, so a turn's frames reach the socket as one
+    # write with no copy in between. Raises `ArgumentError` when
+    # *empty_buffer* holds bytes.
+    def exchange_outbound(empty_buffer : IO::Memory) : IO::Memory
+      raise ArgumentError.new("The buffer to queue into must be empty, not #{empty_buffer.size} bytes") unless empty_buffer.size == 0
+      taken = @outbound
+      @outbound = empty_buffer
+      @response_bytes_pending = 0_i64
+      taken
+    end
+
     # :nodoc:
     #
     # Returns the capacity, in bytes, of the buffers and event list the
@@ -360,6 +375,33 @@ module Mica::HTTP2
       @connection_send_window -= count
       local_ended(stream) if ending
       count
+    end
+
+    # Queues *head* and then *body* as the payload of one DATA frame,
+    # encoded straight into the outbound buffer with no copy between, when
+    # the whole payload fits: in the peer's SETTINGS_MAX_FRAME_SIZE, in the
+    # stream and connection windows and under
+    # `ConnectionLimits#max_outbound_queue_bytes`. Returns whether it queued
+    # it; when it returns `false` nothing was queued and the caller sends the
+    # bytes through `send_data`, which splits them and waits on flow
+    # control. A message a protocol on the stream frames (a WebSocket
+    # frame's header and payload, say) thus leaves as one DATA frame.
+    def send_data_as_one_frame(stream_id : Int32, head : Bytes, body : Bytes, end_stream : Bool = false) : Bool
+      check_not_terminated
+      stream = sendable_stream(stream_id)
+      raise ConnectionStateError.new("Stream #{stream_id} has sent no headers yet") unless stream.final_headers_sent?
+      payload_size = head.size + body.size
+      return false if payload_size > @peer_max_frame_size
+      return false if payload_size > flow_control_window(stream)
+      return false if @outbound.size + FRAME_HEADER_SIZE + payload_size > @limits.max_outbound_queue_bytes
+      flags = end_stream ? Flags::END_STREAM : 0_u8
+      Frame.write_header(@outbound, payload_size, FrameType::Data, flags, stream_id.to_u32)
+      @outbound.write(head)
+      @outbound.write(body)
+      stream.send_window -= payload_size
+      @connection_send_window -= payload_size
+      local_ended(stream) if end_stream
+      true
     end
 
     # Ends our side of the stream with an empty DATA frame.

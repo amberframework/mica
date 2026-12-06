@@ -68,13 +68,22 @@ module Mica::HTTP2
       if size > max_frame_size || size > LARGEST_MAX_FRAME_SIZE
         raise ArgumentError.new("#{type} frame payload of #{size} bytes is over the maximum frame size #{max_frame_size}")
       end
-      io.write_byte((size >> 16).to_u8!)
-      io.write_byte((size >> 8).to_u8!)
-      io.write_byte(size.to_u8!)
-      io.write_byte(type.value)
-      io.write_byte(flags)
-      io.write_bytes(stream_id & MAX_STREAM_ID, IO::ByteFormat::BigEndian)
+      Frame.write_header(io, size, type, flags, stream_id)
       write_payload(io)
+    end
+
+    # Writes a frame header (RFC 9113, section 4.1) to *io* in one write:
+    # the 24-bit payload length, the type, the flags and the stream
+    # identifier with its reserved bit cleared.
+    def self.write_header(io : IO, payload_size : Int32, type : FrameType, flags : UInt8, stream_id : UInt32) : Nil
+      header = uninitialized StaticArray(UInt8, 9)
+      header[0] = (payload_size >> 16).to_u8!
+      header[1] = (payload_size >> 8).to_u8!
+      header[2] = payload_size.to_u8!
+      header[3] = type.value
+      header[4] = flags
+      IO::ByteFormat::BigEndian.encode(stream_id & MAX_STREAM_ID, header.to_slice[5, 4])
+      io.write(header.to_slice)
     end
 
     # :nodoc:
