@@ -30,13 +30,16 @@ module Mica::HPACK
     # Whether strings are Huffman-coded when that is shorter.
     getter? huffman : Bool
 
-    # Names whose fields this encoder sends as never-indexed literals.
-    getter never_indexed_names : Set(String)
-
     @table : DynamicTable
-    # Insertion numbers of the dynamic entries, by field and by name.
-    @field_insertions = {} of {String, String} => Int64
-    @name_insertions = {} of String => Int64
+    # Names whose fields this encoder sends as never-indexed literals; nil
+    # while they are `NEVER_INDEXED_NAMES`, so an encoder with the default
+    # names makes no set of its own until `#never_indexed_names` asks.
+    @never_indexed_names : Set(String)? = nil
+    # Insertion numbers of the dynamic entries, by field and by name; made
+    # at the first insertion, so an encoder that sends only static-table
+    # fields (a WebSocket's 200 response) makes neither.
+    @field_insertions : Hash({String, String}, Int64)? = nil
+    @name_insertions : Hash(String, Int64)? = nil
     # Size updates to send at the start of the next block.
     @pending_size_updates = [] of Int32
 
@@ -45,9 +48,15 @@ module Mica::HPACK
     # *never_indexed_names* are lowercase, as HTTP/2 sends them.
     def initialize(*, max_table_size : Int32 = DEFAULT_TABLE_SIZE, @huffman : Bool = true,
                    never_indexed_names : Enumerable(String) = NEVER_INDEXED_NAMES)
-      @never_indexed_names = never_indexed_names.to_set
+      @never_indexed_names = never_indexed_names.to_set unless never_indexed_names == NEVER_INDEXED_NAMES
       raise ArgumentError.new("max_table_size must not be negative") if max_table_size < 0
       @table = DynamicTable.new(max_table_size)
+    end
+
+    # Returns the names whose fields this encoder sends as never-indexed
+    # literals.
+    def never_indexed_names : Set(String)
+      @never_indexed_names ||= NEVER_INDEXED_NAMES.to_set
     end
 
     # Returns the dynamic table's maximum size.
@@ -92,7 +101,7 @@ module Mica::HPACK
     end
 
     private def encode_field(header : Header, output : IO) : Nil
-      never_indexed = header.never_indexed? || @never_indexed_names.includes?(header.name)
+      never_indexed = header.never_indexed? || never_indexed_name?(header.name)
       unless never_indexed
         if index = field_index(header)
           PrefixInteger.encode(output, 0x80_u8, 7, index.to_i64)
@@ -105,8 +114,10 @@ module Mica::HPACK
       elsif header.size <= @table.capacity
         write_literal(output, 0x40_u8, 6, name_index, header)
         @table.add(header) { |evicted, insertion| forget(evicted, insertion) }
-        @field_insertions[{header.name, header.value}] = @table.insertions
-        @name_insertions[header.name] = @table.insertions
+        field_insertions = @field_insertions ||= {} of {String, String} => Int64
+        name_insertions = @name_insertions ||= {} of String => Int64
+        field_insertions[{header.name, header.value}] = @table.insertions
+        name_insertions[header.name] = @table.insertions
       else
         write_literal(output, 0x00_u8, 4, name_index, header)
       end
@@ -116,8 +127,18 @@ module Mica::HPACK
       if index = StaticTable::FIELD_INDEX[{header.name, header.value}]?
         return index
       end
-      if insertion = @field_insertions[{header.name, header.value}]?
+      field_insertions = @field_insertions
+      return nil unless field_insertions
+      if insertion = field_insertions[{header.name, header.value}]?
         dynamic_index(insertion)
+      end
+    end
+
+    private def never_indexed_name?(name : String) : Bool
+      if never_indexed_names = @never_indexed_names
+        never_indexed_names.includes?(name)
+      else
+        NEVER_INDEXED_NAMES.includes?(name)
       end
     end
 
@@ -125,7 +146,8 @@ module Mica::HPACK
       if index = StaticTable::NAME_INDEX[name]?
         return index
       end
-      if insertion = @name_insertions[name]?
+      name_insertions = @name_insertions
+      if name_insertions && (insertion = name_insertions[name]?)
         return dynamic_index(insertion)
       end
       0
@@ -137,8 +159,10 @@ module Mica::HPACK
 
     private def forget(evicted : Header, insertion : Int64) : Nil
       key = {evicted.name, evicted.value}
-      @field_insertions.delete(key) if @field_insertions[key]? == insertion
-      @name_insertions.delete(evicted.name) if @name_insertions[evicted.name]? == insertion
+      field_insertions = @field_insertions
+      field_insertions.delete(key) if field_insertions && field_insertions[key]? == insertion
+      name_insertions = @name_insertions
+      name_insertions.delete(evicted.name) if name_insertions && name_insertions[evicted.name]? == insertion
     end
 
     private def write_literal(output : IO, pattern : UInt8, prefix : Int32, name_index : Int32, header : Header) : Nil
