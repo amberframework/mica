@@ -185,24 +185,45 @@ describe Mica::QUIC::Pacer do
     rate.should eq 150_000.0
     pacer = QUIC::Pacer.new(max_datagram_size: 1_200)
     pacer.burst_bytesize.should eq 12_000
+    # A bucket never refilled holds one full burst.
+    pacer.time_when_bucket_holds(12_000).should be_nil
     10.times do
       pacer.refill_bucket_until(0.seconds, rate)
-      pacer.earliest_send_time(0.seconds, 1_200).should eq 0.seconds
+      pacer.time_when_bucket_holds(1_200).should be_nil
       pacer.record_packet_sent(1_200, 0.seconds, rate)
     end
     # 1,200 bytes at 150,000 bytes per second: 8 ms.
     pacer.refill_bucket_until(0.seconds, rate)
-    pacer.earliest_send_time(0.seconds, 1_200).should eq 8.milliseconds
     pacer.time_when_bucket_holds(1_200).should eq 8.milliseconds
     # Asking changes nothing; refilling at 8 ms lets the packet go.
-    pacer.earliest_send_time(8.milliseconds, 1_200).should eq 8.milliseconds
+    pacer.time_when_bucket_holds(1_200).should eq 8.milliseconds
     pacer.available_bytes.should eq 0.0
     pacer.refill_bucket_until(8.milliseconds, rate)
-    pacer.earliest_send_time(8.milliseconds, 1_200).should eq 8.milliseconds
+    pacer.time_when_bucket_holds(1_200).should be_nil
     pacer.available_bytes.should eq 1_200.0
     # After a long idle period the bucket holds one burst, no more.
     pacer.refill_bucket_until(10.seconds, rate)
     pacer.available_bytes.should eq 12_000.0
+  end
+
+  it_satisfies "QUIC-9002-7.7-pacing", "fills at the old rate until a refill sets a new one, and never forward from a refill dated later" do
+    pacer = QUIC::Pacer.new(max_datagram_size: 1_200)
+    pacer.record_packet_sent(12_000, 0.seconds, 150_000.0)
+    # 4 ms at 150,000 bytes per second add 600 bytes; the new rate of
+    # 300,000 applies only from 4 ms on.
+    pacer.refill_bucket_until(4.milliseconds, 300_000.0)
+    pacer.available_bytes.should eq 600.0
+    pacer.time_when_bucket_holds(1_200).should eq 6.milliseconds
+    # A refill dated before the last one adds nothing.
+    pacer.refill_bucket_until(3.milliseconds, 300_000.0)
+    pacer.available_bytes.should eq 600.0
+  end
+
+  it_satisfies "QUIC-9002-7.7-pacing", "refuses a rate that is not positive and a packet larger than one burst" do
+    pacer = QUIC::Pacer.new(max_datagram_size: 1_200)
+    expect_raises(ArgumentError, /bytes_per_second/) { pacer.refill_bucket_until(0.seconds, 0.0) }
+    expect_raises(ArgumentError, /one burst/) { pacer.time_when_bucket_holds(12_001) }
+    expect_raises(ArgumentError, /burst_packet_count/) { QUIC::Pacer.new(burst_packet_count: 0) }
   end
 
   it_satisfies "QUIC-9002-7.7-pacer-burst", "limits a burst to the initial congestion window" do

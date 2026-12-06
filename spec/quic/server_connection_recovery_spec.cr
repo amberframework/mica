@@ -396,7 +396,7 @@ describe "Mica::QUIC::ServerConnection loss recovery" do
     QUICSpec.datagrams(connection, next_deadline).size.should eq 1
   end
 
-  it_satisfies "QUIC-9002-7.7-pacing", "moves the pacing deadline up when an acknowledgment raises the pacing rate while the pacer holds" do
+  it_satisfies "QUIC-9002-7.7-pacing", "moves the pacing deadline up as soon as an acknowledgment raises the pacing rate while the pacer holds" do
     client, connection, _ = start_with_validated_address(certificate_bytesize: 60_000)
     connection.receive_datagram(handshake_datagram(client, [client.ack_frame_for!(Level::Handshake)] of QUIC::Frame), 50.milliseconds)
     open_all(client, QUICSpec.datagrams(connection, 50.milliseconds))
@@ -413,10 +413,12 @@ describe "Mica::QUIC::ServerConnection loss recovery" do
     rate_before = controller.pacing_rate_in_bytes_per_second(connection.round_trip_time_estimator.smoothed_round_trip_time)
     connection.receive_datagram(handshake_datagram(client, [client.ack_frame_for!(Level::Handshake)] of QUIC::Frame), acknowledged_at)
     controller.pacing_rate_in_bytes_per_second(connection.round_trip_time_estimator.smoothed_round_trip_time).should be > rate_before
-    QUICSpec.datagrams(connection, acknowledged_at).should be_empty
+    # The deadline moves up at once, before any send opportunity.
     earlier_deadline = connection.next_deadline.should_not be_nil
     earlier_deadline.should be > acknowledged_at
     earlier_deadline.should be < paced_deadline
+    QUICSpec.datagrams(connection, acknowledged_at).should be_empty
+    connection.next_deadline.should eq earlier_deadline
   end
 
   it_satisfies "QUIC-9000-13.4-ecn-counts", "records the ECN counts a client reports, fails validation on ECT(0) counts, and keeps the connection open" do

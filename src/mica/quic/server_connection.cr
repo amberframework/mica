@@ -236,6 +236,9 @@ module Mica::QUIC
       # limit rearm the PTO, and a PTO that would have expired while the
       # limit held runs now.
       run_loss_detection_timer(now) if was_amplification_blocked && !amplification_blocked?
+      # An acknowledgment or a loss may have changed the pacing rate; the
+      # pacing deadline takes it now, not at the next send opportunity.
+      refill_pacer(now)
     rescue error : TransportError
       close_for_local_error(ConnectionCloseFrame.for_transport_error(error))
     rescue failure : HandshakeFailure
@@ -315,6 +318,7 @@ module Mica::QUIC
         return
       end
       run_loss_detection_timer(now)
+      refill_pacer(now)
     end
 
     private def effective_idle_timeout : Time::Span?
@@ -334,6 +338,12 @@ module Mica::QUIC
       return nil unless has_ack_eliciting_data_with_room_for_a_record?
       return nil unless congestion_controller.can_send?(maximum_datagram_bytesize)
       @pacer.time_when_bucket_holds(maximum_datagram_bytesize)
+    end
+
+    # Brings the pacer up to *now* at the current pacing rate (RFC 9002,
+    # section 7.7).
+    private def refill_pacer(now : Time::Span) : Nil
+      @pacer.refill_bucket_until(now, pacing_rate)
     end
 
     # RFC 9002, Appendix A.9, with section 6.2.2.1's rule that no PTO is
@@ -648,8 +658,9 @@ module Mica::QUIC
       # recovery allows goes past a full window, never past the pacer. ACK
       # and CONNECTION_CLOSE never wait.
       does_the_window_have_room = congestion_controller.can_send?(maximum_datagram_bytesize)
-      @pacer.refill_bucket_until(now, pacing_rate)
-      does_the_pacer_allow_a_datagram = @pacer.earliest_send_time(now, maximum_datagram_bytesize) <= now
+      refill_pacer(now)
+      does_the_pacer_allow_a_datagram = @pacer.time_when_bucket_holds(maximum_datagram_bytesize).nil?
+      # A probe goes on the PTO's allowance, not on recovery's.
       does_this_datagram_use_the_recovery_allowance = !does_this_datagram_probe && !does_the_window_have_room &&
                                                       does_the_pacer_allow_a_datagram &&
                                                       congestion_controller.has_a_recovery_packet_allowance?
