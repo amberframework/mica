@@ -58,6 +58,16 @@ describe Mica::QUIC::RoundTripTimeEstimator do
     implausible.minimum_round_trip_time.should eq 100.milliseconds
   end
 
+  it_satisfies "QUIC-9002-5.3-ack-delay", "takes off an ack delay that leaves the sample exactly at min_rtt" do
+    estimator = QUIC::RoundTripTimeEstimator.new
+    sample(estimator, 100.milliseconds)
+    # 120 ms less a 20 ms delay is 100 ms, equal to min_rtt: RFC 9002
+    # section 5.3 subtracts it (latest_rtt >= min_rtt + ack_delay), so the
+    # adjusted sample is 100 ms and smoothed_rtt stays 100 ms.
+    sample(estimator, 120.milliseconds, ack_delay: 20.milliseconds)
+    estimator.smoothed_round_trip_time.should eq 100.milliseconds
+  end
+
   it_satisfies "QUIC-9002-6.1.2-time-threshold", "sets the loss delay to 9/8 of the larger RTT, at least 1 ms" do
     estimator = QUIC::RoundTripTimeEstimator.new
     sample(estimator, 80.milliseconds)

@@ -225,6 +225,11 @@ describe Mica::QUIC::LossDetection do
     detection.handle_loss_detection_timeout(112_500.microseconds, does_the_amplification_limit_block_sending: false).should be_nil
   end
 
+  it_satisfies "QUIC-MICA-sent-packet-records", "accepts a bound of one record and refuses a bound below it" do
+    new_loss_detection(max_sent_packet_records: 1).max_sent_packet_records.should eq 1
+    expect_raises(ArgumentError, /max_sent_packet_records/) { new_loss_detection(max_sent_packet_records: 0) }
+  end
+
   it_satisfies "QUIC-MICA-sent-packet-records", "bounds sent-packet records per space, forgetting ack-only records first" do
     detection = new_loss_detection(max_sent_packet_records: 4)
     3.times { |packet_number| detection.record_packet_sent(Level::Handshake, sent_packet(packet_number, 0.seconds)) }

@@ -260,6 +260,7 @@ describe Mica::QUIC::Pacer do
     expect_raises(ArgumentError, /bytes_per_second/) { pacer.refill_bucket_until(0.seconds, 0.0) }
     expect_raises(ArgumentError, /one burst/) { pacer.time_when_bucket_holds(12_001) }
     expect_raises(ArgumentError, /burst_packet_count/) { QUIC::Pacer.new(burst_packet_count: 0) }
+    QUIC::Pacer.new(burst_packet_count: 1).burst_bytesize.should eq 1_200
   end
 
   it_satisfies "QUIC-9002-7.7-pacer-burst", "limits a burst to the initial congestion window" do
