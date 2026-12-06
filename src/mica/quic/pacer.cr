@@ -11,7 +11,8 @@ module Mica::QUIC
   # pacer = Mica::QUIC::Pacer.new(max_datagram_size: 1_200)
   # bytes_per_second = 150_000.0 # 1.25 * 12,000 bytes / 100 ms
   # now = Time::Span.zero
-  # pacer.earliest_send_time(now, 1_200, bytes_per_second) # => 00:00:00, while the burst lasts
+  # pacer.refill_bucket_until(now, bytes_per_second)
+  # pacer.earliest_send_time(now, 1_200) # => 00:00:00, while the burst lasts
   # pacer.record_packet_sent(1_200, now, bytes_per_second)
   # ```
   class Pacer
@@ -42,17 +43,29 @@ module Mica::QUIC
       {packet_burst_bytesize, CongestionController.initial_window_for(@max_datagram_size)}.min.to_i32
     end
 
-    # Returns when a packet of *packet_bytesize* may be sent: *now* when the
-    # bucket holds enough, otherwise the time it will.
-    def earliest_send_time(now : Time::Span, packet_bytesize : Int32, bytes_per_second : Float64) : Time::Span
-      refill(now, bytes_per_second)
+    # Adds the bytes the bucket gained between its last update and *now*,
+    # up to one burst, and fills it at *bytes_per_second* from *now* on.
+    # Call it before `earliest_send_time` with the current pacing rate.
+    def refill_bucket_until(now : Time::Span, bytes_per_second : Float64) : Nil
+      if updated_at = @updated_at
+        elapsed_seconds = {(now - updated_at).total_seconds, 0.0}.max
+        @available_bytes = {@available_bytes + elapsed_seconds * @bytes_per_second, burst_bytesize.to_f64}.min
+      end
+      @updated_at = now
+      @bytes_per_second = bytes_per_second
+    end
+
+    # Returns when a packet of *packet_bytesize* may be sent, as of the
+    # last refill at *now*: *now* when the bucket holds enough, otherwise
+    # the time it will. Changes nothing.
+    def earliest_send_time(now : Time::Span, packet_bytesize : Int32) : Time::Span
       time_when_bucket_holds(packet_bytesize) || now
     end
 
     # Takes *packet_bytesize* out of the bucket. A probe sent past the
     # pacer leaves the bucket below zero, and later packets wait for it.
     def record_packet_sent(packet_bytesize : Int32, now : Time::Span, bytes_per_second : Float64) : Nil
-      refill(now, bytes_per_second)
+      refill_bucket_until(now, bytes_per_second)
       @available_bytes -= packet_bytesize
     end
 
@@ -65,15 +78,6 @@ module Mica::QUIC
       return nil unless @bytes_per_second > 0
       seconds_to_wait = (packet_bytesize - @available_bytes) / @bytes_per_second
       updated_at + Time::Span.new(nanoseconds: (seconds_to_wait * 1_000_000_000).ceil.to_i64)
-    end
-
-    private def refill(now : Time::Span, bytes_per_second : Float64) : Nil
-      if updated_at = @updated_at
-        elapsed_seconds = {(now - updated_at).total_seconds, 0.0}.max
-        @available_bytes = {@available_bytes + elapsed_seconds * @bytes_per_second, burst_bytesize.to_f64}.min
-      end
-      @updated_at = now
-      @bytes_per_second = bytes_per_second
     end
   end
 end

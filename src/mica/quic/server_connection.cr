@@ -642,17 +642,20 @@ module Mica::QUIC
     private def build_datagram(now : Time::Span) : Bytes?
       budget = datagram_budget
       return nil if budget <= 0
-      is_probe = @probe_datagrams_owed > 0
+      does_this_datagram_probe = @probe_datagrams_owed > 0
       # Ack-eliciting frames wait for the window and the pacer, except in
       # a probe (RFC 9002, sections 7, 7.5 and 7.7). The one packet entering
       # recovery allows goes past a full window, never past the pacer. ACK
       # and CONNECTION_CLOSE never wait.
       does_the_window_have_room = congestion_controller.can_send?(maximum_datagram_bytesize)
-      does_the_pacer_allow_a_datagram = @pacer.earliest_send_time(now, maximum_datagram_bytesize, pacing_rate) <= now
-      uses_recovery_allowance = !is_probe && !does_the_window_have_room && does_the_pacer_allow_a_datagram &&
-                                congestion_controller.has_a_recovery_packet_allowance?
-      is_ack_eliciting_allowed = is_probe || (does_the_window_have_room && does_the_pacer_allow_a_datagram) ||
-                                 uses_recovery_allowance
+      @pacer.refill_bucket_until(now, pacing_rate)
+      does_the_pacer_allow_a_datagram = @pacer.earliest_send_time(now, maximum_datagram_bytesize) <= now
+      does_this_datagram_use_the_recovery_allowance = !does_this_datagram_probe && !does_the_window_have_room &&
+                                                      does_the_pacer_allow_a_datagram &&
+                                                      congestion_controller.has_a_recovery_packet_allowance?
+      can_this_datagram_carry_ack_eliciting_frames = does_this_datagram_probe ||
+                                                     (does_the_window_have_room && does_the_pacer_allow_a_datagram) ||
+                                                     does_this_datagram_use_the_recovery_allowance
       list_of_plans = [] of PacketPlan
       used_bytesize = 0
       EncryptionLevel.each do |level|
@@ -668,9 +671,9 @@ module Mica::QUIC
         overhead = packet_overhead_bytesize(level, packet_number_bytesize, write_protector)
         room = budget - used_bytesize - overhead
         next if room < 1
-        may_carry_ack_eliciting_frames = is_ack_eliciting_allowed &&
-                                         (is_probe || @loss_detection.has_room_for_an_ack_eliciting_packet?(level))
-        plan = plan_packet(level, space, packet_number, packet_number_bytesize, room, now, may_carry_ack_eliciting_frames)
+        can_this_packet_carry_ack_eliciting_frames = can_this_datagram_carry_ack_eliciting_frames &&
+                                                     (does_this_datagram_probe || @loss_detection.has_room_for_an_ack_eliciting_packet?(level))
+        plan = plan_packet(level, space, packet_number, packet_number_bytesize, room, now, can_this_packet_carry_ack_eliciting_frames)
         next unless plan
         list_of_plans << plan
         used_bytesize += overhead + Math.max(plan.list_of_frames.sum(&.bytesize), minimum_payload_bytesize(packet_number_bytesize, write_protector))
@@ -685,11 +688,11 @@ module Mica::QUIC
         padding_bytesize = index == list_of_plans.size - 1 ? Math.max(target_bytesize - used_bytesize, 0) : 0
         write_packet(datagram, plan, padding_bytesize, now)
       end
-      is_ack_eliciting_datagram = list_of_plans.any? { |plan| plan.list_of_frames.any?(&.ack_eliciting?) }
-      if is_ack_eliciting_datagram
+      does_this_datagram_elicit_an_acknowledgment = list_of_plans.any? { |plan| plan.list_of_frames.any?(&.ack_eliciting?) }
+      if does_this_datagram_elicit_an_acknowledgment
         @pacer.record_packet_sent(datagram.size, now, pacing_rate)
-        @probe_datagrams_owed -= 1 if is_probe
-        congestion_controller.end_recovery_packet_allowance if uses_recovery_allowance
+        @probe_datagrams_owed -= 1 if does_this_datagram_probe
+        congestion_controller.end_recovery_packet_allowance if does_this_datagram_use_the_recovery_allowance
       end
       datagram.to_slice
     end
@@ -718,11 +721,11 @@ module Mica::QUIC
 
     # Chooses the frames of one packet within *room* bytes of payload: the
     # pending CONNECTION_CLOSE alone, or the current ACK frame and, when
-    # *may_carry_ack_eliciting_frames*, HANDSHAKE_DONE, CRYPTO data (data
+    # *can_this_packet_carry_ack_eliciting_frames*, HANDSHAKE_DONE, CRYPTO data (data
     # waiting to be resent first) and a probe's PING.
     private def plan_packet(level : EncryptionLevel, space : PacketNumberSpace, packet_number : UInt64,
                             packet_number_bytesize : Int32, room : Int32, now : Time::Span,
-                            may_carry_ack_eliciting_frames : Bool) : PacketPlan?
+                            can_this_packet_carry_ack_eliciting_frames : Bool) : PacketPlan?
       list_of_frames = [] of Frame
       remaining = room
       if close_frame = @pending_close_frame
@@ -740,7 +743,7 @@ module Mica::QUIC
         end
       end
       carries_handshake_done = false
-      if may_carry_ack_eliciting_frames
+      if can_this_packet_carry_ack_eliciting_frames
         if level.application? && @handshake_done_pending && remaining >= 1
           list_of_frames << HandshakeDoneFrame.new
           remaining -= 1

@@ -186,15 +186,22 @@ describe Mica::QUIC::Pacer do
     pacer = QUIC::Pacer.new(max_datagram_size: 1_200)
     pacer.burst_bytesize.should eq 12_000
     10.times do
-      pacer.earliest_send_time(0.seconds, 1_200, rate).should eq 0.seconds
+      pacer.refill_bucket_until(0.seconds, rate)
+      pacer.earliest_send_time(0.seconds, 1_200).should eq 0.seconds
       pacer.record_packet_sent(1_200, 0.seconds, rate)
     end
     # 1,200 bytes at 150,000 bytes per second: 8 ms.
-    pacer.earliest_send_time(0.seconds, 1_200, rate).should eq 8.milliseconds
+    pacer.refill_bucket_until(0.seconds, rate)
+    pacer.earliest_send_time(0.seconds, 1_200).should eq 8.milliseconds
     pacer.time_when_bucket_holds(1_200).should eq 8.milliseconds
-    pacer.earliest_send_time(8.milliseconds, 1_200, rate).should eq 8.milliseconds
+    # Asking changes nothing; refilling at 8 ms lets the packet go.
+    pacer.earliest_send_time(8.milliseconds, 1_200).should eq 8.milliseconds
+    pacer.available_bytes.should eq 0.0
+    pacer.refill_bucket_until(8.milliseconds, rate)
+    pacer.earliest_send_time(8.milliseconds, 1_200).should eq 8.milliseconds
+    pacer.available_bytes.should eq 1_200.0
     # After a long idle period the bucket holds one burst, no more.
-    pacer.earliest_send_time(10.seconds, 1_200, rate)
+    pacer.refill_bucket_until(10.seconds, rate)
     pacer.available_bytes.should eq 12_000.0
   end
 
