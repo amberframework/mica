@@ -389,4 +389,77 @@ describe "Mica::QUIC::ServerConnection streams" do
     acknowledge_everything(client, connection, 300.milliseconds)
     connection.queue_stream_data(stream_id, "x".to_slice).should be_false
   end
+
+  it_satisfies({"QUIC-9000-2.2-stream-multiplexing", "QUIC-9000-4.2-credit-updates"},
+    "echoes 64 parallel client streams byte for byte through the connection and stream windows") do
+    client, connection = connected(client: client_with_credit(bidirectional_streams: 0_u64))
+    stream_count = 64
+    stream_bytesize = 24_000
+    list_of_payloads = Array.new(stream_count) { |index| Bytes.new(stream_bytesize) { |offset| ((offset * 7 + index) % 256).to_u8 } }
+    list_of_sent_offsets = Array.new(stream_count, 0)
+    list_of_echoes = Array.new(stream_count) { {} of UInt64 => Bytes }
+    list_of_echo_fins = Array.new(stream_count, false)
+    max_data = 1_048_576_u64
+    list_of_max_stream_data = Array.new(stream_count, 262_144_u64)
+    now = 200.milliseconds
+    steps = 0
+    until list_of_echo_fins.all? || steps > 4_000
+      steps += 1
+      now += 2.milliseconds
+      # The client sends up to four packets per step, round-robin, within the
+      # server's credit, each with an ACK of what it has received.
+      4.times do
+        stream_index = (0...stream_count).find { |index| list_of_sent_offsets[index] < stream_bytesize && list_of_sent_offsets[index] < list_of_max_stream_data[index] }
+        break unless stream_index
+        offset = list_of_sent_offsets[stream_index]
+        bytesize = {1_000, stream_bytesize - offset, (list_of_max_stream_data[stream_index] - offset).to_i32}.min
+        total_sent = list_of_sent_offsets.sum.to_u64
+        bytesize = {bytesize, (max_data - total_sent).to_i32}.min
+        break if bytesize <= 0
+        list_of_frames = [QUIC::StreamFrame.new((stream_index * 4).to_u64, offset.to_u64, list_of_payloads[stream_index][offset, bytesize],
+          ends_the_stream: offset + bytesize == stream_bytesize)] of QUIC::Frame
+        if ack = client.ack_frame_for(Level::Application)
+          list_of_frames.unshift(ack)
+        end
+        connection.receive_datagram(client.packet(Level::Application, list_of_frames), now)
+        list_of_sent_offsets[stream_index] += bytesize
+      end
+      connection.take_list_of_events.each do |event|
+        next unless event.is_a?(QUIC::StreamDataReceived)
+        connection.queue_stream_data(event.stream_id, event.stream_data, ends_the_stream: event.ends_the_stream?)
+        connection.mark_stream_data_consumed(event.stream_id, event.stream_data.size)
+      end
+      connection.handle_deadline(now) if (deadline = connection.next_deadline) && deadline <= now
+      QUICSpec.datagrams(connection, now).each do |datagram|
+        client.open_datagram(datagram).each do |packet|
+          packet.list_of_frames.each do |frame|
+            if frame.is_a?(QUIC::StreamFrame)
+              stream_index = (frame.stream_id // 4).to_i32
+              list_of_echoes[stream_index][frame.offset] = frame.stream_data.dup
+              list_of_echo_fins[stream_index] = true if frame.ends_the_stream?
+            elsif frame.is_a?(QUIC::MaxDataFrame)
+              max_data = {max_data, frame.maximum_data}.max
+            elsif frame.is_a?(QUIC::MaxStreamDataFrame)
+              stream_index = (frame.stream_id // 4).to_i32
+              list_of_max_stream_data[stream_index] = {list_of_max_stream_data[stream_index], frame.maximum_stream_data}.max
+            end
+          end
+        end
+      end
+    end
+    list_of_echo_fins.all?.should be_true
+    connection.closed?.should be_false
+    # The connection window (1 MiB) is smaller than the 1.5 MB sent, so
+    # MAX_DATA had to raise it.
+    max_data.should be > 1_048_576_u64
+    list_of_echoes.each_with_index do |chunks_by_offset, index|
+      echoed = IO::Memory.new
+      chunks_by_offset.keys.sort!.each do |offset|
+        chunk = chunks_by_offset[offset]
+        next if offset + chunk.size <= echoed.size
+        echoed.write(chunk[(echoed.size - offset).to_i32..])
+      end
+      echoed.to_slice.should eq list_of_payloads[index]
+    end
+  end
 end

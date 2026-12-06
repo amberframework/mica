@@ -7,9 +7,24 @@ require "./beryl_crypto_adapter"
 # writes one JSON line per datagram and per connection event, so a run's
 # log shows every step of the handshake from the server's side.
 #
+# Since card H3-3 it echoes every client bidirectional stream: each byte
+# received is written back on the same stream, and the client's FIN ends
+# the echo. The receive windows (`ECHO_LIMITS`) let 64 parallel streams
+# carrying 100 MB in total run without waiting for credit.
+#
 # Usage: quic_interop_server PORT CERTIFICATE_CHAIN_PEM PRIVATE_KEY_PEM LOG_PATH SECONDS_TO_RUN
 module QuicInterop
   LOCAL_CONNECTION_ID_BYTESIZE = 8
+
+  # INTERNAL_SERVER's bounds with echo-sized windows: a 32 MiB connection
+  # window and 2 MiB per stream (the done-test needs at least 16 MiB and
+  # 1 MiB), 128 client bidirectional streams, and sent-packet records for a
+  # full window in flight.
+  ECHO_LIMITS = Mica::QUIC::ConnectionLimits.new(max_crypto_buffer_bytes: 65_536, max_idle_timeout: 30.seconds,
+    handshake_timeout: 10.seconds, max_ack_ranges: 64, max_buffered_early_one_rtt_packets: 16,
+    initial_max_data: 33_554_432_u64, initial_max_stream_data: 2_097_152_u64, initial_max_streams_bidi: 128_u64,
+    initial_max_streams_uni: 16_u64, max_datagram_frame_size: 1_200, active_connection_id_limit: 4,
+    max_udp_payload_size: 1_472, max_sent_packet_records: 32_768, max_stream_reassembly_gaps: 256)
 
   class InteropServer
     @list_of_connections_by_connection_id = {} of Bytes => Mica::QUIC::ServerConnection
@@ -74,7 +89,7 @@ module QuicInterop
     private def open_connection(datagram : Bytes, peer_address : Socket::IPAddress, client_destination_connection_id : Bytes) : Nil
       local_connection_id = Random::Secure.random_bytes(LOCAL_CONNECTION_ID_BYTESIZE)
       tls_context = @tls_context
-      connection = Mica::QUIC::ServerConnection.new(datagram, limits: Mica::QUIC::ConnectionLimits::PUBLIC_SERVER, now: now,
+      connection = Mica::QUIC::ServerConnection.new(datagram, limits: ECHO_LIMITS, now: now,
         local_connection_id: local_connection_id, initial_keys_provider: BerylInitialKeysProvider.new) do |local_transport_parameters|
         BerylHandshakeDriver.new(tls_context, local_transport_parameters).as(Mica::QUIC::HandshakeDriver)
       end
@@ -123,12 +138,33 @@ module QuicInterop
         if event.is_a?(Mica::QUIC::HandshakeCompleted)
           write_log_line({"event" => "handshake_completed", "alpn_protocol" => event.alpn_protocol.to_s,
                           "local_connection_id" => connection.local_connection_id.hexstring})
+        elsif event.is_a?(Mica::QUIC::StreamOpened)
+          write_log_line({"event" => "stream_opened", "stream_id" => event.stream_id.to_s})
+        elsif event.is_a?(Mica::QUIC::StreamDataReceived)
+          echo(connection, event)
+        elsif event.is_a?(Mica::QUIC::StreamReset)
+          write_log_line({"event" => "stream_reset", "stream_id" => event.stream_id.to_s,
+                          "error_code" => event.application_protocol_error_code.to_s})
         elsif event.is_a?(Mica::QUIC::ConnectionClosed)
           write_log_line({"event" => "connection_closed", "error_code" => "0x#{event.error_code.to_s(16)}",
                           "reason" => event.reason_phrase, "closed_by_peer" => event.closed_by_peer?.to_s,
                           "application_error" => event.application_error?.to_s})
         end
       end
+    end
+
+    # Writes the bytes back on the client's bidirectional stream, and the
+    # FIN with them; the bytes count as consumed at once, which returns
+    # their credit to the client.
+    private def echo(connection : Mica::QUIC::ServerConnection, event : Mica::QUIC::StreamDataReceived) : Nil
+      stream_type = Mica::QUIC::StreamType.of(event.stream_id)
+      if stream_type.client_initiated_bidirectional?
+        connection.queue_stream_data(event.stream_id, event.stream_data, ends_the_stream: event.ends_the_stream?)
+      end
+      connection.mark_stream_data_consumed(event.stream_id, event.stream_data.size)
+      return unless event.ends_the_stream?
+      write_log_line({"event" => "stream_finished", "stream_id" => event.stream_id.to_s,
+                      "bytes" => (event.offset + event.stream_data.size).to_s})
     end
 
     private def forget(connection : Mica::QUIC::ServerConnection) : Nil

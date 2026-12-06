@@ -24,6 +24,13 @@ This stage (card H3-1) completes the handshake to a 1-RTT connection and
 acknowledges 1-RTT packets; HTTP/3 requests are not answered yet, so curl
 reports a timeout after the handshake.
 
+Since card H3-3 the server echoes every client bidirectional stream: each
+byte received goes back on the same stream, and the client's FIN ends the
+echo (`stream_opened`, `stream_finished` and `stream_reset` lines in the
+event log). Its limits (`ECHO_LIMITS`) give a 32 MiB connection window and
+2 MiB per stream for 128 client streams, so 64 parallel streams carrying
+100 MB in total never wait for credit.
+
 ## Handshake under packet loss (card H3-2)
 
 `run_under_netem.sh` runs the server against two outside clients, curl
