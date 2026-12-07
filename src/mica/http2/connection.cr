@@ -145,6 +145,10 @@ module Mica::HTTP2
     @spare_header_list : Array(HPACK::Header)? = nil
 
     @streams = {} of Int32 => Stream
+    # The stream opened or sent on directly last, while it is open: always
+    # one held in `@streams` under its own id, or nil. A connection that
+    # serves one stream at a time (a WebSocket) finds it with no lookup.
+    @last_used_stream : Stream? = nil
     # The last `CLOSED_STREAMS_KEPT` streams closed, with how each closed:
     # a ring whose oldest entry the next close overwrites, so closing a
     # stream stores one pair instead of a Hash insert and evict.
@@ -458,7 +462,7 @@ module Mica::HTTP2
       end
       raise ArgumentError.new("Negative payload size #{payload_bytesize}") if payload_bytesize < 0
       return false if @terminated || outbound_bytes > 0
-      stream = @streams[stream_id]?
+      stream = open_stream_used_last_or_looked_up(stream_id)
       return false unless stream && stream.local_open? && stream.final_headers_sent?
       return false if payload_bytesize > @peer_max_frame_size
       return false if payload_bytesize > stream.send_window || payload_bytesize > @connection_send_window
@@ -898,7 +902,7 @@ module Mica::HTTP2
       end
       stream.expected_content_length = content_length
       stream.final_headers_received = true
-      @streams[stream_id] = stream
+      add_stream(stream)
       emit RequestReceived.new(stream_id, list_of_headers, end_stream)
       if priority = list_of_headers.find { |header| header.name == "priority" }
         urgency, incremental = FieldRules.parse_priority(priority.value)
@@ -911,7 +915,7 @@ module Mica::HTTP2
     # just too many fields) is answered 431 (section 10.5.1), and a
     # request still sending is then reset with NO_ERROR (section 8.1).
     private def answer_oversized_request(stream : Stream) : Nil
-      @streams[stream.id] = stream
+      add_stream(stream)
       write_header_block(stream.id, [HPACK::Header.new(":status", "431")], true)
       stream.final_headers_sent = true
       if stream.remote_open?
@@ -1178,8 +1182,25 @@ module Mica::HTTP2
       if method = list_of_headers.find { |header| header.name == ":method" }
         stream.request_method = method.value
       end
-      @streams[stream_id] = stream
+      add_stream(stream)
       write_header_block(stream_id, list_of_headers, end_stream)
+    end
+
+    # Puts a newly opened stream in the table; it is the stream used last.
+    private def add_stream(stream : Stream) : Nil
+      @streams[stream.id] = stream
+      @last_used_stream = stream
+    end
+
+    # Returns the open stream *stream_id*: the stream used last when its id
+    # matches, with no table lookup, or else the table's, which becomes the
+    # stream used last. Nil when the stream is not open.
+    private def open_stream_used_last_or_looked_up(stream_id : Int32) : Stream?
+      last_used_stream = @last_used_stream
+      return last_used_stream if last_used_stream && last_used_stream.id == stream_id
+      stream = @streams[stream_id]?
+      @last_used_stream = stream if stream
+      stream
     end
 
     private def sendable_stream(stream_id : Int32) : Stream
@@ -1212,6 +1233,9 @@ module Mica::HTTP2
     private def close_stream(stream : Stream, closed_by : ClosedBy) : Nil
       stream.state = StreamState::Closed
       @streams.delete(stream.id)
+      # A closed stream's object is reused for the next stream the peer
+      # opens, which may never enter the table (a malformed request).
+      @last_used_stream = nil if @last_used_stream.same?(stream)
       remember_closed(stream.id, closed_by)
       unacknowledged = stream.unacknowledged_bytes
       # Nothing outside the core holds a stream object; this one is now

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- `HTTP2::Connection#take_data_frame_header_for_direct_send` finds the
+  stream it opened or used last without a lookup in the stream table when
+  the id matches, and looks any other stream up as before. The connection
+  forgets that stream the moment it closes (END_STREAM, RST_STREAM either
+  way, a GOAWAY that refuses it), so results and window debits are those
+  of the lookup. A server sending WebSocket messages on a lone stream
+  takes each frame header in 4.5 ns instead of 6.7 ns
+  (`bench/http2/direct_send_bench.cr`, Apple M1 Max, release build);
+  calls keep allocating nothing. Requirement
+  `H2-API-direct-send-lone-stream`.
+
 ## 0.10.0 (2026-12-07)
 
 A server can write a DATA frame's payload straight to its socket: the core

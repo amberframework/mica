@@ -211,7 +211,10 @@ end
   takes its frame header with `take_data_frame_header_for_direct_send`,
   which debits the same windows and refuses (changing nothing) when the
   payload does not fit them or the peer's frame size, or when frames wait
-  in the outbound queue. A SETTINGS_INITIAL_WINDOW_SIZE change moves every open
+  in the outbound queue. It finds the stream it opened or used last
+  without a stream table lookup, so a connection that sends one message
+  after another on a lone stream (a WebSocket) pays for no hash lookup.
+  A SETTINGS_INITIAL_WINDOW_SIZE change moves every open
   stream's window, below zero if need be. Received DATA (padding included)
   is charged to the stream and the connection; `acknowledge_received_data`
   returns the credit in WINDOW_UPDATE frames once half a window is
