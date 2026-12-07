@@ -49,7 +49,7 @@ private def field_values(stream : T) : Hash(String, String) forall T
 end
 
 describe "Mica::HTTP2::Connection serving one stream at a time" do
-  it_satisfies "H2-API-lone-stream", "gives each DataReceived its own bytes, which later reads into the same buffer leave unchanged" do
+  it_satisfies({"H2-API-lone-stream", "H2-API-lent-data"}, "lends each DataReceived's bytes from the read buffer, which a receiver copies to keep past the next read into it") do
     peer = Peer.new
     peer.frames
     peer.request(1, C.request("/upload", "POST"), end_stream: false)
@@ -57,16 +57,20 @@ describe "Mica::HTTP2::Connection serving one stream at a time" do
     first = C.bytes(H2::DataFrame.new(1_u32, "hello".to_slice))
     second = C.bytes(H2::DataFrame.new(1_u32, "world".to_slice, end_stream: true))
     buffer = Bytes.new(Math.max(first.size, second.size))
-    list_of_data = [] of Bytes
-    buffer.copy_from(first)
-    peer.connection.receive_data(buffer[0, first.size]) do |event|
-      list_of_data << event.data if event.is_a?(H2::DataReceived)
+    list_of_kept = [] of Bytes
+    list_of_lent = [] of Bool
+    {first, second}.each do |frame|
+      buffer.copy_from(frame)
+      peer.connection.receive_data(buffer[0, frame.size]) do |event|
+        if event.is_a?(H2::DataReceived)
+          data = event.data
+          list_of_lent << (buffer.to_unsafe <= data.to_unsafe && data.to_unsafe + data.size <= buffer.to_unsafe + buffer.size)
+          list_of_kept << data.dup
+        end
+      end
     end
-    buffer.copy_from(second)
-    peer.connection.receive_data(buffer[0, second.size]) do |event|
-      list_of_data << event.data if event.is_a?(H2::DataReceived)
-    end
-    list_of_data.map { |data| String.new(data) }.should eq ["hello", "world"]
+    list_of_lent.should eq [true, true]
+    list_of_kept.map { |data| String.new(data) }.should eq ["hello", "world"]
   end
 
   it_satisfies "H2-API-lone-stream", "remembers how the last CLOSED_STREAMS_KEPT streams closed and forgets older ones" do

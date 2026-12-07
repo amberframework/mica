@@ -27,8 +27,8 @@ module Mica::HTTP2
     # The limits this parser enforces.
     getter limits : FrameLimits
 
-    # Bytes past which a drained buffer is let go instead of kept for the
-    # next partial frame.
+    # The least `#max_retained_bytesize` reports. A drained buffer of any
+    # size is let go (see `#feed_in_place`); `#feed` keeps its own.
     RETAINED_BUFFER_BYTESIZE = 4_096
 
     # The input being parsed: the parser's own storage, or the chunk
@@ -62,9 +62,24 @@ module Mica::HTTP2
     # decode or copy it first. The connection core, which decodes each
     # block (or copies a partial one) before it feeds more bytes, lends;
     # every other caller gets copies.
-    def initialize(*, @limits : FrameLimits, expect_preface : Bool, @lends_field_blocks : Bool = false)
+    #
+    # With *lends_data_payloads* the payload of a DATA frame parsed from a
+    # chunk `#feed_in_place` lends is a view of that chunk instead of a
+    # copy: it stays valid as long as the caller leaves the chunk unchanged,
+    # after the block too. A DATA frame completed from the parser's own
+    # buffer (one that arrived in pieces, or through `#feed`) still gets a
+    # copy, since that buffer is reused. The connection core turns it on
+    # for the block form of `Connection#receive_data` only (see
+    # `#lends_data_payloads=`).
+    def initialize(*, @limits : FrameLimits, expect_preface : Bool, @lends_field_blocks : Bool = false,
+                   @lends_data_payloads : Bool = false)
       @preface_left = expect_preface ? PREFACE.size : 0
     end
+
+    # Whether the payload of a DATA frame parsed from a lent chunk views
+    # that chunk (see `.new`); set it to change that for the frames parsed
+    # from then on.
+    property? lends_data_payloads : Bool
 
     # Returns true once the client preface has arrived (always true for a
     # parser that does not expect one).
@@ -115,10 +130,9 @@ module Mica::HTTP2
     # from the parser's own buffer and the rest of *bytes* where it lies.
     #
     # The parser's own buffer is sized to the one frame it waits for, not
-    # grown by doubling, and one grown past `RETAINED_BUFFER_BYTESIZE` is
-    # let go once its frame is parsed, so a large frame received in pieces
-    # does not keep its memory for the life of the connection. Between
-    # calls the parser keeps at most `#max_retained_bytesize`.
+    # grown by doubling, and is let go once its frame is parsed, so the
+    # parser holds a buffer only while a frame is incomplete. Between calls
+    # it keeps at most `#max_retained_bytesize`.
     def feed_in_place(bytes : Bytes, &) : Nil
       raise ArgumentError.new("feed_in_place cannot be nested") if @is_parsing_in_place
       rest = bytes
@@ -152,7 +166,7 @@ module Mica::HTTP2
           # A drained buffer larger than the frame now waiting needs is let
           # go; one big enough for it (an upload's next full-size frame) is
           # reused.
-          @buffer = Bytes.empty if @start == @end && @buffer.size > Math.max(room_for, RETAINED_BUFFER_BYTESIZE)
+          @buffer = Bytes.empty if @start == @end && @buffer.size > room_for
           hold(leftover, room_for: room_for)
         end
         release_drained_buffer
@@ -262,12 +276,12 @@ module Mica::HTTP2
 
     # Copies *chunk* after the input the parser holds, first making room for
     # *room_for* bytes there. A buffer too small is replaced by one sized to
-    # what it must hold (at least `RETAINED_BUFFER_BYTESIZE`), not doubled.
+    # what it must hold, not doubled: the carry-over of one incomplete frame.
     private def hold(chunk : Bytes, *, room_for : Int32) : Nil
       kept = @end - @start
       needed = kept + room_for
       if @buffer.size < needed
-        grown = Bytes.new(Math.max(needed, RETAINED_BUFFER_BYTESIZE))
+        grown = Bytes.new(needed)
         grown.copy_from(@buffer[@start, kept])
         @buffer = grown
         @start = 0
@@ -281,8 +295,10 @@ module Mica::HTTP2
       @end += chunk.size
     end
 
+    # Lets go of the parser's own buffer once every byte in it was parsed,
+    # so a connection between frames holds none.
     private def release_drained_buffer : Nil
-      @buffer = Bytes.empty if @start == @end && @buffer.size > RETAINED_BUFFER_BYTESIZE
+      @buffer = Bytes.empty if @start == @end && !@buffer.empty?
     end
 
     private def advance(count : Int32) : Nil
@@ -399,7 +415,7 @@ module Mica::HTTP2
     private def parse_data(flags : UInt8, stream_id : UInt32, payload : Bytes) : Frame
       require_stream(FrameType::Data, stream_id)
       content, padding = unpad(FrameType::Data, flags, payload, 0)
-      DataFrame.new(stream_id, content.dup, end_stream: flags & Flags::END_STREAM != 0, padding: padding)
+      DataFrame.new(stream_id, data_payload_of(content), end_stream: flags & Flags::END_STREAM != 0, padding: padding)
     end
 
     private def parse_headers(flags : UInt8, stream_id : UInt32, payload : Bytes) : Frame
@@ -539,6 +555,13 @@ module Mica::HTTP2
       end_headers = flags & Flags::END_HEADERS != 0
       @open_block_stream = nil if end_headers
       ContinuationFrame.new(stream_id, field_block_of(payload), end_headers: end_headers)
+    end
+
+    # Returns *bytes* itself when this parser lends DATA payloads and
+    # *bytes* lie in the chunk `#feed_in_place` lends, otherwise a copy the
+    # frame owns.
+    private def data_payload_of(bytes : Bytes) : Bytes
+      @lends_data_payloads && @is_lending_input ? bytes : bytes.dup
     end
 
     # Returns *bytes* itself when this parser lends field blocks, otherwise

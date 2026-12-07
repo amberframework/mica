@@ -13,12 +13,13 @@ each field's bytes once.
   keep no other reference it still reads: the list is cleared and
   refilled. A list with room for more than
   `Connection::RETAINED_HEADER_COUNT` (32) fields is let go, and the list
-  counts in `retained_bytesize` and `MAX_RETAINED_BYTESIZE`.
+  counts in `retained_bytesize` and `MAX_RETAINED_BYTESIZE`, which grows
+  from 22,537 to 23,305 bytes (32 fields of 24 bytes).
 - `HPACK::Decoder` checks a literal field without indexing as it decodes
   it. A repeat of one of the `RECENT_LITERAL_COUNT` (8) newest such fields
   (well-formed, not never-indexed, name and value at most
-  `RECENT_LITERAL_MAX_BYTES`, 256, as `Header#size`) returns the field made before, sharing
-  its Strings. A well-formed literal without indexing is now marked
+  `RECENT_LITERAL_MAX_BYTES`, 256, as `Header#size`) returns the field
+  made before, sharing its Strings. A well-formed literal without indexing is now marked
   `Header#known_well_formed?`.
 - `HPACK::Decoder` decodes a Huffman string into a kept scratch buffer (at
   most `HUFFMAN_SCRATCH_MAX_BYTES`, 4 KiB) and makes a String of its exact
@@ -38,6 +39,49 @@ each field's bytes once.
   literals, the encoder's recent fields) is outside
   `MAX_RETAINED_BYTESIZE`, as the dynamic tables are: at most
   4,096 + 8 * 256 bytes beyond the tables.
+## 0.8.0 (2026-12-06)
+
+An HTTP/2 connection at rest holds no outbound buffer, and the block form
+of `Mica::HTTP2::Connection#receive_data` lends DATA payloads instead of
+copying each one, so a server holding many WebSockets over HTTP/2 keeps
+and allocates about what an HTTP/1.1 server does per connection.
+
+- **Contract change: `HTTP2::DataReceived#data` from the block form is
+  lent.** A `DataReceived` yielded by `receive_data(bytes) { ... }` whose
+  DATA frame lay whole in *bytes* has a `#data` that views *bytes*: it is
+  valid only while the caller leaves *bytes* unchanged. **A receiver of
+  the block form that keeps `data` past its next read into that buffer
+  must copy it first.** A DATA frame that arrived in pieces still gets a
+  copy of its own, and `receive_data(bytes)` without a block still gives
+  every `DataReceived` its own copy. 0.6.0 and 0.7.0 documented `#data`
+  as the event's own copy in both forms. See `docs/http2.md` and
+  requirement `H2-API-lent-data`.
+- `HTTP2::FrameParser.new` takes `lends_data_payloads:` (off by default),
+  and `#lends_data_payloads?` / `#lends_data_payloads=` read and change it:
+  with it on, the payload of a DATA frame parsed from a chunk
+  `#feed_in_place` lends is a view of that chunk. Frames completed from the
+  parser's own buffer, and every frame fed through `#feed`, still get
+  copies.
+- New `HTTP2::OutboundBin`: outbound and header-block buffers shared by
+  every connection in the process (Mutex-guarded, at most
+  `MAX_IDLE_BUFFERS` = 64 idle buffers of at most
+  `Connection::RETAINED_BUFFER_BYTESIZE` = 4 KiB). A connection takes one
+  when it queues its first frame after a write and gives it back once
+  `data_to_send` with a block has yielded it; the header-block buffer is
+  taken and given back inside each header block written. `data_to_send`
+  without a block now returns a copy the caller owns and gives its buffer
+  back too, so a client that flushes that way never drains the bin. The
+  connection's spare outbound buffer is gone.
+- The frame parser's carry-over is sized to the one incomplete frame and
+  let go once that frame is parsed (it kept up to 4 KiB before).
+- `Connection::MAX_RETAINED_BYTESIZE`, the most reused storage a connection
+  keeps at rest, drops from 34,825 to 22,537 bytes: two event lists (2 x
+  64 x 48) and one full-size frame still arriving (9 + 16,384).
+- `HPACK::Encoder` makes its set of never-indexed names only for names
+  other than the defaults (or when `#never_indexed_names` asks), and its
+  insertion tables at its first dynamic-table insertion: 338 bytes less
+  per connection that sends only static-table fields.
+- `Mica::VERSION` reads 0.8.0.
 
 ## 0.7.0 (2026-12-05)
 
