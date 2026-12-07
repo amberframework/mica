@@ -28,8 +28,10 @@ module Mica::HPACK
     NEVER_INDEXED_NAMES = {"authorization", "cookie", "proxy-authorization", "set-cookie"}
 
     # How many fields the encoder sent lately as an index it remembers
-    # (`#recent_field_index`).
-    RECENT_FIELD_COUNT = 8
+    # (`#recent_field_index`), and the largest `Header#size` of a dynamic
+    # entry it remembers (a static one costs nothing to keep).
+    RECENT_FIELD_COUNT     =   8
+    RECENT_FIELD_MAX_BYTES = 256
 
     # A field sent as an index: its static index, or 0 and the insertion
     # number of its dynamic entry.
@@ -177,6 +179,9 @@ module Mica::HPACK
     end
 
     private def remember_field(header : Header, static_index : Int32, insertion : Int64) : Nil
+      # A long field stays out of the ring, so the ring never keeps a
+      # large evicted entry's Strings alive.
+      return if static_index == 0 && header.size > RECENT_FIELD_MAX_BYTES
       field = RecentField.new(header.name, header.value, static_index, insertion)
       if @list_of_recent_fields.size < RECENT_FIELD_COUNT
         @list_of_recent_fields << field

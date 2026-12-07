@@ -342,6 +342,17 @@ describe Mica::HPACK::Encoder do
     Mica::HPACK::Encoder.new(never_indexed_names: ["x-token"]).never_indexed_names.should eq Set{"x-token"}
   end
 
+  it_satisfies "HPACK-ENCODER-ROUND-TRIP", "keeps no dynamic field larger than RECENT_FIELD_MAX_BYTES in its ring, and still indexes it" do
+    encoder = Mica::HPACK::Encoder.new(huffman: false)
+    decoder = Mica::HPACK::Decoder.new(limits: Limits::PUBLIC_SERVER)
+    long = [Header.new("x-long", "v" * Mica::HPACK::Encoder::RECENT_FIELD_MAX_BYTES)]
+    short = [Header.new("x-short", "v")]
+    3.times { decoder.decode(encoder.encode(long)).should eq long }
+    3.times { decoder.decode(encoder.encode(short)).should eq short }
+    encoder.encode(long).size.should eq 1
+    encoder.@list_of_recent_fields.map(&.name).should eq ["x-short"]
+  end
+
   it_satisfies "HPACK-ENCODER-ROUND-TRIP", "sends a field it sent lately as the same index the tables give, and as a literal again once it was evicted" do
     encoder = Mica::HPACK::Encoder.new(max_table_size: 100, huffman: false)
     decoder = Mica::HPACK::Decoder.new(limits: Limits::PUBLIC_SERVER, max_table_size: 100)

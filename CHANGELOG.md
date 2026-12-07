@@ -15,18 +15,20 @@ each field's bytes once.
   `Connection::RETAINED_HEADER_COUNT` (32) fields is let go, and the list
   counts in `retained_bytesize` and `MAX_RETAINED_BYTESIZE`, which grows
   from 22,537 to 23,305 bytes (32 fields of 24 bytes).
-- `HPACK::Decoder` checks a literal field without indexing as it decodes
-  it. A repeat of one of the `RECENT_LITERAL_COUNT` (8) newest such fields
+- `HPACK::Decoder` checks a literal field without indexing of at most
+  `RECENT_LITERAL_MAX_BYTES` (256) bytes as it decodes it. A repeat of one of the `RECENT_LITERAL_COUNT` (8) newest such fields
   (well-formed, not never-indexed, name and value at most
   `RECENT_LITERAL_MAX_BYTES`, 256, as `Header#size`) returns the field
-  made before, sharing its Strings. A well-formed literal without indexing is now marked
-  `Header#known_well_formed?`.
+  made before, sharing its Strings. A well-formed literal without indexing of at most 256 bytes is now
+  marked `Header#known_well_formed?`; a longer one is checked later, as
+  before.
 - `HPACK::Decoder` decodes a Huffman string into a kept scratch buffer (at
   most `HUFFMAN_SCRATCH_MAX_BYTES`, 4 KiB) and makes a String of its exact
   size, one allocation instead of two.
 - `HPACK::Encoder` remembers the `RECENT_FIELD_COUNT` (8) fields it sent
   lately as an index, so a repeated response field (`:status` 200, a
-  content type) is found by a byte compare instead of two hash lookups.
+  content type) is found by a byte compare instead of two hash lookups;
+  a dynamic entry larger than `RECENT_FIELD_MAX_BYTES` (256) is not kept.
   The bytes on the wire are unchanged.
 - `HPACK::Header#fits_http1_field_syntax?` is new. The scan that marks a
   field `known_well_formed?` also records whether every name byte after
@@ -38,7 +40,8 @@ each field's bytes once.
 - The HPACK coder state (the decoder's Huffman scratch and recent
   literals, the encoder's recent fields) is outside
   `MAX_RETAINED_BYTESIZE`, as the dynamic tables are: at most
-  4,096 + 8 * 256 bytes beyond the tables.
+  4,096 + 8 * 256 + 8 * 256 bytes beyond the tables.
+
 ## 0.8.0 (2026-12-06)
 
 An HTTP/2 connection at rest holds no outbound buffer, and the block form

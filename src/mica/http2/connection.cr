@@ -85,9 +85,11 @@ module Mica::HTTP2
     # `HPACK::Decoder::HUFFMAN_SCRATCH_MAX_BYTES` (4,096) bytes and up to
     # `HPACK::Decoder::RECENT_LITERAL_COUNT` (8) fields of at most
     # `HPACK::Decoder::RECENT_LITERAL_MAX_BYTES` (256) bytes each, and the
-    # encoder remembers `HPACK::Encoder::RECENT_FIELD_COUNT` (8) fields it
-    # took from its table, so at most 4,096 + 8 * 256 bytes beyond the
-    # tables themselves.
+    # encoder remembers up to `HPACK::Encoder::RECENT_FIELD_COUNT` (8)
+    # fields, each a static entry or a dynamic one of at most
+    # `HPACK::Encoder::RECENT_FIELD_MAX_BYTES` (256) bytes, so at most
+    # 4,096 + 8 * 256 + 8 * 256 bytes of Strings and scratch beyond the
+    # tables themselves, plus the two rings' eight-entry arrays.
     MAX_RETAINED_BYTESIZE = 2 * RETAINED_EVENT_COUNT * sizeof(Event) + RETAINED_HEADER_COUNT * sizeof(HPACK::Header) +
                             FRAME_HEADER_SIZE + DEFAULT_MAX_FRAME_SIZE
 
