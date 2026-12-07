@@ -1,5 +1,5 @@
 name: mica
-version: 0.1.1
+version: 0.10.1
 
 authors:
   - AgentC Consulting <agent_c@agentc.consulting>
@@ -9,7 +9,7 @@ description: |
   ecosystem: XML 1.0 and 1.1 with Namespaces, a streaming reader, DOM, builder and
   XPath 1.0. Secure by default; no libxml2.
 
-crystal: ">= 1.21.0, < 2.0.0"
+crystal: ">= 1.19.0, < 2.0.0"
 
 license: MIT
 repository: https://github.com/amberframework/mica

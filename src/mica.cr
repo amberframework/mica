@@ -5,8 +5,16 @@
 # input. No format needs a C library, and none reads the network or file
 # system while parsing.
 module Mica
-  VERSION = "0.1.1"
+  VERSION = "0.10.1"
 end
 
 require "./mica/core"
 require "./mica/xml"
+require "./mica/regex"
+require "./mica/deflate"
+require "./mica/brotli"
+require "./mica/yaml"
+require "./mica/hpack"
+require "./mica/http2"
+require "./mica/encoding"
+require "./mica/decimal"
