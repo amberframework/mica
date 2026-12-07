@@ -26,7 +26,13 @@ module Mica::HTTP2
     # The bin every connection uses.
     INSTANCE = new
 
-    @list_of_slots : Array(Slot) = Array(Slot).new(MAX_IDLE_BUFFERS) { Slot.new }
+    @list_of_slots : Array(Slot)
+
+    # Crystal 1.19 does not find `Slot` from the block of an instance
+    # variable's initializer, so the slots are made here.
+    def initialize
+      @list_of_slots = Array(Slot).new(MAX_IDLE_BUFFERS) { Slot.new }
+    end
 
     # Returns an empty buffer: an idle one when the bin holds one.
     def take : IO::Memory
