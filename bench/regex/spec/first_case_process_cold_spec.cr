@@ -48,7 +48,7 @@ private def run_the_driver(runner_directory : String, output_directory : String,
   settings = RegexBench::DriverSettings.new(
     runner_directory: runner_directory, output_directory: output_directory,
     corpus_directory: bench_directory("corpus"), data_directory: bench_directory("../data/regex"),
-    list_of_engines: list_of_engines, list_of_corpora: ["rebar"], case_filter: FIRST_CASE_ID,
+    list_of_engines: list_of_engines, list_of_corpora: ["rebar"], case_filter: FIRST_CASE_ID, list_of_case_ids: [] of String,
     max_amber_bytes: 0_i64, max_samples: 3, min_samples: 1, phase_seconds: 0.1, case_timeout_seconds: 600.0,
     redos_timeout_seconds: 10.0, process_cold_samples: process_cold_samples, case_order_seed: 1_u64,
     mica_ref: "spec", mica_commit: "spec", harness_commit: "spec")
