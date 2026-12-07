@@ -145,9 +145,10 @@ module Mica::HTTP2
     @spare_header_list : Array(HPACK::Header)? = nil
 
     @streams = {} of Int32 => Stream
-    # The stream opened or sent on directly last, while it is open: always
-    # one held in `@streams` under its own id, or nil. A connection that
-    # serves one stream at a time (a WebSocket) finds it with no lookup.
+    # The stream opened, sent on directly or sent DATA by the peer last,
+    # while it is open: always one held in `@streams` under its own id, or
+    # nil. A connection that serves one stream at a time (a WebSocket)
+    # finds it with no lookup.
     @last_used_stream : Stream? = nil
     # The last `CLOSED_STREAMS_KEPT` streams closed, with how each closed:
     # a ring whose oldest entry the next close overwrites, so closing a
@@ -714,7 +715,7 @@ module Mica::HTTP2
     private def handle_data(frame : DataFrame) : Nil
       stream_id = frame.stream_id.to_i32
       length = frame.payload_size.to_i64
-      stream = @streams[stream_id]?
+      stream = open_stream_used_last_or_looked_up(stream_id)
       if stream.nil? && idle?(stream_id)
         connection_error(ErrorCode::ProtocolError, "DATA on idle stream #{stream_id}")
         return

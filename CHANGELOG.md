@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+- `HTTP2::OutboundBin` takes no lock: each of its 64 idle buffers sits in
+  an atomic slot of its own, emptied with one swap and filled with one
+  compare-and-set. A small response takes 0 locks in the core instead of
+  4, and a take and give-back 2.3 ns instead of 11.6 ns (medians of 3
+  runs, `bench/http2/outbound_bin_and_data_bench.cr`, Apple M4, release
+  build). A connection at rest still holds no outbound buffer, the bin
+  still keeps at most 64 of at most 4 KiB, and a buffer comes out empty.
+  Requirement `H2-API-outbound-bin-lock-free`.
+- A received DATA frame finds the stream used last without a lookup in
+  the stream table, as `take_data_frame_header_for_direct_send` does
+  since 0.10.1; any other stream is looked up as before, and DATA on
+  closed, unknown and reused streams is answered as before. Receiving a
+  64-byte message on a lone stream takes 19.7 ns instead of 21.5 ns, and
+  on one of 64 open streams 19.7 ns instead of 22.3 ns. Frames that
+  alternate between two streams miss every time and cost one extra
+  compare and store (23.3/23.8/22.9 ns before, 25.6/22.9/22.9 ns after).
+  Received DATA now also sets the stream used last, so direct sends on one
+  stream while the peer uploads on another look theirs up each time (about
+  2 ns, same results).
+  Requirement `H2-API-receive-data-lone-stream`.
+
 ## 0.10.1 (2026-12-07)
 
 A server sending WebSocket messages on a lone HTTP/2 stream takes each
