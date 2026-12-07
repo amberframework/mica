@@ -162,12 +162,18 @@ end
   pieces it keeps that one frame, at most 16,393 bytes with the default
   SETTINGS_MAX_FRAME_SIZE (16,384, every preset's), sized to that frame,
   and lets it go once the frame is parsed. A connection at rest therefore
-  holds at most `Connection::MAX_RETAINED_BYTESIZE` (22,537 bytes, 22 KiB:
-  two event lists and the one frame still arriving) of reused storage,
+  holds at most `Connection::MAX_RETAINED_BYTESIZE` (23,305 bytes, 23 KiB:
+  two event lists, a request header list the application gave back
+  with `Connection#give_back_header_list`, at most
+  `RETAINED_HEADER_COUNT` fields, and the one frame still arriving) of reused storage,
   however large a burst it sent or read before; limits that allow larger
   frames raise the parser's share to one frame of their size. A server
   that answers one small request per read makes no new event list and no
-  new outbound buffer per request.
+  new outbound buffer per request, and, when it gives each request's
+  header list back, no new header list either; a decoder shares a
+  literal field a client repeats without indexing (`:path`,
+  `content-length`) instead of making its Strings again
+  (`HPACK::Decoder::RECENT_LITERAL_COUNT`).
 - **Events** (structs under `Mica::HTTP2::Event`): `RequestReceived`,
   `ResponseReceived` and `InformationalResponseReceived` (client side),
   `DataReceived`, `TrailersReceived`, `StreamEnded` (the peer half-closed

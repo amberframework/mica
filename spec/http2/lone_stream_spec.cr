@@ -134,6 +134,55 @@ describe "Mica::HTTP2::Connection serving one stream at a time" do
     (bytes_allocated_serving(peer, list_of_requests) / 1_000).should be < 360
   end
 
+  it_satisfies "H2-API-header-list-reuse", "decodes each request into the header list the application gave back, and allocates under 128 bytes per request for literals a client repeats" do
+    peer = Peer.new
+    peer.frames
+    connection = peer.connection
+    response = C.response
+    # As h2load sends a POST: :method POST, :scheme https and :authority
+    # indexed, :path and content-length as literals without indexing.
+    block = IO::Memory.new
+    block.write(Bytes[0x83, 0x87])
+    block.write_byte(0x04_u8)
+    block.write_byte(6_u8)
+    block << "/items"
+    block.write_byte(0x01_u8)
+    block.write_byte(11_u8)
+    block << "example.com"
+    block.write_byte(0x0f_u8)
+    block.write_byte(13_u8) # content-length: 28 = 15 + 13
+    block.write_byte(1_u8)
+    block << "0"
+    list_of_requests = Array(Bytes).new(2_000) do |index|
+      C.bytes(H2::HeadersFrame.new((1 + index * 2).to_u32, block.to_slice, end_stream: true, end_headers: true))
+    end
+    list_of_lists = [] of Array(Mica::HPACK::Header)
+    serve = ->(range : Range(Int32, Int32)) do
+      range.each do |index|
+        list_of_headers = nil
+        connection.receive_data(list_of_requests[index]) do |event|
+          list_of_headers = event.headers if event.is_a?(H2::RequestReceived)
+        end
+        list = list_of_headers || raise "no request"
+        list_of_lists << list if index < 2
+        list.map(&.name).should eq [":method", ":scheme", ":path", ":authority", "content-length"] if index < 2
+        list[2].value.should eq "/items"
+        connection.send_headers(1 + index * 2, response, end_stream: true)
+        connection.data_to_send { }
+        connection.give_back_header_list(list)
+      end
+    end
+    serve.call(0...1_000)
+    list_of_lists[0].same?(list_of_lists[1]).should be_true
+    before = GC.stats.total_bytes
+    serve.call(1_000...2_000)
+    ((GC.stats.total_bytes - before) / 1_000).should be < 128
+    # A list grown past RETAINED_HEADER_COUNT is let go.
+    large = Array(Mica::HPACK::Header).new(H2::Connection::RETAINED_HEADER_COUNT + 1)
+    connection.give_back_header_list(large)
+    connection.@spare_header_list.same?(large).should be_false
+  end
+
   it_satisfies "H2-API-lone-stream", "decodes a large header block from the parser's buffer without copying the block" do
     peer = Peer.new
     peer.frames
