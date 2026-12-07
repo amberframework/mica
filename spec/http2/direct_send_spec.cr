@@ -145,6 +145,63 @@ describe Mica::HTTP2::Connection do
       send_state(connection, 1).should eq before
     end
 
+    it "raises on a negative payload size, changing nothing" do
+      connection = peer_with_open_response.connection
+      before = send_state(connection, 1)
+      header = Bytes.new(H2::FRAME_HEADER_SIZE, 0xAA_u8)
+      expect_raises(ArgumentError) do
+        connection.take_data_frame_header_for_direct_send(1, -1, header)
+      end
+      send_state(connection, 1).should eq before
+      header.all?(0xAA_u8).should be_true
+    end
+
+    it_satisfies "H2-API-direct-send", "writes only the first 9 bytes of a longer header buffer" do
+      connection = peer_with_open_response.connection
+      header = Bytes.new(23) { |index| (100 + index).to_u8 }
+      connection.take_data_frame_header_for_direct_send(1, 14, header).should be_true
+      header[H2::FRAME_HEADER_SIZE..].should eq Bytes.new(14) { |index| (109 + index).to_u8 }
+      wire = IO::Memory.new
+      wire.write(header)
+      frame = C.frames_of(wire.to_slice).first.as(H2::DataFrame)
+      frame.data.should eq header[H2::FRAME_HEADER_SIZE..]
+    end
+
+    it_satisfies "H2-API-direct-send", "with end_stream can queue the connection WINDOW_UPDATE that closing the stream owes" do
+      # The connection window is the smallest allowed, so a credit of half of
+      # it (32,768 bytes) goes out as a WINDOW_UPDATE.
+      peer = Peer.new(limits: H2::ConnectionLimits.custom(connection_window_size: H2::DEFAULT_WINDOW_SIZE.to_i32))
+      connection = peer.connection
+      # Stream 1 leaves 40,000 bytes unacknowledged when it closes; the core
+      # keeps them for a late acknowledgment.
+      peer.request(1, end_stream: false)
+      peer.send(H2::DataFrame.new(1_u32, Bytes.new(16_384)), H2::DataFrame.new(1_u32, Bytes.new(16_384)),
+        H2::DataFrame.new(1_u32, Bytes.new(7_232), end_stream: true))
+      connection.send_headers(1, C.response, end_stream: true)
+      # Then `CLOSED_STREAMS_KEPT` - 1 streams each close with 1 byte unacknowledged.
+      (H2::Connection::CLOSED_STREAMS_KEPT - 1).times do |index|
+        stream_id = 3 + index * 2
+        peer.request(stream_id, end_stream: false)
+        peer.send(H2::DataFrame.new(stream_id.to_u32, Bytes.new(1), end_stream: true))
+        connection.send_headers(stream_id, C.response, end_stream: true)
+      end
+      last_stream_id = 1 + H2::Connection::CLOSED_STREAMS_KEPT * 2
+      peer.request(last_stream_id, end_stream: false)
+      peer.send(H2::DataFrame.new(last_stream_id.to_u32, Bytes.new(1), end_stream: true))
+      connection.send_headers(last_stream_id, C.response)
+      peer.frames
+      connection.outbound_bytes.should eq 0
+      connection.stream_state(last_stream_id).should eq H2::StreamState::HalfClosedRemote
+
+      # Closing this stream keeps its byte and drops stream 1's 40,000,
+      # which the connection is credited in a WINDOW_UPDATE.
+      directly_sent_frame(connection, last_stream_id, "bye".to_slice, end_stream: true)
+      connection.stream_state(last_stream_id).should eq H2::StreamState::Closed
+      connection.outbound_bytes.should be > 0
+      list_of_updates = peer.frames.compact_map(&.as?(H2::WindowUpdateFrame))
+      list_of_updates.map { |frame| {frame.stream_id, frame.increment} }.should eq [{0_u32, 40_000_u32}]
+    end
+
     it_satisfies "H2-API-direct-send", "with end_stream moves an open stream to half-closed (local), as send_data does" do
       connection = peer_with_open_response.connection
       directly_sent_frame(connection, 1, "bye".to_slice, end_stream: true).end_stream?.should be_true

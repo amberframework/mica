@@ -13,7 +13,10 @@
   and returns `true`. Otherwise it changes nothing and returns `false`.
   The payload never enters the core, so a server (Amber's WebSocket over
   HTTP/2) writes each message from its own buffer with no copy.
-  Requirement `H2-API-direct-send`.
+  Without *end_stream* a `true` call queues nothing; with *end_stream*,
+  closing the stream can queue a connection WINDOW_UPDATE (the credit of
+  the oldest closed stream the core kept), which the caller writes after
+  its frame. Requirement `H2-API-direct-send`.
 
 ## 0.8.0 (2026-12-06)
 

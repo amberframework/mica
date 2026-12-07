@@ -394,7 +394,16 @@ module Mica::HTTP2
     # `send_data` would, and the caller must write the header and then the
     # payload before any frame it takes from `data_to_send` later. Returns
     # `false` otherwise, changing nothing, and the caller sends the bytes
-    # with `send_data` instead.
+    # with `send_data` instead. Only *header* is written into: its bytes past
+    # the first `FRAME_HEADER_SIZE` keep their content.
+    #
+    # Without *end_stream* a `true` call queues nothing. With *end_stream*,
+    # closing the stream can queue a frame of the core's own: the stream's
+    # unacknowledged bytes are kept for a late `acknowledge_received_data`,
+    # and keeping them may drop the oldest such stream and credit its bytes
+    # to the connection in a WINDOW_UPDATE. So after a `true` call with
+    # *end_stream*, the caller writes its frame, then checks
+    # `outbound_bytes` and writes what `data_to_send` gives it.
     #
     # ```
     # header = Bytes.new(Mica::HTTP2::FRAME_HEADER_SIZE)
