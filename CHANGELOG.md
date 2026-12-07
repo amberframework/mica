@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 (2026-12-07)
 
 HTTP/2 requests cost less to decode and to hand to an application: a
 server that answers one small request after another makes no new header
@@ -40,7 +40,9 @@ each field's bytes once.
 - The HPACK coder state (the decoder's Huffman scratch and recent
   literals, the encoder's recent fields) is outside
   `MAX_RETAINED_BYTESIZE`, as the dynamic tables are: at most
-  4,096 + 8 * 256 + 8 * 256 bytes beyond the tables.
+  4,096 + 8 * 256 + 8 * 256 bytes beyond the tables, plus the two
+  rings' eight-entry arrays.
+- `Mica::VERSION` reads 0.9.0.
 
 ## 0.8.0 (2026-12-06)
 
