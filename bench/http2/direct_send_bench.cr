@@ -45,7 +45,7 @@ module DirectSendBench
 
   # Returns the median ns per call and the bytes allocated over the timed
   # rounds, calling `take_data_frame_header_for_direct_send` on the stream
-  # id *pick* gives for each call index.
+  # id the block gives for each call index.
   def self.measure(connection : H2::Connection, rounds : Int32, & : Int32 -> Int32) : {Float64, UInt64}
     header = Bytes.new(H2::FRAME_HEADER_SIZE)
     taken = 0_i64
