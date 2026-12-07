@@ -262,11 +262,14 @@ describe Mica::HTTP2::Connection do
         stream_id_used_last(connection).should eq 1
         before = GC.stats.total_bytes
         taken = 0
-        1_000.times { taken += 1 if connection.take_data_frame_header_for_direct_send(1, 10, header) }
+        10_000.times { taken += 1 if connection.take_data_frame_header_for_direct_send(1, 10, header) }
         allocated = GC.stats.total_bytes - before
-        taken.should eq 1_000
-        allocated.should eq 0
-        connection.stream_send_window(1).should eq 65_535 + 1_000_000 - 1_001 * 10
+        taken.should eq 10_000
+        # Under 1 byte a call: no call allocates (the smallest allocation is
+        # 16 bytes). The count is process-wide, and under -Dpreview_mt
+        # another thread's few bytes can land in the window.
+        allocated.should be < 10_000
+        connection.stream_send_window(1).should eq 65_535 + 1_000_000 - 10_001 * 10
       end
 
       it_satisfies "H2-API-direct-send-lone-stream", "debits the stream asked for, not the one used last" do
