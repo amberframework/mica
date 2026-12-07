@@ -153,7 +153,11 @@ end
   queues its first frame after a write and gives it back once
   `data_to_send` has taken its bytes, so a connection at rest holds
   none. The block form recycles the buffer it yields; the form without a
-  block returns a copy the caller owns and recycles the buffer too. The bin keeps at most `OutboundBin::MAX_IDLE_BUFFERS` (64)
+  block returns a copy the caller owns and recycles the buffer too.
+  Taking and giving back use no lock: each idle buffer sits in an atomic
+  slot of its own, so connections on several threads share the bin
+  without waiting on one another, and a buffer comes out empty.
+  The bin keeps at most `OutboundBin::MAX_IDLE_BUFFERS` (64)
   idle buffers of at most `Connection::RETAINED_BUFFER_BYTESIZE` (4 KiB)
   each; a larger one goes to the collector. An event list with room for
   more than `Connection::RETAINED_EVENT_COUNT` (64) events is let go
@@ -214,6 +218,7 @@ end
   in the outbound queue. It finds the stream it opened or used last
   without a stream table lookup, so a connection that sends one message
   after another on a lone stream (a WebSocket) pays for no hash lookup.
+  A DATA frame that arrives finds its stream the same way.
   A SETTINGS_INITIAL_WINDOW_SIZE change moves every open
   stream's window, below zero if need be. Received DATA (padding included)
   is charged to the stream and the connection; `acknowledge_received_data`
