@@ -201,7 +201,11 @@ end
 - **Flow control.** `send_data` queues at most
   `local_flow_control_window(stream_id)` bytes, split to the peer's
   SETTINGS_MAX_FRAME_SIZE, and returns the count; the rest waits for
-  `WindowUpdated`. A SETTINGS_INITIAL_WINDOW_SIZE change moves every open
+  `WindowUpdated`. A caller that writes a payload to the socket itself
+  takes its frame header with `take_data_frame_header_for_direct_send`,
+  which debits the same windows and refuses (changing nothing) when the
+  payload does not fit them or the peer's frame size, or when frames wait
+  in the outbound queue. A SETTINGS_INITIAL_WINDOW_SIZE change moves every open
   stream's window, below zero if need be. Received DATA (padding included)
   is charged to the stream and the connection; `acknowledge_received_data`
   returns the credit in WINDOW_UPDATE frames once half a window is

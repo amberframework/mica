@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- New `HTTP2::Connection#take_data_frame_header_for_direct_send(stream_id,
+  payload_bytesize, header, end_stream = false)`: for one DATA frame whose
+  payload the caller writes to the socket itself, it checks that the
+  stream is open for sending with its final headers sent, that the
+  payload fits the peer's SETTINGS_MAX_FRAME_SIZE, the stream's send
+  window and the connection's, and that no frame waits in the outbound
+  queue; then it debits both windows, applies END_STREAM to the stream
+  state as `send_data` does, writes the 9-byte frame header into *header*
+  and returns `true`. Otherwise it changes nothing and returns `false`.
+  The payload never enters the core, so a server (Amber's WebSocket over
+  HTTP/2) writes each message from its own buffer with no copy.
+  Requirement `H2-API-direct-send`.
+
 ## 0.8.0 (2026-12-06)
 
 An HTTP/2 connection at rest holds no outbound buffer, and the block form

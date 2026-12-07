@@ -379,6 +379,50 @@ module Mica::HTTP2
       count
     end
 
+    # Takes the right to send one DATA frame of *payload_bytesize* bytes on
+    # *stream_id* that the caller writes to the socket itself, after the
+    # 9-byte frame header this writes into *header* (at least
+    # `FRAME_HEADER_SIZE` bytes). The payload never enters the core, so a
+    # server can write a message straight from its own buffer with no copy.
+    #
+    # Returns `true` when the stream is open for sending and has sent its
+    # final headers, *payload_bytesize* fits the peer's
+    # SETTINGS_MAX_FRAME_SIZE, the stream's send window and the connection's,
+    # and no frame waits in the outbound queue (frames queued earlier must
+    # reach the socket first). Then both windows are debited by
+    # *payload_bytesize*, *end_stream* ends our side of the stream as
+    # `send_data` would, and the caller must write the header and then the
+    # payload before any frame it takes from `data_to_send` later. Returns
+    # `false` otherwise, changing nothing, and the caller sends the bytes
+    # with `send_data` instead.
+    #
+    # ```
+    # header = Bytes.new(Mica::HTTP2::FRAME_HEADER_SIZE)
+    # if connection.take_data_frame_header_for_direct_send(stream_id, payload.size, header)
+    #   socket.write(header)
+    #   socket.write(payload)
+    # else
+    #   connection.send_data(stream_id, payload)
+    # end
+    # ```
+    def take_data_frame_header_for_direct_send(stream_id : Int32, payload_bytesize : Int32, header : Bytes,
+                                               end_stream : Bool = false) : Bool
+      if header.size < FRAME_HEADER_SIZE
+        raise ArgumentError.new("A frame header needs #{FRAME_HEADER_SIZE} bytes, got #{header.size}")
+      end
+      raise ArgumentError.new("Negative payload size #{payload_bytesize}") if payload_bytesize < 0
+      return false if @terminated || outbound_bytes > 0
+      stream = @streams[stream_id]?
+      return false unless stream && stream.local_open? && stream.final_headers_sent?
+      return false if payload_bytesize > @peer_max_frame_size
+      return false if payload_bytesize > stream.send_window || payload_bytesize > @connection_send_window
+      write_data_frame_header(header, stream_id, payload_bytesize, end_stream)
+      stream.send_window -= payload_bytesize
+      @connection_send_window -= payload_bytesize
+      local_ended(stream) if end_stream
+      true
+    end
+
     # Ends our side of the stream with an empty DATA frame.
     def end_stream(stream_id : Int32) : Nil
       send_data(stream_id, Bytes.empty, end_stream: true)
@@ -1360,6 +1404,17 @@ module Mica::HTTP2
 
     private def queue_frame(frame : Frame) : Nil
       frame.write(outbound, max_frame_size: @peer_max_frame_size)
+    end
+
+    # Writes the 9-byte header of a DATA frame into *header*, as
+    # `DataFrame#write` writes it.
+    private def write_data_frame_header(header : Bytes, stream_id : Int32, payload_bytesize : Int32, end_stream : Bool) : Nil
+      header[0] = (payload_bytesize >> 16).to_u8!
+      header[1] = (payload_bytesize >> 8).to_u8!
+      header[2] = payload_bytesize.to_u8!
+      header[3] = FrameType::Data.value
+      header[4] = end_stream ? Flags::END_STREAM : 0_u8
+      IO::ByteFormat::BigEndian.encode(stream_id.to_u32 & MAX_STREAM_ID, header[5, 4])
     end
 
     # The buffer frames are queued in, taken from `OutboundBin` when none is.
