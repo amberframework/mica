@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 (2026-12-07)
+
+A server can write a DATA frame's payload straight to its socket: the core
+debits both send windows and writes the frame header, and the payload never
+passes through the outbound buffer.
 
 - New `HTTP2::Connection#take_data_frame_header_for_direct_send(stream_id,
   payload_bytesize, header, end_stream = false)`: for one DATA frame whose
@@ -17,6 +21,7 @@
   closing the stream can queue a connection WINDOW_UPDATE (the credit of
   the oldest closed stream the core kept), which the caller writes after
   its frame. Requirement `H2-API-direct-send`.
+
 ## 0.9.0 (2026-12-07)
 
 HTTP/2 requests cost less to decode and to hand to an application: a
