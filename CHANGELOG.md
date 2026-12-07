@@ -18,6 +18,9 @@
   on one of 64 open streams 19.7 ns instead of 22.3 ns. Frames that
   alternate between two streams miss every time and cost one extra
   compare and store (23.3/23.8/22.9 ns before, 25.6/22.9/22.9 ns after).
+  Received DATA now also sets the stream used last, so direct sends on one
+  stream while the peer uploads on another look theirs up each time (about
+  2 ns, same results).
   Requirement `H2-API-receive-data-lone-stream`.
 
 ## 0.10.1 (2026-12-07)

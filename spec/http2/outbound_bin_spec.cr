@@ -37,7 +37,9 @@ describe Mica::HTTP2::OutboundBin do
   end
 
   it_satisfies "H2-API-outbound-bin-lock-free", "holds no lock" do
-    types_of_fields(H2::OutboundBin.new).should eq ["Array(Mica::HTTP2::OutboundBin::Slot)"]
+    bin = H2::OutboundBin.new
+    types_of_fields(bin).should eq ["Array(Mica::HTTP2::OutboundBin::Slot)"]
+    types_of_fields(bin.@list_of_slots.first).should eq ["Atomic(IO::Memory | Nil)"]
   end
 
   it_satisfies "H2-API-outbound-bin-lock-free", "hands a buffer to one taker only until it is given back" do
@@ -99,7 +101,9 @@ describe Mica::HTTP2::OutboundBin do
     end
   end
 
-  {% if flag?(:execution_context) %}
+  # Execution contexts are on by default since Crystal 1.21, so the plain
+  # spec run covers this; 1.19 and 1.20 need -Dpreview_mt -Dexecution_context.
+  {% if flag?(:execution_context) || (compare_versions(Crystal::VERSION, "1.21.0") >= 0 && !flag?(:without_mt) && !flag?(:preview_mt)) %}
     it_satisfies "H2-API-outbound-bin-lock-free", "gives each of 4 threads buffers no other thread holds" do
       bin = H2::OutboundBin.new
       context = Fiber::ExecutionContext::Parallel.new("outbound-bin-spec", 4)
