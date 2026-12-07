@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.10.1 (2026-12-07)
+
+A server sending WebSocket messages on a lone HTTP/2 stream takes each
+DATA frame header faster.
 
 - `HTTP2::Connection#take_data_frame_header_for_direct_send` finds the
   stream it opened or used last without a lookup in the stream table when
@@ -10,7 +13,9 @@
   of the lookup. A server sending WebSocket messages on a lone stream
   takes each frame header in 4.5 ns instead of 6.7 ns
   (`bench/http2/direct_send_bench.cr`, Apple M1 Max, release build);
-  calls keep allocating nothing. Requirement
+  on streams alternating ids each call does one extra compare and store
+  (`many_alternating`: 7.81/8.86/9.16 ns before, 8.58/9.40/15.15 ns
+  after); calls keep allocating nothing. Requirement
   `H2-API-direct-send-lone-stream`.
 
 ## 0.10.0 (2026-12-07)
