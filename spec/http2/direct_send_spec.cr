@@ -45,6 +45,27 @@ private def directly_sent_frame(connection : H2::Connection, stream_id : Int32, 
   list_of_frames.first.as(H2::DataFrame)
 end
 
+# The id of the stream the connection would take a direct send on with no
+# table lookup, or nil. Reads the core's private field: nothing public
+# tells a lookup from none.
+private def stream_id_used_last(connection : H2::Connection) : Int32?
+  if stream = connection.@last_used_stream
+    stream.id
+  end
+end
+
+# A server peer with streams 1 and 3 open, each with response headers sent
+# and every queued frame taken.
+private def peer_with_two_open_responses : Peer
+  peer = Peer.new
+  peer.request(1, end_stream: false)
+  peer.request(3, end_stream: false)
+  peer.connection.send_headers(1, C.response)
+  peer.connection.send_headers(3, C.response)
+  peer.frames
+  peer
+end
+
 describe Mica::HTTP2::Connection do
   describe "#take_data_frame_header_for_direct_send" do
     it_satisfies "H2-API-direct-send", "writes the header of one DATA frame and debits both windows by the payload size exactly" do
@@ -229,6 +250,122 @@ describe Mica::HTTP2::Connection do
       list_of_frames = peer.frames
       list_of_frames.sum { |frame| frame.as(H2::DataFrame).data.size }.should eq 16_383
       connection.stream_send_window(1).should eq 0
+    end
+
+    context "with the stream it used last" do
+      it_satisfies "H2-API-direct-send-lone-stream", "uses a lone stream call after call, allocating nothing" do
+        peer = peer_with_open_response
+        connection = peer.connection
+        peer.send(H2::WindowUpdateFrame.new(0_u32, 1_000_000_u32), H2::WindowUpdateFrame.new(1_u32, 1_000_000_u32))
+        header = Bytes.new(H2::FRAME_HEADER_SIZE)
+        connection.take_data_frame_header_for_direct_send(1, 10, header).should be_true
+        stream_id_used_last(connection).should eq 1
+        before = GC.stats.total_bytes
+        taken = 0
+        1_000.times { taken += 1 if connection.take_data_frame_header_for_direct_send(1, 10, header) }
+        allocated = GC.stats.total_bytes - before
+        taken.should eq 1_000
+        allocated.should eq 0
+        connection.stream_send_window(1).should eq 65_535 + 1_000_000 - 1_001 * 10
+      end
+
+      it_satisfies "H2-API-direct-send-lone-stream", "debits the stream asked for, not the one used last" do
+        connection = peer_with_two_open_responses.connection
+        stream_id_used_last(connection).should eq 3
+        # Without the id check on the stream used last, stream 3 pays here.
+        directly_sent_frame(connection, 1, Bytes.new(100)).stream_id.should eq 1_u32
+        connection.stream_send_window(1).should eq 65_535 - 100
+        connection.stream_send_window(3).should eq 65_535
+        directly_sent_frame(connection, 3, Bytes.new(30)).stream_id.should eq 3_u32
+        connection.stream_send_window(1).should eq 65_535 - 100
+        connection.stream_send_window(3).should eq 65_535 - 30
+        connection.connection_send_window.should eq 65_535 - 130
+      end
+
+      it_satisfies "H2-API-direct-send-lone-stream", "uses the stream opened last, and the stream it looked up after that" do
+        peer = Peer.new
+        connection = peer.connection
+        stream_id_used_last(connection).should be_nil
+        peer.request(1, end_stream: false)
+        stream_id_used_last(connection).should eq 1
+        peer.request(3, end_stream: false)
+        stream_id_used_last(connection).should eq 3
+        connection.send_headers(1, C.response)
+        peer.frames
+        directly_sent_frame(connection, 1, Bytes.new(5))
+        stream_id_used_last(connection).should eq 1
+        # A refused call on another open stream still makes it the one used last.
+        expect_refused(connection, 3, 5)
+        stream_id_used_last(connection).should eq 3
+        # A stream that is not open leaves the one used last as it was.
+        expect_refused(connection, 99, 5)
+        stream_id_used_last(connection).should eq 3
+      end
+
+      it_satisfies "H2-API-direct-send-lone-stream", "forgets a stream that closes, and refuses it once the object serves the next stream" do
+        peer = Peer.new
+        peer.request(1, end_stream: true)
+        connection = peer.connection
+        connection.send_headers(1, C.response)
+        peer.frames
+        directly_sent_frame(connection, 1, "bye".to_slice, end_stream: true)
+        connection.stream_state(1).should eq H2::StreamState::Closed
+        stream_id_used_last(connection).should be_nil
+        expect_refused(connection, 1, 1)
+        # Stream 3 reuses stream 1's object.
+        peer.request(3, end_stream: false)
+        stream_id_used_last(connection).should eq 3
+        connection.send_headers(3, C.response)
+        peer.frames
+        expect_refused(connection, 1, 1)
+        directly_sent_frame(connection, 3, Bytes.new(7)).stream_id.should eq 3_u32
+        connection.stream_send_window(3).should eq 65_535 - 7
+      end
+
+      it_satisfies "H2-API-direct-send-lone-stream", "forgets a stream the peer or the application resets" do
+        peer = peer_with_two_open_responses
+        connection = peer.connection
+        peer.send(H2::RstStreamFrame.new(3_u32, H2::ErrorCode::Cancel))
+        stream_id_used_last(connection).should be_nil
+        expect_refused(connection, 3, 1)
+        directly_sent_frame(connection, 1, Bytes.new(1))
+        stream_id_used_last(connection).should eq 1
+        connection.reset_stream(1)
+        stream_id_used_last(connection).should be_nil
+        peer.frames
+        expect_refused(connection, 1, 1)
+      end
+
+      it_satisfies "H2-API-direct-send-lone-stream", "forgets a stream the server's GOAWAY refuses" do
+        client = Peer.new(role: H2::Role::Client, limits: H2::ConnectionLimits::CLIENT)
+        connection = client.connection
+        connection.send_headers(1, C.request("/upload", "POST"))
+        connection.send_headers(3, C.request("/upload", "POST"))
+        client.frames
+        stream_id_used_last(connection).should eq 3
+        client.send(H2::GoawayFrame.new(1_u32, H2::ErrorCode::NoError))
+        connection.stream_state(3).should eq H2::StreamState::Closed
+        stream_id_used_last(connection).should be_nil
+        client.frames
+        expect_refused(connection, 3, 1)
+        directly_sent_frame(connection, 1, Bytes.new(4)).stream_id.should eq 1_u32
+      end
+
+      it_satisfies "H2-API-direct-send-lone-stream", "forgets a closed stream whose object a malformed request takes and never opens" do
+        peer = Peer.new
+        connection = peer.connection
+        peer.request(1, end_stream: false)
+        connection.send_headers(1, C.response, end_stream: true)
+        peer.send(H2::RstStreamFrame.new(1_u32, H2::ErrorCode::Cancel))
+        stream_id_used_last(connection).should be_nil
+        # No :path: stream 3 takes the spare object, then is reset unopened.
+        malformed = [C.header(":method", "GET"), C.header(":scheme", "https"), C.header(":authority", "example.com")]
+        peer.request(3, malformed, end_stream: false)
+        connection.stream_state(3).should eq H2::StreamState::Closed
+        stream_id_used_last(connection).should be_nil
+        peer.frames
+        expect_refused(connection, 3, 1)
+      end
     end
   end
 end
