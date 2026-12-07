@@ -54,6 +54,10 @@ module Mica::HTTP2
     # let go after use.
     RETAINED_EVENT_COUNT = 64
 
+    # The most fields a request header list given back for reuse
+    # (`#give_back_header_list`) may have room for; a larger one is let go.
+    RETAINED_HEADER_COUNT = 32
+
     # The most bytes of reused storage a connection keeps at rest (once
     # `data_to_send` has taken what was queued), with frames of at most the
     # default SETTINGS_MAX_FRAME_SIZE (16,384, which every
@@ -63,16 +67,31 @@ module Mica::HTTP2
     #
     # * two event lists (the one being filled and the spare) with room for
     #   `RETAINED_EVENT_COUNT` events each: 2 * 64 * sizeof(Event) =
-    #   2 * 64 * 48 = 6,144 bytes on a 64-bit target, and
+    #   2 * 64 * 48 = 6,144 bytes on a 64-bit target,
+    # * a request header list the application gave back
+    #   (`#give_back_header_list`) with room for `RETAINED_HEADER_COUNT`
+    #   fields: 32 * sizeof(HPACK::Header) = 32 * 24 = 768 bytes, and
     # * the frame parser's carry-over, which is empty once every read held
     #   whole frames and, while a frame is still arriving, holds that one
     #   frame: at most `FRAME_HEADER_SIZE` + `DEFAULT_MAX_FRAME_SIZE` =
     #   9 + 16,384 = 16,393 bytes,
     #
-    # 6,144 + 16,393 = 22,537 bytes in all (0.7.0 kept three 4,096-byte
+    # 6,144 + 768 + 16,393 = 23,305 bytes in all (0.7.0 kept three 4,096-byte
     # buffers more: 34,825). Limits that allow larger frames raise the
     # parser's share to one frame of their size.
-    MAX_RETAINED_BYTESIZE = 2 * RETAINED_EVENT_COUNT * sizeof(Event) + FRAME_HEADER_SIZE + DEFAULT_MAX_FRAME_SIZE
+    #
+    # The HPACK coder state is outside this budget, as the dynamic tables
+    # are: the decoder keeps a Huffman scratch buffer of at most
+    # `HPACK::Decoder::HUFFMAN_SCRATCH_MAX_BYTES` (4,096) bytes and up to
+    # `HPACK::Decoder::RECENT_LITERAL_COUNT` (8) fields of at most
+    # `HPACK::Decoder::RECENT_LITERAL_MAX_BYTES` (256) bytes each, and the
+    # encoder remembers up to `HPACK::Encoder::RECENT_FIELD_COUNT` (8)
+    # fields, each a static entry or a dynamic one of at most
+    # `HPACK::Encoder::RECENT_FIELD_MAX_BYTES` (256) bytes, so at most
+    # 4,096 + 8 * 256 + 8 * 256 bytes of Strings and scratch beyond the
+    # tables themselves, plus the two rings' eight-entry arrays.
+    MAX_RETAINED_BYTESIZE = 2 * RETAINED_EVENT_COUNT * sizeof(Event) + RETAINED_HEADER_COUNT * sizeof(HPACK::Header) +
+                            FRAME_HEADER_SIZE + DEFAULT_MAX_FRAME_SIZE
 
     # The largest dynamic table our HPACK encoder keeps, whatever larger
     # SETTINGS_HEADER_TABLE_SIZE the peer allows.
@@ -121,6 +140,9 @@ module Mica::HTTP2
     # The event list the block form of `receive_data` fills next; nil while
     # that list is in use.
     @list_of_spare_events : Array(Event)? = [] of Event
+    # A header list the application gave back (`#give_back_header_list`),
+    # which the next header block is decoded into.
+    @spare_header_list : Array(HPACK::Header)? = nil
 
     @streams = {} of Int32 => Stream
     # The last `CLOSED_STREAMS_KEPT` streams closed, with how each closed:
@@ -303,6 +325,9 @@ module Mica::HTTP2
       if list_of_spare_events = @list_of_spare_events
         bytesize += list_of_spare_events.@capacity * sizeof(Event)
       end
+      if spare_header_list = @spare_header_list
+        bytesize += spare_header_list.@capacity * sizeof(HPACK::Header)
+      end
       bytesize
     end
 
@@ -313,7 +338,19 @@ module Mica::HTTP2
     # the default SETTINGS_MAX_FRAME_SIZE, more when the limits allow larger
     # frames.
     def max_retained_bytesize : Int32
-      2 * RETAINED_EVENT_COUNT * sizeof(Event) + @parser.max_retained_bytesize
+      2 * RETAINED_EVENT_COUNT * sizeof(Event) + RETAINED_HEADER_COUNT * sizeof(HPACK::Header) +
+        @parser.max_retained_bytesize
+    end
+
+    # Gives back the header list of a `RequestReceived` event once the
+    # application is done with it, so the next header block is decoded
+    # into it instead of a new list. The caller must hold no other
+    # reference it still reads: the list is cleared and refilled. A list
+    # with room for more than `RETAINED_HEADER_COUNT` fields is let go.
+    def give_back_header_list(list_of_headers : Array(HPACK::Header)) : Nil
+      return if list_of_headers.@capacity > RETAINED_HEADER_COUNT
+      list_of_headers.clear
+      @spare_header_list = list_of_headers
     end
 
     # Returns the number of bytes `data_to_send` would return.
@@ -778,7 +815,8 @@ module Mica::HTTP2
 
     private def complete_header_block(stream_id : Int32, block : Bytes, end_stream : Bool,
                                       forced_error : ErrorCode?) : Nil
-      list_of_headers = [] of HPACK::Header
+      list_of_headers = @spare_header_list || [] of HPACK::Header
+      @spare_header_list = nil
       too_large = false
       begin
         @decoder.decode(block) { |header| list_of_headers << header }
@@ -1487,7 +1525,8 @@ module Mica::HTTP2
 
     private def sendable_as_is?(header : HPACK::Header) : Bool
       name = header.name
-      return false if name.each_byte.any? { |byte| 0x41 <= byte <= 0x5a }
+      # The block form of each_byte makes no iterator object.
+      name.each_byte { |byte| return false if 0x41 <= byte <= 0x5a }
       return false if FieldRules::CONNECTION_SPECIFIC_NAMES.includes?(name)
       !(name == "te" && header.value != "trailers")
     end

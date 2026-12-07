@@ -17,6 +17,49 @@
   closing the stream can queue a connection WINDOW_UPDATE (the credit of
   the oldest closed stream the core kept), which the caller writes after
   its frame. Requirement `H2-API-direct-send`.
+## 0.9.0 (2026-12-07)
+
+HTTP/2 requests cost less to decode and to hand to an application: a
+server that answers one small request after another makes no new header
+list, no new Strings for a literal field the client repeats, and checks
+each field's bytes once.
+
+- `HTTP2::Connection#give_back_header_list(list)` is new: the next header
+  block is decoded into a `RequestReceived` list the application gave
+  back once it is done with it, instead of a new list. The caller must
+  keep no other reference it still reads: the list is cleared and
+  refilled. A list with room for more than
+  `Connection::RETAINED_HEADER_COUNT` (32) fields is let go, and the list
+  counts in `retained_bytesize` and `MAX_RETAINED_BYTESIZE`, which grows
+  from 22,537 to 23,305 bytes (32 fields of 24 bytes).
+- `HPACK::Decoder` checks a literal field without indexing of at most
+  `RECENT_LITERAL_MAX_BYTES` (256) bytes as it decodes it. A repeat of one of the `RECENT_LITERAL_COUNT` (8) newest such fields
+  (well-formed, not never-indexed, name and value at most
+  `RECENT_LITERAL_MAX_BYTES`, 256, as `Header#size`) returns the field
+  made before, sharing its Strings. A well-formed literal without indexing of at most 256 bytes is now
+  marked `Header#known_well_formed?`; a longer one is checked later, as
+  before.
+- `HPACK::Decoder` decodes a Huffman string into a kept scratch buffer (at
+  most `HUFFMAN_SCRATCH_MAX_BYTES`, 4 KiB) and makes a String of its exact
+  size, one allocation instead of two.
+- `HPACK::Encoder` remembers the `RECENT_FIELD_COUNT` (8) fields it sent
+  lately as an index, so a repeated response field (`:status` 200, a
+  content type) is found by a byte compare instead of two hash lookups;
+  a dynamic entry larger than `RECENT_FIELD_MAX_BYTES` (256) is not kept.
+  The bytes on the wire are unchanged.
+- `HPACK::Header#fits_http1_field_syntax?` is new. The scan that marks a
+  field `known_well_formed?` also records whether every name byte after
+  an optional leading colon is an RFC 9110 token character and every
+  value byte is HTAB, SP, a visible ASCII character or 0x80 to 0xff: the
+  rules `HTTP::Headers#add` checks. A server that copies request fields
+  into `HTTP::Headers` can skip that second check for a field that fits.
+  Static-table fields fit.
+- The HPACK coder state (the decoder's Huffman scratch and recent
+  literals, the encoder's recent fields) is outside
+  `MAX_RETAINED_BYTESIZE`, as the dynamic tables are: at most
+  4,096 + 8 * 256 + 8 * 256 bytes beyond the tables, plus the two
+  rings' eight-entry arrays.
+- `Mica::VERSION` reads 0.9.0.
 
 ## 0.8.0 (2026-12-06)
 
