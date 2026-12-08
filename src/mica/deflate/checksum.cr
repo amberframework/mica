@@ -60,26 +60,38 @@ module Mica::Deflate
       # CRC register past that many bytes (multiply it by x^(8 * bytes)
       # modulo the polynomial), one table per byte of the register.
       #
+      # Computed without the CRC-32 instructions: the constants below are
+      # initialized when the program starts, on every AArch64 processor,
+      # with or without the instructions.
+      #
       # The tables are a `Slice` rather than a `StaticArray`: a 4 KiB
       # `StaticArray` returned by value is moved one element at a time in
       # the IR, a basic block of thousands of instructions in this method
       # and in the constants' initializers that took seconds of instruction
       # selection in every release build.
       private def self.shift_tables(bytes : Int32) : Slice(UInt32)
+        # The register's top bit stands for x^0 and each lower bit for the
+        # next power, so this moves x^0 past the stream, and one more
+        # multiplication by x gives the result for each lower bit.
+        value = 0x8000_0000_u32
+        bytes.times { value = TABLES[value & 0xFF] ^ (value >> 8) }
         tables = Slice(UInt32).new(1024, 0_u32)
-        32.times do |bit|
-          value = 1_u32 << bit
-          (bytes // 8).times { value = crc32x(value, 0_u64) }
+        31.downto(0) do |bit|
           base = (bit >> 3) * 256
           mask = 1 << (bit & 7)
           256.times { |index| tables[base + index] ^= value if index & mask != 0 }
+          value = (value & 1) == 1 ? (value >> 1) ^ 0xEDB88320_u32 : value >> 1
         end
-        tables
+        Slice.new(tables.to_unsafe, tables.size, read_only: true)
       end
 
-      LONG_SHIFT        = shift_tables(LONG_STREAM)
-      LONG_SHIFT_TWICE  = shift_tables(LONG_STREAM * 2)
-      SHORT_SHIFT       = shift_tables(SHORT_STREAM)
+      # :nodoc:
+      LONG_SHIFT = shift_tables(LONG_STREAM)
+      # :nodoc:
+      LONG_SHIFT_TWICE = shift_tables(LONG_STREAM * 2)
+      # :nodoc:
+      SHORT_SHIFT = shift_tables(SHORT_STREAM)
+      # :nodoc:
       SHORT_SHIFT_TWICE = shift_tables(SHORT_STREAM * 2)
 
       # The ARMv8 CRC32X instruction: folds the eight bytes of *data* into

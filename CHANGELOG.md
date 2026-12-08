@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- On AArch64, the CRC-32 fold tables are computed without the CRC-32
+  instructions. They are built when the program starts, so a program that
+  uses `Deflate::CRC32` stopped with SIGILL on an ARMv8.0 processor without
+  the optional CRC extension (#52). The tables and the speed of `update`
+  are unchanged; the four table constants are now read-only.
+
 ## 0.10.2 (2026-12-07)
 
 A small HTTP/2 response takes no lock in the core, and a received DATA
