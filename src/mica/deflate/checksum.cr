@@ -56,11 +56,12 @@ module Mica::Deflate
       LONG_STREAM  = 4_096
       SHORT_STREAM =   256
 
-      # For a stream of *bytes* bytes: four 256-entry tables that move a
-      # CRC register past that many bytes (multiply it by x^(8 * bytes)
-      # modulo the polynomial), one table per byte of the register.
+      # Four 256-entry tables that move a CRC register past a stream, one
+      # table per byte of the register. *power* is x^(8 * bytes) modulo the
+      # polynomial for a stream of that many bytes: what the register for
+      # x^0, its top bit, becomes.
       #
-      # Computed without the CRC-32 instructions: the constants below are
+      # Built without the CRC-32 instructions: the constants below are
       # initialized when the program starts, on every AArch64 processor,
       # with or without the instructions.
       #
@@ -69,30 +70,26 @@ module Mica::Deflate
       # the IR, a basic block of thousands of instructions in this method
       # and in the constants' initializers that took seconds of instruction
       # selection in every release build.
-      private def self.shift_tables(bytes : Int32) : Slice(UInt32)
-        # The register's top bit stands for x^0 and each lower bit for the
-        # next power, so this moves x^0 past the stream, and one more
-        # multiplication by x gives the result for each lower bit.
-        value = 0x8000_0000_u32
-        bytes.times { value = TABLES[value & 0xFF] ^ (value >> 8) }
+      private def self.shift_tables(power : UInt32) : Slice(UInt32)
         tables = Slice(UInt32).new(1024, 0_u32)
+        # Each lower bit stands for the next power of x.
         31.downto(0) do |bit|
           base = (bit >> 3) * 256
           mask = 1 << (bit & 7)
-          256.times { |index| tables[base + index] ^= value if index & mask != 0 }
-          value = (value & 1) == 1 ? (value >> 1) ^ 0xEDB88320_u32 : value >> 1
+          256.times { |index| tables[base + index] ^= power if index & mask != 0 }
+          power = (power & 1) == 1 ? (power >> 1) ^ 0xEDB88320_u32 : power >> 1
         end
         Slice.new(tables.to_unsafe, tables.size, read_only: true)
       end
 
       # :nodoc:
-      LONG_SHIFT = shift_tables(LONG_STREAM)
+      LONG_SHIFT = shift_tables(0x09FE548F_u32)
       # :nodoc:
-      LONG_SHIFT_TWICE = shift_tables(LONG_STREAM * 2)
+      LONG_SHIFT_TWICE = shift_tables(0x83852D0F_u32)
       # :nodoc:
-      SHORT_SHIFT = shift_tables(SHORT_STREAM)
+      SHORT_SHIFT = shift_tables(0xEC447F11_u32)
       # :nodoc:
-      SHORT_SHIFT_TWICE = shift_tables(SHORT_STREAM * 2)
+      SHORT_SHIFT_TWICE = shift_tables(0x8E7EA170_u32)
 
       # The ARMv8 CRC32X instruction: folds the eight bytes of *data* into
       # *crc*. It is written as inline assembly with `.arch_extension crc`
