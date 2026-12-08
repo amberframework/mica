@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.10.2 (2026-12-07)
+
+A small HTTP/2 response takes no lock in the core, and a received DATA
+frame on the stream used last skips the stream table.
 
 - `HTTP2::OutboundBin` takes no lock: each of its 64 idle buffers sits in
   an atomic slot of its own, emptied with one swap and filled with one
