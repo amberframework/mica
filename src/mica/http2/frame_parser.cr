@@ -99,6 +99,26 @@ module Mica::HTTP2
       !@open_block_stream.nil?
     end
 
+    # Counts *bytes* as parsed and returns `true` when they are exactly one
+    # whole, non-empty DATA frame on *stream_id* with no flag set (no
+    # padding, no END_STREAM) and the parser stands between frames:
+    # `#feed_in_place` would parse that one frame and leave nothing. The
+    # caller takes the payload, which follows the `FRAME_HEADER_SIZE` bytes
+    # of the header, itself. Returns `false`, changing nothing, otherwise.
+    def skip_lone_data_frame(bytes : Bytes, stream_id : Int32) : Bool
+      payload_bytesize = bytes.size - FRAME_HEADER_SIZE
+      return false unless 0 < payload_bytesize <= @limits.max_frame_size
+      # A parser that failed still holds the bytes of the frame it failed on.
+      return false if @end > @start || @preface_left > 0 || @is_parsing_in_place || @open_block_stream
+      # The length (24 bits) and the type (0 for DATA), then the flags, then
+      # the stream id, whose top bit is reserved and ignored.
+      length_and_type = IO::ByteFormat::BigEndian.decode(UInt32, bytes[0, 4])
+      return false unless length_and_type == payload_bytesize.to_u32 << 8 && bytes[4] == 0
+      return false unless IO::ByteFormat::BigEndian.decode(UInt32, bytes[5, 4]) & MAX_STREAM_ID == stream_id
+      @consumed += bytes.size
+      true
+    end
+
     # Adds *bytes* to the input.
     def feed(bytes : Bytes) : Nil
       raise ArgumentError.new("feed cannot run inside feed_in_place") if @is_parsing_in_place

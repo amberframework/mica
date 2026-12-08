@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+A WebSocket server over HTTP/2 can take a message in, and send one, with
+fewer steps through the core.
+
+- `HTTP2::Connection#receive_lone_data_frame(bytes, stream_id)` takes a
+  read that is exactly one plain DATA frame on the stream used last and
+  returns its payload, already acknowledged, without an event. The
+  windows, counters and WINDOW_UPDATE frames are those of `receive_data`
+  and `acknowledge_received_data`; any other read returns nil and changes
+  nothing. Requirement `H2-API-lone-data-frame`.
+- `HTTP2::Connection#reserve_send_credit(stream_id, most_bytesize)` debits
+  both send windows in advance, so a server writes the DATA frames of its
+  next messages without calling the core (or taking the lock around it);
+  `#return_send_credit` puts back what they did not use. Requirement
+  `H2-API-send-credit`.
 - On AArch64, the CRC-32 fold tables are computed without the CRC-32
   instructions. They are built when the program starts, so a program that
   uses `Deflate::CRC32` stopped with SIGILL on an ARMv8.0 processor without

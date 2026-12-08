@@ -219,6 +219,12 @@ end
   without a stream table lookup, so a connection that sends one message
   after another on a lone stream (a WebSocket) pays for no hash lookup.
   A DATA frame that arrives finds its stream the same way.
+  A server that sends many small messages on one stream reserves window
+  for them with `reserve_send_credit`, writes their DATA frames without
+  calling the core, and gives the rest back with `return_send_credit`
+  before anything else uses the send windows. A read that is one plain
+  DATA frame on that stream can go through `receive_lone_data_frame`,
+  which returns the payload, already acknowledged, without an event.
   A SETTINGS_INITIAL_WINDOW_SIZE change moves every open
   stream's window, below zero if need be. Received DATA (padding included)
   is charged to the stream and the connection; `acknowledge_received_data`
