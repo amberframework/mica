@@ -1,0 +1,46 @@
+# Where this repository shows its current version. Read by
+# scripts/version_references.rb; docs/RELEASING.md has the release steps.
+# In every `text`, {version} stands for the version and the rest is literal.
+
+# The one place the version is typed.
+source: {path: shard.yml, text: "\nversion: {version}\n"}
+
+# Newest first; the first version here that is not the current one is the
+# previous version, whose leftovers `check` also looks for.
+previous: {path: CHANGELOG.md, text: "\n## {version} ("}
+
+# Text that `write` updates. Each is in its file once, or `count:` times.
+references:
+  - {path: src/mica.cr, text: 'VERSION = "{version}"'}
+  - {path: README.md, text: "deadlines · v{version} · MIT"}
+  - {path: README.md, text: "github: amberframework/mica\n    version: {version}\n"}
+  - {path: README.md, text: "> {version} has `Mica::Regex`"}
+  - {path: .github/ISSUE_TEMPLATE/bug.yml, text: "placeholder: {version}, or the commit"}
+
+# Files that `write` rebuilds with `command` when the version in them is old.
+generated:
+  - command: [ruby, docs/brand/source/build_badges.rb]
+    files:
+      - {path: docs/brand/badges-light.svg, text: "Version {version}. MIT license."}
+      - {path: docs/brand/badges-dark.svg, text: "Version {version}. MIT license."}
+
+# Files searched for the current or previous version typed anywhere else.
+scan:
+  - README.md
+  - SUPPORT.md
+  - .github/ISSUE_TEMPLATE/*.yml
+  - docs/**/*
+  - src/mica.cr
+
+# Files that hold no dotted number, such as 0.2, 0.2.x or 0.10.2. A two-part
+# number right after capitals passes: TLS 1.3, HTTP/1.1.
+version_free: [SECURITY.md]
+
+# History stays as written: whole files, and a version right after one of
+# these words.
+history_files: [docs/benchmarks.md]
+history_words: [since, before, until, added in, changed in, fixed in, new in]
+
+# Sentences, as {path, text}, whose numbers stay as written: another
+# project's version, a past release, an IP address.
+allowed_text: []
