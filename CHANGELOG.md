@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.10.3 (2026-12-08)
+
+The CRC-32 fold tables are built without the CRC-32 instructions, so a
+program that uses `Deflate::CRC32` starts on an ARMv8.0 processor that
+lacks the optional CRC extension.
 
 - On AArch64, the CRC-32 fold tables are computed without the CRC-32
   instructions. They are built when the program starts, so a program that
