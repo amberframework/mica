@@ -4,7 +4,7 @@ case "$(uname -m)" in aarch64) FLOOR=armv8.0 MCPU=generic;; *) FLOOR=x86-64 MCPU
 gate() { ruby "$T/list_dispatched_functions.rb" "$STD" "${@:2}" > "$R/out/dispatched.txt"; ruby "$T/check_cpu_floor.rb" --floor $FLOOR --dispatched "$R/out/dispatched.txt" --reviewed "$T/cpu_floor_reviewed.txt" "$1"; echo "GATE exit $?"; }
 # All of Mica, one program per version.
 for v in before after; do
-  mkdir -p w/$v/proof; { for f in "$R/w/$v"/src/mica/*.cr; do [ "$(basename $f)" = version.cr ] || echo "require \"$f\""; done; tail -n +2 proof/probe.cr; } > w/$v/proof/probe.cr
+  mkdir -p w/$v/proof; { for f in "$R/w/$v"/src/mica/*.cr; do [ "$(basename $f)" = version.cr ] || echo "require \"../src/mica/$(basename $f .cr)\""; done; tail -n +2 proof/probe.cr; } > w/$v/proof/probe.cr
   (cd w/$v && crystal-alpha build --release --mcpu $MCPU proof/probe.cr -o "$R/w/probe_$v") && echo "== probe $v" && w/probe_$v && gate "$R/w/probe_$v" "$R/w/$v/src"
 done
 # amber 2.0.22 as the formula builds it, with each Mica.

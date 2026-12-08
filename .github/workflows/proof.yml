@@ -9,7 +9,7 @@ env:
   COMPILER_TAP: crimson-knight/agent-crystal
   COMPILER_TAP_COMMIT: e8907f00cbf3f3fc76b6aa254c2a0ee76d7f9c1f
   BEFORE: 7c8c23aa75060b5c88e17ac24a225475422b5d08
-  AFTER: 404925f3d1b3d9b86896940276f4245de99ea5dc
+  AFTER: 9656870233b3249b78dfcac0a04c7be79842fa82
 jobs:
   linux:
     runs-on: ${{ matrix.os }}
@@ -39,4 +39,4 @@ jobs:
           fetch-depth: 0
       - run: bash proof/install.sh
       - run: bash proof/timing.sh
-      - run: crystal-alpha spec spec/deflate/checksum_spec.cr spec/core/processor_kernels_spec.cr
+      - run: cd w/after && crystal-alpha spec spec/deflate/checksum_spec.cr spec/core/processor_kernels_spec.cr

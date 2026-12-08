@@ -1,5 +1,6 @@
 # Time to build the four tables, as each version of shift_tables does it.
 TABLE = Slice(UInt32).new(256) { |i| c = i.to_u32; 8.times { c = (c & 1) == 1 ? (c >> 1) ^ 0xEDB88320_u32 : c >> 1 }; c }
+POWERS = {4096 => 0x09FE548F_u32, 8192 => 0x83852D0F_u32, 256 => 0xEC447F11_u32, 512 => 0x8E7EA170_u32}
 @[AlwaysInline]
 def crc32x(crc : UInt32, data : UInt64) : UInt32
   result = 0_u32
@@ -18,8 +19,7 @@ def before(bytes : Int32)
 end
 @[NoInline]
 def after(bytes : Int32)
-  value = 0x8000_0000_u32
-  bytes.times { value = TABLE[value & 0xFF] ^ (value >> 8) }
+  value = POWERS[bytes]
   tables = Slice(UInt32).new(1024, 0_u32)
   31.downto(0) do |bit|
     256.times { |index| tables[(bit >> 3) * 256 + index] ^= value if index & (1 << (bit & 7)) != 0 }
