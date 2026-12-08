@@ -9,13 +9,13 @@
 #     both from amberframework/amberframework.org, app/assets/fonts/ (SIL OFL)
 #
 # Art (not committed; the built SVGs embed it):
-#   reading-room.jpg  Mica's reading-room scene, 1400 px wide, from the Amberverse canon
+#   reading-room.jpg  Mica's reading-room scene, 1000 px wide, from the Amberverse canon
 #                     (amberverse-roadmap-3d, branch character/mica, research/mica_concepts/codex/selected/
-#                     mica-reading-room-scene.png, sha256 38067b28ef9e2f78f9dfdd8501e5456354d71872ddc6b40248ad70e64293025e)
+#                     mica-reading-room-scene.png, sha256 d06d794057f4254c52927c12d398571b1b5dd781909945ecf83681452f12c70f)
 #   portrait.jpg      Mica's identity original, 640 px (same folder, mica-id-original-studio.png,
-#                     sha256 56ee023950921310d41784c80eb1a4866b45c6ef161762e67c4d3538c00a11cb)
+#                     sha256 5f2e1c5ebd0990c161427e8add53698da11f987dc4c25c5c3e1ab17974f279ce)
 #   mica-mark.png     Mica's chibi character mark, trimmed, 240 px tall (mica-chibi-hero-mark.png,
-#                     sha256 0fbd41fa1d27b992384ca64bd3e60400082da92a99fd3be866c0b596b03ae3e6)
+#                     sha256 da1991f8cad8a27455981fc0750279cc2063a4b4f058701aa73035e5187dc47b)
 #   amber-mark.png    Amber's primary character mark, trimmed, 200 px tall (amberframework.org
 #                     app/assets/characters/amber-chibi-hero-mark-v2.webp,
 #                     sha256 16048f5601f3c5688e54824f1cf9007a9417145f78f1af6135e43008d4611dd8)
