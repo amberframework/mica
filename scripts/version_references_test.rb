@@ -46,6 +46,14 @@ module RunsTheScript
     output
   end
 
+  # Changes the place the script itself reads as the reference's version.
+  def make_stale(reference, stale_version)
+    text = get(reference['path'])
+    _, offsets = VersionReferences.new(@root).versions_at(reference).first
+    text[offsets] = stale_version
+    put(reference['path'], text)
+  end
+
   def assert_check_names(*list_of_texts)
     output, passed = run_script('check')
     refute passed, 'check passed'
@@ -74,10 +82,8 @@ class ThisRepositoryTest < Minitest::Test
   def test_check_catches_each_declared_reference_when_it_is_stale
     LIST_OF_REFERENCES.each do |reference|
       path = reference['path']
-      before, after = reference['text'].split('{version}', -1)
       original = get(path)
-      put(path, original.sub(/(#{Regexp.escape(before)})\d[\w.-]*?(#{Regexp.escape(after)})/) { "#{$1}#{@stale_version}#{$2}" })
-      refute_equal original, get(path)
+      make_stale(reference, @stale_version)
       assert_check_names(path, "shows #{@stale_version}")
       put(path, original)
     end
@@ -202,6 +208,15 @@ class SmallProjectTest < Minitest::Test
     assert_equal %(MIN_TLS_VERSION = "3.0.7"\nVERSION = "1.4.0"\n), get('pebble.cr')
   end
 
+  def test_make_stale_leaves_a_longer_constant_name_alone
+    settings("references:\n", "references:\n  - {path: pebble.cr, text: 'VERSION = \"{version}\"'}\n")
+    put('pebble.cr', %(MIN_TLS_VERSION = "3.0.7"\nVERSION = "1.4.0"\n))
+    assert_passes
+    make_stale({ 'path' => 'pebble.cr', 'text' => 'VERSION = "{version}"' }, '0.0.1')
+    assert_equal %(MIN_TLS_VERSION = "3.0.7"\nVERSION = "0.0.1"\n), get('pebble.cr')
+    assert_check_names('pebble.cr:2: shows 0.0.1')
+  end
+
   def test_write_changes_nothing_when_a_text_matches_more_places_than_declared
     settings("references:\n", "references:\n  - {path: pins.txt, text: 'pin {version}'}\n")
     put('pins.txt', "pin 1.3.9\npin 3.0.7\n")
@@ -229,6 +244,31 @@ class SmallProjectTest < Minitest::Test
     assert_includes assert_passes('write'), 'agrees with 1.5.0-dev'
   end
 
+  def test_write_keeps_hyphenated_text_after_a_version
+    settings("references:\n", "references:\n  - {path: install.txt, text: 'v{version}'}\n")
+    put('README.md', get('README.md').sub('1.4.0', '1.3.9'))
+    readme = get('README.md')
+    ['v1.4.0-darwin-arm64.tar.gz', 'v1.3.8-compatible build', 'v1.3.8-beta-testers', 'badge/v1.4.0--beta.1-blue'].each do |text|
+      put('install.txt', "Pebble\n#{text}\n")
+      output, passed = run_script('write')
+      refute passed, output
+      assert_includes output, 'install.txt:2: `write` cannot tell where the version ends in 1.'
+      assert_equal ["Pebble\n#{text}\n", readme], [get('install.txt'), get('README.md')]
+    end
+
+    settings("'v{version}'", "'v{version}-darwin-arm64.tar.gz'")
+    put('install.txt', "v1.3.8-darwin-arm64.tar.gz\n")
+    assert_passes('write')
+    assert_equal "v1.4.0-darwin-arm64.tar.gz\n", get('install.txt')
+  end
+
+  def test_write_replaces_a_previous_version_with_an_unknown_ending
+    put('CHANGELOG.md', "# Changelog\n\n## 1.4.0 (2026-12-01)\n\n## 1.4.0-nightly (2026-11-01)\n")
+    put('README.md', get('README.md').sub('1.4.0', '1.4.0-nightly'))
+    assert_passes('write')
+    assert_includes get('README.md'), "example/pebble\n    version: 1.4.0\n"
+  end
+
   def test_check_refuses_a_previous_text_that_matches_nothing
     put('CHANGELOG.md', "# Changelog\n\n## [1.4.0] - 2026-12-01\n")
     assert_check_names('CHANGELOG.md: no version at the `previous` text')
@@ -252,7 +292,8 @@ class SmallProjectTest < Minitest::Test
 
   def test_settings_mistakes_name_the_settings_file
     ['', 'source: [', "scan: [README.md]\n", SETTINGS.sub('[since]', '[on]'), SETTINGS.sub('command:', 'comand:'),
-     SETTINGS.sub('source:', 'sauce:')].each do |text|
+     SETTINGS.sub('source:', 'sauce:'),
+     *['"1"', '0', '1.5'].map { |count| SETTINGS.sub('{path: README.md,', "{path: README.md, count: #{count},") }].each do |text|
       put('scripts/version_references.yml', text)
       output, passed = run_script('check')
       refute passed
