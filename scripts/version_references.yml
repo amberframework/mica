@@ -9,7 +9,7 @@ source: {path: shard.yml, text: "\nversion: {version}\n"}
 # previous version, whose leftovers `check` also looks for.
 previous: {path: CHANGELOG.md, text: "\n## {version} ("}
 
-# Text that `write` updates.
+# Text that `write` updates. Each is in its file once, or `count:` times.
 references:
   - {path: src/mica.cr, text: 'VERSION = "{version}"'}
   - {path: README.md, text: "deadlines · v{version} · MIT"}
@@ -32,10 +32,15 @@ scan:
   - docs/**/*
   - src/mica.cr
 
-# Files that name no version at all.
+# Files that hold no dotted number, such as 0.2, 0.2.x or 0.10.2. A two-part
+# number right after capitals passes: TLS 1.3, HTTP/1.1.
 version_free: [SECURITY.md]
 
-# History stays as written: whole files, a version right after one of these
-# words, and (under `history_text`, as {path, text}) single sentences.
+# History stays as written: whole files, and a version right after one of
+# these words.
 history_files: [docs/benchmarks.md]
-history_words: [since, before, until, added in, changed in, fixed in, new in, tagged]
+history_words: [since, before, until, added in, changed in, fixed in, new in]
+
+# Sentences, as {path, text}, whose numbers stay as written: another
+# project's version, a past release, an IP address.
+allowed_text: []

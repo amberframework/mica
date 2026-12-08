@@ -13,6 +13,7 @@ listed in [`scripts/version_references.yml`](../scripts/version_references.yml).
    and its sha256.
 
 CI runs `ruby scripts/version_references.rb check` on every pull request.
-When it reports a version that is not declared, add the text to `references`
-if it means "the current release", or to `history_text` if it records what
-happened in that release.
+When it reports a version typed by hand, add the text to `references` if it
+means "the current release". If the version belongs to another project or
+records a past release, add its sentence to `allowed_text`. The check reads
+files that git tracks, so `git add` a new page first.

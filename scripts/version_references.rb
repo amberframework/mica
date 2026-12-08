@@ -13,10 +13,18 @@ require 'yaml'
 
 class VersionReferences
   SETTINGS_PATH = 'scripts/version_references.yml'
-  PRERELEASE = /[-.](?:alpha|beta|rc|pre|dev|incremental)[-.]?\d+/.freeze
-  VERSION = /(?<![\d.])\d+(?:\.\d+){2,}(?:#{PRERELEASE})?(?!\d|\.\d)/.freeze
-  VERSION_OR_SERIES = /(?<![\d.])\d+(?:\.\d+)*\.(?:\d+\.\d+|x\b)(?:#{PRERELEASE})?/i.freeze
-  KNOWN_KEYS = %w[source previous references generated scan version_free history_files history_words history_text].freeze
+  # A version with any SemVer suffix, read whole: 2.0.0-beta.20, 1.22.0-dev.
+  VERSION = /(?<![\d.])\d+(?:\.\d+){2,}(?:-[0-9A-Za-z.-]*[0-9A-Za-z])?(?![0-9A-Za-z]|\.\d)/.freeze
+  SERIES = /(?<![\d.])\d+(?:\.\d+)*\.[xX]\b/.freeze
+  # What a version-free file may not hold: a version, a series, or a two-part
+  # number, unless capitals come right before it (TLS 1.3, HTTP/1.1, TLSv1.3).
+  DOTTED_NUMBER = %r{#{VERSION}|#{SERIES}|(?<![\d.]|[A-Z]{2}[ /v])\d+\.\d+}.freeze
+  # 1.4.0-beta.2 is not 1.4.0, while 1.4.0-darwin is.
+  PRERELEASE = /-(?:alpha|beta|rc|pre|dev|incremental)[-.]?\d+/.freeze
+
+  LISTS_OF_WORDS = %w[scan version_free history_files history_words].freeze
+  LISTS_OF_TEXTS = %w[references allowed_text].freeze
+  KNOWN_KEYS = (%w[source previous generated] + LISTS_OF_WORDS + LISTS_OF_TEXTS).freeze
 
   class SettingsError < StandardError; end
 
@@ -29,16 +37,17 @@ class VersionReferences
   def initialize(root)
     @root = root
     @settings = YAML.safe_load(read(SETTINGS_PATH))
-    unknown_keys = @settings.keys - KNOWN_KEYS
-    raise SettingsError, "#{SETTINGS_PATH}: unknown keys #{unknown_keys.join(', ')}" unless unknown_keys.empty?
+    require_valid_settings
+  rescue Psych::Exception => e
+    raise SettingsError, "#{SETTINGS_PATH}: #{e.message}"
   end
 
   def current_version
-    source = @settings.fetch('source')
+    source = @settings['source']
     versions = versions_at(source)
     return versions.first[0] if versions.size == 1
 
-    raise SettingsError, "#{source['path']}: expected one match for #{source['text'].inspect}, found #{versions.size}"
+    raise SettingsError, "#{source['path']}: expected one version at #{source['text'].inspect}, found #{versions.size}"
   end
 
   # The newest version other than the current one in the `previous` file.
@@ -46,21 +55,34 @@ class VersionReferences
     previous = @settings['previous']
     return unless previous
 
-    versions_at(previous).map(&:first).find { |version| version != current_version }
+    versions = versions_at(previous).map(&:first)
+    raise SettingsError, "#{previous['path']}: no version at the `previous` text #{previous['text'].inspect}" if versions.empty?
+
+    versions.find { |version| version != current_version }
+  end
+
+  # Every file the check reads.
+  def paths
+    texts = [@settings['source'], @settings['previous']].compact + declared_references + list('allowed_text')
+    ([SETTINGS_PATH] + texts.map { |entry| entry['path'] } + %w[scan version_free history_files].flat_map { |key| expand(key) }).uniq
   end
 
   def problems
-    problems_with_references + problems_in_version_free_files + undeclared_literals
+    problems_with(declared_references) + problems_in_version_free_files + undeclared_literals
   end
 
   # Updates the text references, then runs the generator of each generated
-  # group that is out of date. Returns the paths that changed.
+  # group that is out of date. Returns the paths that changed. Writes nothing
+  # when a text reference matches more or fewer places than it declares.
   def write
+    miscounted = list('references').map { |reference| miscount(reference) }.compact
+    raise SettingsError, miscounted.join("\n") unless miscounted.empty?
+
     changed = list('references').select { |reference| write_reference(reference) }.map { |reference| reference['path'] }
     list('generated').each do |group|
       next if problems_with(group['files']).empty?
 
-      command = group.fetch('command')
+      command = group['command']
       system(*command, chdir: @root) || raise(SettingsError, "#{command.join(' ')} failed, so its files are out of date")
       changed.concat(group['files'].map { |file| file['path'] })
     end
@@ -68,6 +90,36 @@ class VersionReferences
   end
 
   private
+
+  def require_valid_settings
+    require_setting(@settings.is_a?(Hash), 'expected keys and values')
+    unknown_keys = @settings.keys - KNOWN_KEYS
+    require_setting(unknown_keys.empty?, "unknown keys #{unknown_keys.join(', ')}")
+    require_setting(text_entry?(@settings['source']), '`source` needs a path and a text')
+    require_setting(@settings['previous'].nil? || text_entry?(@settings['previous']), '`previous` needs a path and a text')
+    LISTS_OF_WORDS.each { |key| require_setting(words?(list(key)), "`#{key}` needs a list of strings (quote words such as \"on\")") }
+    LISTS_OF_TEXTS.each { |key| require_setting(text_entries?(list(key)), "each `#{key}` entry needs a path and a text") }
+    generated_is_valid = list('generated').is_a?(Array) && list('generated').all? do |group|
+      group.is_a?(Hash) && words?(group['command']) && text_entries?(group['files'])
+    end
+    require_setting(generated_is_valid, 'each `generated` entry needs a command list and files with a path and a text')
+  end
+
+  def require_setting(valid, message)
+    raise SettingsError, "#{SETTINGS_PATH}: #{message}" unless valid
+  end
+
+  def words?(value)
+    value.is_a?(Array) && value.all? { |word| word.is_a?(String) }
+  end
+
+  def text_entry?(value)
+    value.is_a?(Hash) && words?(value.values_at('path', 'text'))
+  end
+
+  def text_entries?(value)
+    value.is_a?(Array) && value.all? { |entry| text_entry?(entry) }
+  end
 
   def list(key)
     @settings[key] || []
@@ -79,16 +131,18 @@ class VersionReferences
     raise SettingsError, "#{path}: no such file"
   end
 
+  # `VERSION = ` does not match inside `MIN_OPENSSL_VERSION = `.
   def pattern_for(reference)
-    before, after, extra = reference.fetch('text').split('{version}', -1)
+    before, after, extra = reference['text'].split('{version}', -1)
     raise SettingsError, "#{reference['path']}: `text` needs exactly one {version}" if after.nil? || extra
 
-    /(?<before>#{Regexp.escape(before)})(?<version>#{VERSION})(?<after>#{Regexp.escape(after)})/
+    word_start = before.match?(/\A\w/) ? '(?<!\w)' : ''
+    /(?<before>#{word_start}#{Regexp.escape(before)})(?<version>#{VERSION})(?<after>#{Regexp.escape(after)})/
   end
 
   # Each version the reference's text shows, with the offsets it covers.
   def versions_at(reference)
-    matches(read(reference.fetch('path')), pattern_for(reference)).map do |match|
+    matches(read(reference['path']), pattern_for(reference)).map do |match|
       [match[:version], match.begin(:version)...match.end(:version)]
     end
   end
@@ -114,58 +168,72 @@ class VersionReferences
     list('references') + list('generated').flat_map { |group| group['files'] }
   end
 
-  def problems_with_references
-    problems_with(declared_references)
+  def miscount(reference)
+    expected = reference.fetch('count', 1)
+    found = versions_at(reference).size
+    return if found == expected
+
+    Problem.new(reference['path'], nil, "the declared text #{reference['text'].inspect} is here #{found} times, expected #{expected}")
   end
 
   def problems_with(references)
     references.flat_map do |reference|
       path = reference['path']
-      versions = versions_at(reference)
-      next [Problem.new(path, nil, "the declared reference #{reference['text'].inspect} is missing")] if versions.empty?
-
-      versions.reject { |version, _| version == current_version }.map do |version, offsets|
+      stale = versions_at(reference).reject { |version, _| version == current_version }.map do |version, offsets|
         Problem.new(path, line_at(read(path), offsets.begin),
                     "shows #{version}, the current version is #{current_version}; run `ruby scripts/version_references.rb write`")
       end
+      [miscount(reference)].compact + stale
     end
   end
 
   def problems_in_version_free_files
-    list('version_free').flat_map do |path|
-      text = read(path)
-      matches(text, VERSION_OR_SERIES).map do |match|
-        Problem.new(path, line_at(text, match.begin(0)), "names #{match[0]}; this file says \"the latest release\" and no number")
+    expand('version_free').flat_map do |path|
+      problems_at(path, DOTTED_NUMBER, allowed_offsets(path)) do |number|
+        "names #{number}; say \"the latest release\", or add the sentence to `allowed_text` if this is not our version"
       end
     end
   end
 
   def undeclared_literals
-    (scanned_paths - list('version_free')).flat_map do |path|
+    (expand('scan') - expand('history_files') - expand('version_free')).flat_map do |path|
       text = read(path)
       next [] if !text.valid_encoding? || text.include?("\0")
 
-      accounted_for = declared_offsets(path) + history_offsets(path, text)
-      matches(text, literal_pattern).map do |match|
-        next if accounted_for.any? { |offsets| offsets.cover?(match.begin(0)) }
-
-        Problem.new(path, line_at(text, match.begin(0)),
-                    "#{match[0]} is not declared; add it to #{SETTINGS_PATH} under `references`, or under `history_text` if it records history")
-      end.compact
+      problems_at(path, literal_pattern, declared_offsets(path) + allowed_offsets(path) + history_offsets(text)) do |version|
+        "#{version} is typed here by hand. If it means our current release, add it to `references` (reword a series " \
+          'such as 1.4.x). If it belongs to another project or records a past release, add its sentence to `allowed_text`'
+      end
     end
   end
 
-  def scanned_paths
-    expand('scan') - expand('history_files')
+  def problems_at(path, pattern, accounted_for)
+    text = read(path)
+    found = matches(text, pattern).reject { |match| accounted_for.any? { |offsets| offsets.cover?(match.begin(0)) } }
+    found.map { |match| Problem.new(path, line_at(text, match.begin(0)), yield(match[0])) }
   end
 
+  # In a git checkout only tracked files count, so `crystal docs` output in
+  # docs/ is left out.
   def expand(key)
     list(key).flat_map do |glob|
       paths = Dir.glob(glob, base: @root).select { |path| File.file?(File.join(@root, path)) }
-      raise SettingsError, "#{SETTINGS_PATH}: `#{key}` entry #{glob} matches no file" if paths.empty?
+      paths &= tracked_paths if tracked_paths
+      raise SettingsError, "#{SETTINGS_PATH}: `#{key}` entry #{glob} matches no file (a new file counts after `git add`)" if paths.empty?
 
       paths
     end.uniq.sort
+  end
+
+  def tracked_paths
+    return unless File.exist?(File.join(@root, '.git'))
+
+    @tracked_paths ||= begin
+      output = IO.popen(['git', '-C', @root, 'ls-files', '-z'], external_encoding: 'UTF-8', &:read)
+      raise SettingsError, 'git ls-files failed' unless $?.success?
+
+      output.split("\0")
+    end
   end
 
   # The current and the previous version, and their series ("0.10.x").
@@ -183,19 +251,20 @@ class VersionReferences
     end
   end
 
-  # Versions right after a history word ("since 0.10.1"), and those inside a
-  # sentence listed in `history_text`.
-  def history_offsets(path, text)
-    offsets = list('history_text').select { |entry| entry['path'] == path }.flat_map do |entry|
-      found = matches(text, Regexp.new(Regexp.escape(entry.fetch('text'))))
-      raise SettingsError, "#{path}: the `history_text` #{entry['text'].inspect} is missing" if found.empty?
+  def allowed_offsets(path)
+    list('allowed_text').select { |entry| entry['path'] == path }.flat_map do |entry|
+      found = matches(read(path), Regexp.new(Regexp.escape(entry['text'])))
+      raise SettingsError, "#{path}: the `allowed_text` #{entry['text'].inspect} is missing" if found.empty?
 
       found.map { |match| match.begin(0)...match.end(0) }
     end
-    return offsets if list('history_words').empty?
+  end
 
-    after_a_word = /\b(?:#{Regexp.union(list('history_words')).source})\s+v?(?<version>#{VERSION})/i
-    offsets + matches(text, after_a_word).map { |match| match.begin(:version)...match.end(:version) }
+  # Versions right after a history word: since 1.3.9, since version `1.3.x`.
+  def history_offsets(text)
+    words = Regexp.union(list('history_words')).source
+    after_a_word = /\b(?:#{words})\s+(?:version\s+)?[`*]{0,2}v?(?<version>#{VERSION}|#{SERIES})/i
+    matches(text, after_a_word).map { |match| match.begin(:version)...match.end(:version) }
   end
 end
 

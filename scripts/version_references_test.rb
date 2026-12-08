@@ -12,6 +12,7 @@ require 'open3'
 require 'rbconfig'
 require 'tmpdir'
 require 'yaml'
+require_relative 'version_references'
 
 module RunsTheScript
   SCRIPT = File.join(__dir__, 'version_references.rb')
@@ -61,13 +62,9 @@ class ThisRepositoryTest < Minitest::Test
 
   def setup
     super
-    globs = %w[source previous].map { |key| SETTINGS.dig(key, 'path') }.compact +
-            LIST_OF_REFERENCES.map { |reference| reference['path'] } +
-            %w[scan version_free history_files].flat_map { |key| SETTINGS[key] || [] } + ['scripts/version_references.yml']
-    globs.flat_map { |glob| Dir.glob(glob, base: REPOSITORY) }.uniq.each do |path|
-      full_path = File.join(REPOSITORY, path)
-      put(path, File.binread(full_path)) if File.file?(full_path)
-    end
+    this_repository = VersionReferences.new(REPOSITORY)
+    @stale_version = this_repository.current_version == '0.0.1' ? '0.0.2' : '0.0.1'
+    this_repository.paths.each { |path| put(path, File.binread(File.join(REPOSITORY, path))) }
   end
 
   def test_check_passes
@@ -79,15 +76,15 @@ class ThisRepositoryTest < Minitest::Test
       path = reference['path']
       before, after = reference['text'].split('{version}', -1)
       original = get(path)
-      put(path, original.sub(/(#{Regexp.escape(before)})\d[\w.-]*?(#{Regexp.escape(after)})/) { "#{$1}0.0.1#{$2}" })
+      put(path, original.sub(/(#{Regexp.escape(before)})\d[\w.-]*?(#{Regexp.escape(after)})/) { "#{$1}#{@stale_version}#{$2}" })
       refute_equal original, get(path)
-      assert_check_names(path, 'shows 0.0.1')
+      assert_check_names(path, "shows #{@stale_version}")
       put(path, original)
     end
   end
 
   def test_check_catches_a_version_in_each_version_free_file
-    (SETTINGS['version_free'] || []).each do |path|
+    (SETTINGS['version_free'] || []).flat_map { |glob| Dir.glob(glob, base: @root) }.each do |path|
       original = get(path)
       put(path, "#{original}\n| 0.2.x | yes |\n")
       assert_check_names("#{path}:", 'names 0.2.x')
@@ -111,7 +108,7 @@ class SmallProjectTest < Minitest::Test
     version_free: [SECURITY.md]
     history_files: [docs/benchmarks.md]
     history_words: [since]
-    history_text: [{path: docs/guide.md, text: "libpebble 1.4.0"}]
+    allowed_text: [{path: docs/guide.md, text: "libpebble 1.4.0"}]
   YAML
 
   def setup
@@ -145,7 +142,7 @@ class SmallProjectTest < Minitest::Test
 
   def test_check_catches_undeclared_current_and_previous_versions_and_series
     put('docs/guide.md', "#{get('docs/guide.md')}Install 1.4.0.\nOr v1.3.9.\nAny 1.4.x works.\n")
-    assert_check_names('docs/guide.md:2: 1.4.0 is not declared', 'docs/guide.md:3: 1.3.9 is not', 'docs/guide.md:4: 1.4.x is not')
+    assert_check_names('docs/guide.md:2: 1.4.0 is typed', 'docs/guide.md:3: 1.3.9 is typed', 'docs/guide.md:4: 1.4.x is typed', 'belongs to another project')
   end
 
   def test_longer_versions_are_other_versions
@@ -155,7 +152,7 @@ class SmallProjectTest < Minitest::Test
 
   def test_check_catches_a_declared_reference_that_is_gone
     put('README.md', "Pebble\n")
-    assert_check_names('README.md: the declared reference', 'is missing')
+    assert_check_names('README.md: the declared text', 'is here 0 times, expected 1')
   end
 
   def test_check_refuses_a_scan_entry_that_matches_nothing
@@ -178,11 +175,106 @@ class SmallProjectTest < Minitest::Test
     refute_includes assert_passes('write'), 'updated'
   end
 
+  def test_check_catches_two_part_versions_in_a_version_free_file
+    put('SECURITY.md', "| 0.2 | yes |\n| < 0.3 | upgrade to 0.4 |\nVersion 0.5 and v0.6\n")
+    assert_check_names('SECURITY.md:1: names 0.2', 'SECURITY.md:2: names 0.3', 'SECURITY.md:2: names 0.4',
+                       'SECURITY.md:3: names 0.5', 'SECURITY.md:3: names 0.6')
+  end
+
+  def test_protocol_versions_and_allowed_text_pass_in_a_version_free_file
+    put('SECURITY.md', "| TLS 1.3 | yes |\nTLSv1.3 over HTTP/1.1. It may bind 127.0.0.1 only.\n")
+    assert_check_names('SECURITY.md:2: names 127.0.0.1', '1 version reference problem(s)')
+    settings(/allowed_text: \[/, 'allowed_text: [{path: SECURITY.md, text: "bind 127.0.0.1"}, ')
+    assert_passes
+  end
+
+  def test_version_free_takes_globs
+    settings('[SECURITY.md]', '["SEC*.md"]')
+    assert_passes
+    put('SECURITY.md', "| 0.2.x | yes |\n")
+    assert_check_names('SECURITY.md:1: names 0.2.x')
+  end
+
+  def test_write_leaves_a_longer_constant_name_alone
+    settings("references:\n", "references:\n  - {path: pebble.cr, text: 'VERSION = \"{version}\"'}\n")
+    put('pebble.cr', %(MIN_TLS_VERSION = "3.0.7"\nVERSION = "1.3.9"\n))
+    assert_passes('write')
+    assert_equal %(MIN_TLS_VERSION = "3.0.7"\nVERSION = "1.4.0"\n), get('pebble.cr')
+  end
+
+  def test_write_changes_nothing_when_a_text_matches_more_places_than_declared
+    settings("references:\n", "references:\n  - {path: pins.txt, text: 'pin {version}'}\n")
+    put('pins.txt', "pin 1.3.9\npin 3.0.7\n")
+    put('README.md', get('README.md').sub('1.4.0', '1.3.9'))
+    before = [get('pins.txt'), get('README.md')]
+    output, passed = run_script('write')
+    refute passed
+    assert_includes output, 'pins.txt: the declared text "pin {version}" is here 2 times, expected 1'
+    assert_equal before, [get('pins.txt'), get('README.md')]
+
+    settings("'pin {version}'", "'pin {version}', count: 2")
+    assert_passes('write')
+    assert_equal "pin 1.4.0\npin 1.4.0\n", get('pins.txt')
+  end
+
+  def test_a_prerelease_suffix_is_read_whole
+    settings("references:\n", "references:\n  - {path: pin.txt, text: 'v{version}'}\n")
+    %w[1.4.0-preview.3 1.4.0-beta 1.4.0-beta.20.1].each do |version|
+      put('pin.txt', "v#{version}\n")
+      assert_check_names("pin.txt:1: shows #{version},")
+      assert_passes('write')
+      assert_equal "v1.4.0\n", get('pin.txt')
+    end
+    put('shard.yml', "name: pebble\nversion: 1.5.0-dev\n")
+    assert_includes assert_passes('write'), 'agrees with 1.5.0-dev'
+  end
+
+  def test_check_refuses_a_previous_text_that_matches_nothing
+    put('CHANGELOG.md', "# Changelog\n\n## [1.4.0] - 2026-12-01\n")
+    assert_check_names('CHANGELOG.md: no version at the `previous` text')
+    put('CHANGELOG.md', "# Changelog\n\n## 1.4.0 (2026-12-01)\n")
+    assert_passes
+  end
+
+  def test_untracked_files_are_left_out_of_a_git_checkout
+    git('init', '-q')
+    git('add', '.')
+    put('docs/index.html', 'Pebble 1.4.0')
+    assert_passes
+    git('add', '.')
+    assert_check_names('docs/index.html:1: 1.4.0 is typed')
+  end
+
+  def test_history_words_accept_markdown_and_series
+    put('docs/guide.md', "#{get('docs/guide.md')}Since `1.3.9`, since **1.3.9**, since version 1.3.9, since 1.3.x.\n")
+    assert_passes
+  end
+
+  def test_settings_mistakes_name_the_settings_file
+    ['', 'source: [', "scan: [README.md]\n", SETTINGS.sub('[since]', '[on]'), SETTINGS.sub('command:', 'comand:'),
+     SETTINGS.sub('source:', 'sauce:')].each do |text|
+      put('scripts/version_references.yml', text)
+      output, passed = run_script('check')
+      refute passed
+      assert_match(%r{\Ascripts/version_references\.yml: .+\n\z}, output)
+    end
+  end
+
   def test_write_fails_when_a_generator_fails
     put('draw_badge.rb', 'exit 1')
     put('shard.yml', "name: pebble\nversion: 1.5.0\n")
     output, passed = run_script('write')
     refute passed
     assert_includes output, 'draw_badge.rb failed'
+  end
+
+  private
+
+  def settings(old, new)
+    put('scripts/version_references.yml', get('scripts/version_references.yml').sub(old) { new })
+  end
+
+  def git(*arguments)
+    assert system('git', '-C', @root, *arguments)
   end
 end
