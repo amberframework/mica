@@ -19,8 +19,12 @@ class VersionReferences
   # What a version-free file may not hold: a version, a series, or a two-part
   # number, unless capitals come right before it (TLS 1.3, HTTP/1.1, TLSv1.3).
   DOTTED_NUMBER = %r{#{VERSION}|#{SERIES}|(?<![\d.]|[A-Z]{2}[ /v])\d+\.\d+}.freeze
+  PRERELEASE_WORD = /alpha|beta|rc|preview|pre|dev|incremental/.freeze
   # 1.4.0-beta.2 is not 1.4.0, while 1.4.0-darwin is.
-  PRERELEASE = /-(?:alpha|beta|rc|pre|dev|incremental)[-.]?\d+/.freeze
+  PRERELEASE = /-#{PRERELEASE_WORD}[-.]?\d+/.freeze
+  # What `write` replaces: 1.4.0, 1.4.0-dev, 1.4.0-beta.20.1. The ending of
+  # 1.4.0-darwin-arm64.tar.gz may be other text, so `write` stops there.
+  REPLACEABLE = /\A[\d.]+(?:-#{PRERELEASE_WORD}(?:[-.]?\d+)*)?\z/.freeze
 
   LISTS_OF_WORDS = %w[scan version_free history_files history_words].freeze
   LISTS_OF_TEXTS = %w[references allowed_text].freeze
@@ -73,10 +77,11 @@ class VersionReferences
 
   # Updates the text references, then runs the generator of each generated
   # group that is out of date. Returns the paths that changed. Writes nothing
-  # when a text reference matches more or fewer places than it declares.
+  # when a text reference matches more or fewer places than it declares, or
+  # shows a version whose ending may be other text.
   def write
-    miscounted = list('references').map { |reference| miscount(reference) }.compact
-    raise SettingsError, miscounted.join("\n") unless miscounted.empty?
+    unsafe = list('references').flat_map { |reference| [miscount(reference)].compact + unclear_endings(reference) }
+    raise SettingsError, unsafe.join("\n") unless unsafe.empty?
 
     changed = list('references').select { |reference| write_reference(reference) }.map { |reference| reference['path'] }
     list('generated').each do |group|
@@ -87,6 +92,13 @@ class VersionReferences
       changed.concat(group['files'].map { |file| file['path'] })
     end
     changed.uniq
+  end
+
+  # Each version the reference's text shows, with the offsets it covers.
+  def versions_at(reference)
+    matches(read(reference['path']), pattern_for(reference)).map do |match|
+      [match[:version], match.begin(:version)...match.end(:version)]
+    end
   end
 
   private
@@ -103,6 +115,8 @@ class VersionReferences
       group.is_a?(Hash) && words?(group['command']) && text_entries?(group['files'])
     end
     require_setting(generated_is_valid, 'each `generated` entry needs a command list and files with a path and a text')
+    counts = declared_references.map { |reference| reference.fetch('count', 1) }
+    require_setting(counts.all? { |count| count.is_a?(Integer) && count.positive? }, '`count` needs a whole number above 0, without quotes')
   end
 
   def require_setting(valid, message)
@@ -140,13 +154,6 @@ class VersionReferences
     /(?<before>#{word_start}#{Regexp.escape(before)})(?<version>#{VERSION})(?<after>#{Regexp.escape(after)})/
   end
 
-  # Each version the reference's text shows, with the offsets it covers.
-  def versions_at(reference)
-    matches(read(reference['path']), pattern_for(reference)).map do |match|
-      [match[:version], match.begin(:version)...match.end(:version)]
-    end
-  end
-
   def matches(text, pattern)
     text.to_enum(:scan, pattern).map { Regexp.last_match }
   end
@@ -174,6 +181,17 @@ class VersionReferences
     return if found == expected
 
     Problem.new(reference['path'], nil, "the declared text #{reference['text'].inspect} is here #{found} times, expected #{expected}")
+  end
+
+  def unclear_endings(reference)
+    path = reference['path']
+    known = [current_version, previous_version]
+    unclear = versions_at(reference).reject { |version, _| version.match?(REPLACEABLE) || known.include?(version) }
+    unclear.map do |version, offsets|
+      Problem.new(path, line_at(read(path), offsets.begin),
+                  "`write` cannot tell where the version ends in #{version}. If the ending is other text, put it after " \
+                  '{version} in the reference; if it belongs to the version, update this line by hand')
+    end
   end
 
   def problems_with(references)

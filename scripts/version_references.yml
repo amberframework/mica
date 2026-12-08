@@ -10,6 +10,8 @@ source: {path: shard.yml, text: "\nversion: {version}\n"}
 previous: {path: CHANGELOG.md, text: "\n## {version} ("}
 
 # Text that `write` updates. Each is in its file once, or `count:` times.
+# When other text is joined to the version by a hyphen, include it:
+# "mica-{version}-darwin-arm64.tar.gz".
 references:
   - {path: src/mica.cr, text: 'VERSION = "{version}"'}
   - {path: README.md, text: "deadlines · v{version} · MIT"}
