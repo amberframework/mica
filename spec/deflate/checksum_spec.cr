@@ -65,6 +65,30 @@ describe Mica::Deflate::CRC32 do
     end
   end
 
+  {% if flag?(:aarch64) %}
+    if Mica::Core::ProcessorKernels::HAS_CRC32_INSTRUCTIONS
+      it_satisfies "DEFLATE-1952-8-crc32-algorithm", "builds the same fold tables as the CRC-32 instructions" do
+        # 256 bytes are too few to fold, so each call runs only the instructions.
+        zeros = Bytes.new(256)
+        {
+          {Mica::Deflate::CRC32::SHORT_STREAM, Mica::Deflate::CRC32::SHORT_SHIFT},
+          {Mica::Deflate::CRC32::SHORT_STREAM * 2, Mica::Deflate::CRC32::SHORT_SHIFT_TWICE},
+          {Mica::Deflate::CRC32::LONG_STREAM, Mica::Deflate::CRC32::LONG_SHIFT},
+          {Mica::Deflate::CRC32::LONG_STREAM * 2, Mica::Deflate::CRC32::LONG_SHIFT_TWICE},
+        }.each do |bytes, tables|
+          expected = Slice(UInt32).new(1024) do |entry|
+            crc = ~((entry & 0xFF).to_u32 << (8 * (entry >> 8)))
+            (bytes // zeros.size).times { crc = Mica::Deflate::CRC32.update_with_instructions(crc, zeros.to_unsafe, zeros.size) }
+            ~crc
+          end
+          tables.should eq(expected)
+        end
+      end
+    else
+      pending "builds the same fold tables as the CRC-32 instructions (none on this processor or build)"
+    end
+  {% end %}
+
   it_satisfies "DEFLATE-API-checksums", "continues a running CRC-32 across every split of the input" do
     data = DeflateConformance.sample_bytes(200, 3_u32)
     whole = DeflateConformance.reference_crc32(data)
