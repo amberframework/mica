@@ -5,7 +5,7 @@
 # input. No format needs a C library, and none reads the network or file
 # system while parsing.
 module Mica
-  VERSION = "0.10.1"
+  VERSION = "0.10.2"
 end
 
 require "./mica/core"
