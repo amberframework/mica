@@ -8,7 +8,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/badges-dark.svg">
-    <img src="docs/brand/badges-light.svg" width="860" alt="Pure Crystal · No PCRE2, no libz, no libxml2 · Linear-time search · Work budgets and deadlines · v0.10.2 · MIT">
+    <img src="docs/brand/badges-light.svg" width="860" alt="Pure Crystal · No PCRE2, no libz, no libxml2 · Linear-time search · Work budgets and deadlines · v0.10.3 · MIT">
   </picture>
 </p>
 
@@ -25,7 +25,7 @@
 dependencies:
   mica:
     github: amberframework/mica
-    version: 0.10.2
+    version: 0.10.3
 ```
 
 ```crystal
@@ -33,7 +33,7 @@ require "mica"
 ```
 
 > [!NOTE]
-> 0.10.2 has `Mica::Regex`, `Mica::XML`, `Mica::YAML`, DEFLATE (`Mica::Deflate`, `Mica::Zlib`, `Mica::Gzip`), `Mica::Brotli`, `Mica::Encoding`, the HTTP/2 frame codec, HPACK and the sans-IO connection core (`Mica::HTTP2`, `Mica::HPACK`, `Mica::HTTP2::Connection`) with extended CONNECT (RFC 8441) for WebSockets over HTTP/2, and exact decimals and money (`Mica::Decimal128`, `Mica::Currency`, `Mica::Money`, with `require "mica/decimal"`).
+> 0.10.3 has `Mica::Regex`, `Mica::XML`, `Mica::YAML`, DEFLATE (`Mica::Deflate`, `Mica::Zlib`, `Mica::Gzip`), `Mica::Brotli`, `Mica::Encoding`, the HTTP/2 frame codec, HPACK and the sans-IO connection core (`Mica::HTTP2`, `Mica::HPACK`, `Mica::HTTP2::Connection`) with extended CONNECT (RFC 8441) for WebSockets over HTTP/2, and exact decimals and money (`Mica::Decimal128`, `Mica::Currency`, `Mica::Money`, with `require "mica/decimal"`).
 
 ## Two ways to use it
 
