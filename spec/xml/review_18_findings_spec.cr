@@ -26,13 +26,15 @@ describe "Codex review 18 findings" do
   it "3 and 5: charges serializing an expanded subtree before it writes" do
     children = "<c/>" * 1_000
     xml = "<r><e>#{children}</e></r>"
-    probe = Mica::XML::Reader.new(xml)
+    # One name-table seed for both readers, so the probe counts the same
+    # hashing work the budgeted reader spends.
+    probe = Mica::XML::Reader.new(xml, name_seed: 18_u32)
     probe.read
     probe.read
     probe.expand
     expanded = probe.operations
     budget = Mica::Core::WorkBudget.new(operations_per_unit: 0, base_operations: expanded + 10, max_operations: expanded + 10)
-    reader = Mica::XML::Reader.new(xml, Mica::XML::ParserOptions.new(work_budget: budget))
+    reader = Mica::XML::Reader.new(xml, Mica::XML::ParserOptions.new(work_budget: budget), name_seed: 18_u32)
     reader.read
     reader.read
     expect_raises(Mica::WorkBudgetExceededError) { reader.read_inner_xml }
