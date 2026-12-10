@@ -44,6 +44,10 @@ jobs:
       - name: Fetch the Brotli test files (pinned commit, sha256 verified)
         run: ruby conformance/brotli/fetch_testdata.rb
       - name: Run specs
+        # MICA_LARGE_SPECS runs the one-shot 2 GiB boundary cases (about 6 GB
+        # of RAM; the runner has 16 GB).
+        env:
+          MICA_LARGE_SPECS: "1"
         run: crystal spec
 
   spec-floor:
