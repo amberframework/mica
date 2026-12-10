@@ -530,13 +530,19 @@ module Mica::HTTP2
     # The caller keeps each frame within `#peer_max_frame_size` (one of at
     # most `DEFAULT_MAX_FRAME_SIZE` bytes always is) and sends no END_STREAM
     # on the credit. It returns what it has not used (`#return_send_credit`)
-    # before it calls anything that reads or changes the send windows or
-    # ends the stream: `#receive_data`, `#send_data`,
-    # `#take_data_frame_header_for_direct_send`, `#local_flow_control_window`,
-    # `#send_headers` with *end_stream*, `#send_trailers`, `#end_stream` and
-    # `#reset_stream`. Under the lock that guards the core, returning it in
-    # the same hold of the lock is enough. `#receive_lone_data_frame` leaves
-    # the send windows alone, so credit may stay out across it.
+    # before any call that reads or changes the send windows: `#receive_data`,
+    # `#send_data`, `#end_stream`, `#take_data_frame_header_for_direct_send`,
+    # `#local_flow_control_window`, `#stream_send_window` and
+    # `#connection_send_window`. Returned after, the call has already seen
+    # windows that are too small: `#send_data` queues less than the peer
+    # allows, with no `WindowUpdated` to follow, and `#receive_data` misses a
+    # WINDOW_UPDATE past 2^31-1.
+    #
+    # `#reset_stream`, `#send_trailers` and `#send_headers` with *end_stream*
+    # end the stream without reading the windows, so there the credit may be
+    # returned after the call, in the same hold of the lock that guards the
+    # core. `#receive_lone_data_frame` leaves the send windows alone, so
+    # credit may stay out across it.
     #
     # ```
     # credit = connection.reserve_send_credit(stream_id, 16_384)
