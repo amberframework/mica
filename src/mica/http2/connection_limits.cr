@@ -29,7 +29,8 @@ module Mica::HTTP2
     # bytes with a WINDOW_UPDATE right after our SETTINGS.
     getter connection_window_size : Int32
     # SETTINGS_MAX_HEADER_LIST_SIZE, at most `hpack_limits`'s
-    # `max_header_list_bytes` (which the decoder enforces).
+    # `max_header_list_bytes`. The connection's decoder enforces this value
+    # (see `decoder_limits`): a request list past it is answered 431.
     getter max_header_list_bytes : Int32
     # Stream resets per window, counting the peer's RST_STREAM frames and
     # the ones the core sends for protocol errors together (Rapid Reset,
@@ -81,6 +82,17 @@ module Mica::HTTP2
       raise ArgumentError.new("max_outbound_queue_bytes must be positive") if @max_outbound_queue_bytes < 1
       raise ArgumentError.new("abuse_window must be positive") unless @abuse_window.positive?
       raise ArgumentError.new("abuse_window_frames must be positive") if @abuse_window_frames < 1
+    end
+
+    # Returns the limits of the connection's HPACK decoder: `hpack_limits`
+    # with the header list cut to the `max_header_list_bytes` we advertise,
+    # so the decoder refuses a list one byte past the advertised value.
+    def decoder_limits : HPACK::DecodeLimits
+      return @hpack_limits if @max_header_list_bytes == @hpack_limits.max_header_list_bytes
+      HPACK::DecodeLimits.new(max_header_list_bytes: @max_header_list_bytes,
+        max_header_block_bytes: @hpack_limits.max_header_block_bytes, max_table_bytes: @hpack_limits.max_table_bytes,
+        work_per_unit: @hpack_limits.work_per_unit, base_work: @hpack_limits.base_work,
+        work_ceiling: @hpack_limits.work_ceiling)
     end
 
     # Returns limits that start from `PUBLIC_SERVER` and change only the
