@@ -171,8 +171,8 @@ past `max_output_bytes`. A one-shot output also stops at
 `Mica::Deflate::ONE_SHOT_MAX_OUTPUT_BYTES` (2,147,385,327 bytes, the
 largest `Bytes` less one decoding run and one window): the next byte
 raises `DecodeLimitError` with `limit` "one_shot_output_bytes", whatever
-`max_output_bytes` allows, and the streaming `Reader` decodes past it. When that buffer fills, the decoder moves to a
-larger one (by at least a quarter, at most eightfold) and frees the one it
+`max_output_bytes` allows, and the streaming `Reader` decodes past it.
+When the result buffer fills, the decoder moves to a larger one (by at least a quarter, at most eightfold) and frees the one it
 leaves, so at most two result buffers exist at a time. A result buffer
 that ends more than half larger than the output is copied out at the exact
 size and freed, so the `Bytes` a decode returns holds at most one and a
