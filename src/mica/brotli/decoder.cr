@@ -996,6 +996,9 @@ module Mica::Brotli
       settle
       total = @ring_base + @pos
       if total >= @limits.max_output_bytes
+        # A streaming decode first hands over the output up to the limit;
+        # the call after the caller takes it refuses the next byte.
+        return false if !@linear && @pos > @flushed
         limit_error("Output exceeds max_output_bytes (#{@limits.max_output_bytes})", "max_output_bytes")
       end
       if @pos == @ring_size
@@ -1022,7 +1025,9 @@ module Mica::Brotli
       if total > DecodeLimits::RATIO_GRACE_BYTES
         consumed = @consumed_total - (@in_end - @in_pos) - (@bit_count >> 3)
         consumed = 1_i64 if consumed < 1
-        if total > consumed * @limits.max_ratio
+        # A product past Int64::MAX is past any output, so the check
+        # stays clear of overflow at the largest max_ratio.
+        if consumed <= Int64::MAX // @limits.max_ratio && total > consumed * @limits.max_ratio
           limit_error("Output exceeds max_ratio (#{@limits.max_ratio}:1)", "max_ratio")
         end
       end
