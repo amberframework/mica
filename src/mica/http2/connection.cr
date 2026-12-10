@@ -251,6 +251,48 @@ module Mica::HTTP2
       end
     end
 
+    # Takes *bytes* when they are exactly one whole DATA frame that only
+    # carries content to *stream_id*: not empty, no padding, no END_STREAM.
+    # Returns its payload, a view of *bytes*, with the state every later
+    # call sees as `#receive_data` and then `#acknowledge_received_data` of
+    # the whole payload leave it: the windows, the frame count, the content
+    # bytes, and any WINDOW_UPDATE the credit queues. No event is made.
+    #
+    # It is the common read of a WebSocket over HTTP/2 (RFC 8441): one
+    # message in one frame.
+    #
+    # Returns nil, having changed nothing, for any other bytes, and whenever
+    # `#receive_data` could answer them with more than one `DataReceived`:
+    # part of a frame or a header block is waiting, the stream is not the
+    # one used last or not open for the peer, it declared a content-length,
+    # or the payload is over a window. Pass the same bytes to
+    # `#receive_data` then.
+    #
+    # ```
+    # if payload = connection.receive_lone_data_frame(bytes, stream_id)
+    #   handle_message(payload)
+    # else
+    #   connection.receive_data(bytes) { |event| apply(event) }
+    # end
+    # ```
+    def receive_lone_data_frame(bytes : Bytes, stream_id : Int32) : Bytes?
+      return nil if @terminated
+      stream = @last_used_stream
+      return nil unless stream && stream.id == stream_id
+      # Headers arrive only after the peer's SETTINGS.
+      return nil unless stream.remote_open? && stream.final_headers_received? && stream.expected_content_length.nil?
+      payload_bytesize = bytes.size.to_i64 - FRAME_HEADER_SIZE
+      return nil if payload_bytesize > @connection_receive_window || payload_bytesize > stream.receive_window
+      return nil unless @parser.skip_lone_data_frame(bytes, stream_id)
+      count_frame
+      @connection_receive_window -= payload_bytesize
+      stream.receive_window -= payload_bytesize
+      stream.unacknowledged_bytes += payload_bytesize
+      stream.received_content_bytes += payload_bytesize
+      acknowledge(stream, payload_bytesize)
+      bytes + FRAME_HEADER_SIZE
+    end
+
     private def parse_received(bytes : Bytes, lends_data : Bool) : Nil
       @parser.lends_data_payloads = lends_data
       # Parsed where they lie: every frame is handled (a header block decoded,
@@ -472,6 +514,68 @@ module Mica::HTTP2
       @connection_send_window -= payload_bytesize
       local_ended(stream) if end_stream
       true
+    end
+
+    # Reserves up to *most_bytesize* bytes of the stream's send window and
+    # the connection's, and returns how many it reserved: the caller may
+    # then write DATA frames of its own on *stream_id*, without calling the
+    # core, until their payloads add up to that. Both windows are debited
+    # now. So a server can send small messages, one after another, without
+    # the lock that guards the core.
+    #
+    # Returns 0, changing nothing, when both windows are not open, the
+    # stream is not open for sending or has not sent its final headers, a
+    # frame waits in the outbound queue, or the connection has ended.
+    #
+    # The caller keeps each frame within `#peer_max_frame_size` (one of at
+    # most `DEFAULT_MAX_FRAME_SIZE` bytes always is) and sends no END_STREAM
+    # on the credit. It returns what it has not used (`#return_send_credit`)
+    # before any call that reads or changes the send windows: `#receive_data`,
+    # `#send_data`, `#end_stream`, `#take_data_frame_header_for_direct_send`,
+    # `#local_flow_control_window`, `#stream_send_window` and
+    # `#connection_send_window`. Returned after, the call has already seen
+    # windows that are too small: `#send_data` queues less than the peer
+    # allows, with no `WindowUpdated` to follow, and `#receive_data` misses a
+    # WINDOW_UPDATE past 2^31-1.
+    #
+    # `#reset_stream`, `#send_trailers` and `#send_headers` with *end_stream*
+    # end the stream without reading the windows, so there the credit may be
+    # returned after the call, in the same hold of the lock that guards the
+    # core. The frames sent on the credit go to the socket before what
+    # `#data_to_send` gives after those calls, or they reach the peer on a
+    # stream it already saw end. `#receive_lone_data_frame` leaves the send
+    # windows alone, so credit may stay out across it.
+    #
+    # ```
+    # credit = connection.reserve_send_credit(stream_id, 16_384)
+    # # ... write DATA frames with `used` payload bytes in all ...
+    # connection.return_send_credit(stream_id, credit - used)
+    # ```
+    #
+    # Raises `ArgumentError` for a negative *most_bytesize*.
+    def reserve_send_credit(stream_id : Int32, most_bytesize : Int32) : Int32
+      raise ArgumentError.new("Negative credit #{most_bytesize}") if most_bytesize < 0
+      return 0 if @terminated || outbound_bytes > 0
+      stream = open_stream_used_last_or_looked_up(stream_id)
+      return 0 unless stream && stream.local_open? && stream.final_headers_sent?
+      credit = Math.min(flow_control_window(stream), most_bytesize.to_i64)
+      stream.send_window -= credit
+      @connection_send_window -= credit
+      credit.to_i32
+    end
+
+    # Returns *bytesize* bytes of credit `#reserve_send_credit` gave for
+    # *stream_id* that no frame used: both windows are then as if only the
+    # bytes sent had been debited, also when a SETTINGS change moved the
+    # stream's window meanwhile, below zero or not. For a stream that has
+    # closed, the connection's window alone gets them back. A window never
+    # goes over 2^31-1. Raises `ArgumentError` for a negative *bytesize*.
+    def return_send_credit(stream_id : Int32, bytesize : Int32) : Nil
+      raise ArgumentError.new("Negative credit #{bytesize}") if bytesize < 0
+      @connection_send_window = Math.min(@connection_send_window + bytesize, MAX_WINDOW_SIZE.to_i64)
+      if stream = open_stream_used_last_or_looked_up(stream_id)
+        stream.send_window = Math.min(stream.send_window + bytesize, MAX_WINDOW_SIZE.to_i64)
+      end
     end
 
     # Ends our side of the stream with an empty DATA frame.
