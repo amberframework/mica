@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.10.3 (2026-12-08)
+
+The CRC-32 fold tables are built without the CRC-32 instructions, so a
+program that uses `Deflate::CRC32` starts on an ARMv8.0 processor that
+lacks the optional CRC extension.
 
 A WebSocket server over HTTP/2 can take a message in, and send one, with
 fewer steps through the core.

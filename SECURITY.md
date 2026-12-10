@@ -23,11 +23,8 @@ rather stay anonymous.
 
 ## Supported versions
 
-| Version | Security fixes |
-|---|---|
-| `main` | yes |
-| 0.2.x | yes |
-| 0.1.x | upgrade to 0.2.x |
+The latest release is supported. Security fixes land on `main` and ship in
+the next release ([CHANGELOG.md](CHANGELOG.md)).
 
 ## What Mica promises
 

@@ -199,7 +199,7 @@ module Mica::HTTP2
       # Each field block is decoded, or a partial one copied, before the
       # parser is fed again, so the parser lends its buffer.
       @parser = FrameParser.new(limits: @limits.frame_limits, expect_preface: @role.server?, lends_field_blocks: true)
-      @decoder = HPACK::Decoder.new(limits: @limits.hpack_limits)
+      @decoder = HPACK::Decoder.new(limits: @limits.decoder_limits)
       @encoder = HPACK::Encoder.new(max_table_size: HPACK::DEFAULT_TABLE_SIZE)
       outbound.write(PREFACE) if @role.client?
       send_settings(initial_settings)
@@ -1531,9 +1531,11 @@ module Mica::HTTP2
 
     # --- Abuse counters ---
 
+    # A window holds `abuse_window_frames` frames: the frame after them
+    # starts the next one and counts in it.
     private def count_frame : Nil
-      @frames_in_window += 1
       restart_window if !@clock_driven && @frames_in_window >= @limits.abuse_window_frames
+      @frames_in_window += 1
     end
 
     private def restart_window : Nil

@@ -12,6 +12,7 @@ include MicaKit
 ART = ARGV[0] or abort 'usage: assets.rb <art-dir> <out-dir> [chart ...]'
 OUT = ARGV[1] or abort 'usage: assets.rb <art-dir> <out-dir> [chart ...]'
 LIST_OF_CHARTS = ARGV[2..]
+MICA_VERSION = File.read(File.join(__dir__, '..', '..', '..', 'shard.yml'))[/^version: (\S+)$/, 1]
 
 def fmt_factor(value)
   value >= 10 ? value.round.to_s : format('%.1f', value)
@@ -24,7 +25,7 @@ def badges(palette)
     ['NO PCRE2 · NO LIBZ · NO LIBXML2', palette[:text]],
     ['LINEAR-TIME SEARCH', palette[:accent]],
     ['WORK BUDGETS + DEADLINES', palette[:text]],
-    ['v0.10.2', palette[:accent]],
+    ["v#{MICA_VERSION}", palette[:accent]],
     ['MIT', palette[:muted]]
   ]
   gap = 10
@@ -42,7 +43,7 @@ def badges(palette)
     cursor += width + gap
   end
   svg_open(total.ceil, height, 'Mica at a glance',
-           'Pure Crystal. No PCRE2, no libz, no libxml2. Linear-time search. Work budgets and deadlines. Version 0.10.2. MIT license.') +
+           "Pure Crystal. No PCRE2, no libz, no libxml2. Linear-time search. Work budgets and deadlines. Version #{MICA_VERSION}. MIT license.") +
     parts.join("\n") + '</svg>'
 end
 
