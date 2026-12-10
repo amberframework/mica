@@ -227,6 +227,18 @@ describe "Mica::HTTP2 abuse limits (RFC 9113 10.5)" do
       expect_connection_error(peer, H2::ErrorCode::EnhanceYourCalm, /\AThe peer left 9 bytes of answers unread\z/)
     end
 
+    it_satisfies "H2-ATTACK-outbound-queue", "lets send_data queue only the room left under a max_outbound_queue_bytes of 1" do
+      # A client may queue its request before the server's SETTINGS arrive
+      # (a server at this limit cannot acknowledge the peer's SETTINGS).
+      client = Peer.new(role: H2::Role::Client, limits: limits(max_outbound_queue_bytes: 1), handshake: false)
+      client.connection.send_headers(1, C.request("/", "POST"))
+      client.frames
+      client.connection.send_data(1, Bytes.new(5)).should eq 1
+      client.connection.send_data(1, Bytes.new(5)).should eq 0
+      client.frames.should eq [H2::DataFrame.new(1_u32, Bytes.new(1))] of H2::Frame
+      client.connection.send_data(1, Bytes.new(5)).should eq 1
+    end
+
     it_satisfies "H2-LIMIT-ranges", "takes max_outbound_queue_bytes from 1 to Int32::MAX" do
       limits(max_outbound_queue_bytes: 1).max_outbound_queue_bytes.should eq 1
       limits(max_outbound_queue_bytes: Int32::MAX).max_outbound_queue_bytes.should eq Int32::MAX
@@ -251,6 +263,21 @@ describe "Mica::HTTP2 abuse limits (RFC 9113 10.5)" do
       peer.connection.tick(20.seconds)
       2.times { |index| peer.send(H2::PingFrame.new((2 + index).to_u64)) }
       expect_alive(peer)
+    end
+
+    it_satisfies "H2-ATTACK-rapid-reset", "starts a new window per nanosecond of tick time when abuse_window is 1 nanosecond" do
+      window_limits = limits(abuse_window: 1.nanosecond, max_resets_per_window: 1, reset_ratio_floor: 1_000)
+      # One reset per window, in two windows 1 ns apart.
+      peer = fresh_window_peer(window_limits)
+      rapid_reset(peer, 1)
+      peer.connection.tick(2.nanoseconds)
+      rapid_reset(peer, 3)
+      expect_alive(peer)
+      # Without the tick both fall in one window.
+      peer = fresh_window_peer(window_limits)
+      rapid_reset(peer, 1)
+      rapid_reset(peer, 3)
+      expect_connection_error(peer, H2::ErrorCode::EnhanceYourCalm, /\AMore than 1 stream resets in a window\z/)
     end
 
     it_satisfies "H2-LIMIT-ranges", "takes a positive abuse_window, from 1 nanosecond to Time::Span::MAX" do
@@ -291,6 +318,19 @@ describe "Mica::HTTP2 abuse limits (RFC 9113 10.5)" do
       expect_alive(peer)
     end
 
+    it_satisfies "H2-ATTACK-rapid-reset", "starts a new window at every frame when abuse_window_frames is 1" do
+      # One control frame per window is allowed, and each frame is a window.
+      peer = Peer.new(limits: limits(abuse_window_frames: 1, max_control_frames_per_window: 1))
+      1_000.times { |index| peer.send(H2::PingFrame.new(index.to_u64)) }
+      expect_alive(peer)
+
+      # With no control frames allowed, the peer's first SETTINGS still passes it.
+      peer = Peer.new(limits: limits(abuse_window_frames: 1, max_control_frames_per_window: 0), handshake: false)
+      peer.send_bytes(H2::PREFACE)
+      peer.send(H2::SettingsFrame.new)
+      expect_connection_error(peer, H2::ErrorCode::EnhanceYourCalm, /\AMore than 0 control frames in a window\z/)
+    end
+
     it_satisfies "H2-LIMIT-ranges", "takes abuse_window_frames from 1 to Int32::MAX" do
       limits(abuse_window_frames: 1).abuse_window_frames.should eq 1
       limits(abuse_window_frames: Int32::MAX).abuse_window_frames.should eq Int32::MAX
@@ -321,6 +361,46 @@ describe "Mica::HTTP2 abuse limits (RFC 9113 10.5)" do
       C.names(peer.request(1, request_of_list_bytes(16_384))).should eq ["RequestReceived", "StreamEnded"]
       C.names(peer.request(3, request_of_list_bytes(16_385))).should eq ["StreamReset"]
       peer.header_blocks(peer.frames).last.should eq [C.header(":status", "431")]
+    end
+
+    it_satisfies "H2-LIMIT-header-list", "enforces max_header_list_bytes at 0 and at one under the HPACK limit, and advertises each" do
+      # The smallest, 0: advertised as 0, and the first request is answered 431.
+      peer = Peer.new(limits: limits(max_header_list_bytes: 0), handshake: false)
+      settings = C.frames_of(peer.connection.data_to_send).first.as(H2::SettingsFrame)
+      settings.list_of_settings.should contain(H2::Setting.new(H2::SettingId::MaxHeaderListSize, 0_u32))
+      peer = Peer.new(limits: limits(max_header_list_bytes: 0))
+      C.names(peer.request(1)).should eq ["StreamReset"]
+      peer.header_blocks(peer.frames).should eq [[C.header(":status", "431")]]
+      expect_alive(peer)
+
+      # 16,383, the largest below PUBLIC_SERVER's HPACK limit of 16,384.
+      peer = Peer.new(limits: limits(max_header_list_bytes: 16_383))
+      C.names(peer.request(1, request_of_list_bytes(16_383))).should eq ["RequestReceived", "StreamEnded"]
+      C.names(peer.request(3, request_of_list_bytes(16_384))).should eq ["StreamReset"]
+      peer.header_blocks(peer.frames).should eq [[C.header(":status", "431")]]
+
+      # PUBLIC_SERVER advertises its 16,384.
+      peer = Peer.new(handshake: false)
+      settings = C.frames_of(peer.connection.data_to_send).first.as(H2::SettingsFrame)
+      settings.list_of_settings.should contain(H2::Setting.new(H2::SettingId::MaxHeaderListSize, 16_384_u32))
+    end
+
+    it_satisfies "H2-LIMIT-header-list", "resets a response whose list passes a client's advertised max_header_list_bytes" do
+      client_limits = limits(max_header_list_bytes: 1_000)
+      response = ->(list_bytes : Int32) do
+        [C.header(":status", "200"), C.header("x", "a" * (list_bytes - 42 - 1 - 32))]
+      end
+      client = Peer.new(role: H2::Role::Client, limits: client_limits)
+      client.connection.send_headers(1, C.request, end_stream: true)
+      events = client.send(H2::HeadersFrame.new(1_u32, client.block(response.call(1_000)), end_stream: true))
+      C.names(events).should eq ["ResponseReceived", "StreamEnded"]
+
+      client = Peer.new(role: H2::Role::Client, limits: client_limits)
+      client.connection.send_headers(1, C.request, end_stream: true)
+      events = client.send(H2::HeadersFrame.new(1_u32, client.block(response.call(1_001)), end_stream: true))
+      C.names(events).should eq ["StreamReset"]
+      events.first.as(H2::StreamReset).error_code.should eq H2::ErrorCode::EnhanceYourCalm
+      expect_alive(client)
     end
 
     it_satisfies "H2-LIMIT-ranges", "takes max_header_list_bytes from 0 to hpack_limits.max_header_list_bytes" do
@@ -445,6 +525,13 @@ describe "Mica::HTTP2 abuse limits (RFC 9113 10.5)" do
         peer.send_bytes(S.raw(4, 0, 0_u32, Bytes[0, 5] + S.u32(value)))
         expect_connection_error(peer, H2::ErrorCode::ProtocolError,
           /\ASETTINGS_MAX_FRAME_SIZE of #{value} is outside 16384 to 16777215\z/)
+      end
+    end
+
+    it_satisfies "H2-9113-4.2-frame-size", "serializes a frame at the peer's maximum and refuses one byte more" do
+      H2::DataFrame.new(1_u32, Bytes.new(16_384)).to_slice(max_frame_size: 16_384).size.should eq 16_393
+      expect_raises(ArgumentError, "Data frame payload of 16385 bytes is over the maximum frame size 16384") do
+        H2::DataFrame.new(1_u32, Bytes.new(16_385)).to_slice(max_frame_size: 16_384)
       end
     end
 

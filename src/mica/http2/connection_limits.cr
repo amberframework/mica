@@ -89,8 +89,10 @@ module Mica::HTTP2
     # so the decoder refuses a list one byte past the advertised value.
     def decoder_limits : HPACK::DecodeLimits
       return @hpack_limits if @max_header_list_bytes == @hpack_limits.max_header_list_bytes
-      HPACK::DecodeLimits.new(@max_header_list_bytes, @hpack_limits.max_header_block_bytes,
-        @hpack_limits.max_table_bytes, @hpack_limits.work_per_unit, @hpack_limits.base_work, @hpack_limits.work_ceiling)
+      HPACK::DecodeLimits.new(max_header_list_bytes: @max_header_list_bytes,
+        max_header_block_bytes: @hpack_limits.max_header_block_bytes, max_table_bytes: @hpack_limits.max_table_bytes,
+        work_per_unit: @hpack_limits.work_per_unit, base_work: @hpack_limits.base_work,
+        work_ceiling: @hpack_limits.work_ceiling)
     end
 
     # Returns limits that start from `PUBLIC_SERVER` and change only the
