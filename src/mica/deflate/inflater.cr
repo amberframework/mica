@@ -738,9 +738,17 @@ module Mica::Deflate
         @meter.add_units(delta)
         @meter.enforce("while decoding") { position } if @meter.charge(delta)
       end
-      if @produced > DecodeLimits::RATIO_GRACE_BYTES && @produced > @limits.max_ratio &* Math.max(consumed, 1_i64)
+      if @produced > DecodeLimits::RATIO_GRACE_BYTES && ratio_exceeded?(consumed)
         limit_exceeded("max_ratio", "Output grew past max_ratio (#{@limits.max_ratio}:1): #{@produced} bytes from #{consumed}")
       end
+    end
+
+    # Whether the output outgrows `max_ratio` times the *consumed* input.
+    # A product past Int64::MAX is past any output, so the check stays
+    # clear of the wrapped product at the largest `max_ratio`.
+    private def ratio_exceeded?(consumed : Int64) : Bool
+      consumed = 1_i64 if consumed < 1
+      consumed <= Int64::MAX // @limits.max_ratio && @produced > @limits.max_ratio * consumed
     end
 
     private def charge_work(count : Int32) : Nil
