@@ -541,14 +541,18 @@ module Mica::HTTP2
     # `#reset_stream`, `#send_trailers` and `#send_headers` with *end_stream*
     # end the stream without reading the windows, so there the credit may be
     # returned after the call, in the same hold of the lock that guards the
-    # core. `#receive_lone_data_frame` leaves the send windows alone, so
-    # credit may stay out across it.
+    # core. The frames sent on the credit go to the socket before what
+    # `#data_to_send` gives after those calls, or they reach the peer on a
+    # stream it already saw end. `#receive_lone_data_frame` leaves the send
+    # windows alone, so credit may stay out across it.
     #
     # ```
     # credit = connection.reserve_send_credit(stream_id, 16_384)
     # # ... write DATA frames with `used` payload bytes in all ...
     # connection.return_send_credit(stream_id, credit - used)
     # ```
+    #
+    # Raises `ArgumentError` for a negative *most_bytesize*.
     def reserve_send_credit(stream_id : Int32, most_bytesize : Int32) : Int32
       raise ArgumentError.new("Negative credit #{most_bytesize}") if most_bytesize < 0
       return 0 if @terminated || outbound_bytes > 0
@@ -565,7 +569,7 @@ module Mica::HTTP2
     # bytes sent had been debited, also when a SETTINGS change moved the
     # stream's window meanwhile, below zero or not. For a stream that has
     # closed, the connection's window alone gets them back. A window never
-    # goes over 2^31-1.
+    # goes over 2^31-1. Raises `ArgumentError` for a negative *bytesize*.
     def return_send_credit(stream_id : Int32, bytesize : Int32) : Nil
       raise ArgumentError.new("Negative credit #{bytesize}") if bytesize < 0
       @connection_send_window = Math.min(@connection_send_window + bytesize, MAX_WINDOW_SIZE.to_i64)

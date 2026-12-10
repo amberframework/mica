@@ -167,6 +167,8 @@ describe Mica::HTTP2::Connection do
       lone_path_takes?(C.bytes(data(1_001))).should be_false
       wide_streams = H2::ConnectionLimits.custom(initial_window_size: 1_000_000, connection_window_size: 65_535, allows_extended_connect: true)
       lone_path_takes?(C.bytes(data(16_385)), wide_streams).should be_false
+      # SETTINGS_MAX_FRAME_SIZE itself, 16,384 (RFC 9113 section 4.2), is taken.
+      lone_path_takes?(C.bytes(data(16_384)), wide_streams).should be_true
       # Unacknowledged bytes leave 1,535 of the connection's window.
       lone_path_takes?(C.bytes(data(1_536)), wide_streams) do |peer|
         4.times { peer.connection.receive_data(C.bytes(data(16_000))) }

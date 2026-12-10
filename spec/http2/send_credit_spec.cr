@@ -82,12 +82,31 @@ describe Mica::HTTP2::Connection do
 
     it_satisfies "H2-API-send-credit", "raises for a negative size" do
       connection = peer_with_open_response.connection
-      expect_raises(ArgumentError) { connection.reserve_send_credit(1, -1) }
-      expect_raises(ArgumentError) { connection.return_send_credit(1, -1) }
+      expect_raises(ArgumentError, "Negative credit -1") { connection.reserve_send_credit(1, -1) }
+      expect_raises(ArgumentError, "Negative credit -1") { connection.return_send_credit(1, -1) }
+    end
+
+    it_satisfies "H2-API-send-credit", "reserves no more than the smaller window when asked for Int32::MAX" do
+      connection = peer_with_open_response.connection
+      connection.reserve_send_credit(1, Int32::MAX).should eq 65_535
+      send_windows(connection).should eq({0, 0})
     end
   end
 
   describe "#return_send_credit" do
+    it_satisfies "H2-API-send-credit", "leaves both windows as they are when it returns 0" do
+      connection = peer_with_open_response.connection
+      connection.reserve_send_credit(1, 1_000)
+      connection.return_send_credit(1, 0)
+      send_windows(connection).should eq({64_535, 64_535})
+    end
+
+    it_satisfies "H2-API-send-credit", "stops both windows at 2^31-1 when it returns Int32::MAX" do
+      connection = peer_with_open_response.connection
+      connection.return_send_credit(1, Int32::MAX)
+      send_windows(connection).should eq({Int32::MAX.to_i64, Int32::MAX.to_i64})
+    end
+
     it_satisfies "H2-API-send-credit", "leaves both windows debited by the bytes sent alone" do
       connection = peer_with_open_response.connection
       credit = connection.reserve_send_credit(1, 16_384)
