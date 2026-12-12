@@ -1,6 +1,6 @@
 name: Bug report
 description: Mica parsed something wrong, refused valid input, or took too long.
-labels: ["bug"]
+labels: ["kind:bug"]
 body:
   - type: markdown
     attributes:

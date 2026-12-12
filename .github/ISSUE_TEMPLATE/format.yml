@@ -1,6 +1,6 @@
 name: Format or feature request
 description: A format Mica should read, or a feature an existing format needs.
-labels: ["enhancement"]
+labels: ["kind:enhancement"]
 body:
   - type: input
     id: format
