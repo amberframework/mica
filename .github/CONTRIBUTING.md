@@ -2,13 +2,13 @@
 
 Thank you for helping. Mica is the Amber framework's parsing library in pure Crystal; work targets the `main` branch. Everyone, person or agent, follows the same steps below. Follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
-This is the same contributor process as [Amber's](https://github.com/amberframework/amber/blob/v2-dev/.github/CONTRIBUTING.md): claim an issue, link it from your pull request, and a fresh reviewer applies the same criteria to every change.
+We follow [Amber’s contributor process](https://github.com/amberframework/amber/blob/v2-dev/.github/CONTRIBUTING.md). The shared workflow is coming. Until it arrives, contributors and maintainers coordinate on the issue and reviewers check the issue link by hand.
 
 ## Before you start
 
 Questions go to [SUPPORT.md](../SUPPORT.md); open an issue once there is a defect or an agreed change. A way past a limit, budget or deadline goes to private vulnerability reporting ([SECURITY.md](../SECURITY.md)), never to a public issue.
 
-1. Every change starts from an issue. If none exists, open one in the shape below and wait for a maintainer to confirm it on the issue before opening a pull request. A typo or a broken link needs no issue: write `No issue: <why>` in the description.
+1. Every change starts from an issue. If none exists, open one in the shape below and wait for a maintainer to confirm it on the issue before starting work. A typo or a broken link needs no issue: write `No issue: <why>` in the description.
 2. Read the issue, every comment on it, and its linked pull requests. Search open pull requests for `#N`: `gh pr list -R amberframework/mica --search "#N"`.
 3. If someone has claimed it, or an open pull request already fixes it, pick another issue, or ask on the issue whether they want help.
 4. Do steps 2 and 3 again just before you open your pull request. Two people fixing one bug wastes both their time.
@@ -25,18 +25,11 @@ An issue that someone with no history in the project can pick up is short, in th
 
 Everything else (links, logs, traces, evidence, decisions already made) goes in a `<details>` block at the end of the body, or in an attached file when it is long. Mark every type, method, file and command as code.
 
-## Claiming and releasing work
+## Coordinating work
 
-Work moves through four states, and you read each one from the issue and its pull request: **Ready** (open, confirmed by a maintainer's comment, no assignee and no `claimed` label), **Claimed** (an assignee or the `claimed` label), **In review** (its pull request is open and no longer a draft) and **Done** (the pull request is merged).
+Comment on the issue with your plan and wait for a maintainer to confirm who will take it. If you stop, leave a progress note so someone else can pick it up. Ask the current contributor before taking over.
 
-- **Claim:** comment `/claim` on a line of its own on the issue. A workflow assigns you, adds the `claimed` label and replies. When someone else holds the issue, it says who and changes nothing. If the reply is missing, check the assignment, label and Actions log before retrying. A run may have been canceled or a GitHub request may have failed.
-- **Show progress:** open a draft pull request with `Closes #N` at your first commit. It appears on the issue at once, so nobody starts the same work.
-- **Release:** comment `/release` on a line of its own when you stop. The workflow removes you and drops the `claimed` label when the last holder leaves. Maintainers with write access can explicitly release all holders with `/release-all`. Your branch stays, and the next person may build on it with credit.
-- **A claim gone quiet:** ask on the issue whether the holder is still working on it. A maintainer may release a claim after an unanswered question in public. Nobody takes over a claim without that question asked first.
-
-## What the pull request check does
-
-The check **Contributor process (pull request)** runs on every pull request, on every push and on every edit of the description. It is red until the description links an issue with `Closes #N`, `Fixes #N`, `Resolves #N` or `Part of #N`, and every linked issue is open, carries the `claimed` label and lists you as an assignee. `No issue: <why>` passes it for a typo or a broken link, and a reviewer judges the reason. Bots are exempt. A red check is the fix list: it names each problem.
+Open a draft pull request when you have a first commit. Under **Issue**, write `Closes #N` for a complete fix or `Part of #N` for a partial one. Replace `N` with the issue number. For a typo or broken link, explain the exception with `No issue:` and a short reason.
 
 ## How review works
 
@@ -64,13 +57,3 @@ Every pull request is reviewed by a fresh reviewer who did not write it, whoever
 - A new format follows [docs/ADDING_A_FORMAT.md](../docs/ADDING_A_FORMAT.md); every parser runs under a work budget and a deadline.
 
 A change to the regex conformance lists needs the code owner's approval ([CODEOWNERS](CODEOWNERS)).
-
-## Pull request inputs
-
-After fixing a claim, edit the pull request description or push a commit to run the check again.
-
-Under `## Issue`, write `Closes #N` or `Part of #N` for each of up to ten distinct issues in this repository. For a typo or broken link, use `No issue:` followed by at least three words on the same line. A reason never overrides a linked issue anywhere in the description. Bots are exempt.
-
-Use one command per comment. GitHub queues up to 100 waiting jobs per issue. Check current state before retrying a canceled command. Arrival order can differ from comment order. A linked issue must have exactly one assignee. Resolve multiple assignments before submitting a pull request. Retry `/claim` if assignment succeeds but the label is missing. A holder's `/release` removes only their assignment. Only a maintainer with write access can use `/release-all` to release everyone. Check current ownership before retrying an interrupted command.
-
-Run `node --test .github/contributor.test.cjs` from the repository root with Node.js and Ruby to exercise both workflow scripts against simulated GitHub responses.
