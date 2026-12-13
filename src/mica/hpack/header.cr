@@ -14,16 +14,6 @@ module Mica::HPACK
   # internal, not record fields: `.new`, `#copy_with` and `#clone` return
   # an unmarked field, and `==` and `hash` ignore them.
   record Header, name : String, value : String, never_indexed : Bool = false do
-    # The bytes RFC 9110 allows in a token (`tchar`, section 5.6.2), which
-    # is what a field name is: element *byte* is true for each of them.
-    private TOKEN_BYTES = begin
-      map = StaticArray(Bool, 256).new(false)
-      "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!#$%&'*+-.^_`|~".each_byte do |byte|
-        map[byte] = true
-      end
-      map
-    end
-
     @known_well_formed = false
     @fits_http1_field_syntax = false
 
@@ -91,6 +81,22 @@ module Mica::HPACK
       hasher = @name.hash(hasher)
       hasher = @value.hash(hasher)
       @never_indexed.hash(hasher)
+    end
+  end
+
+  # The private members of `Header` live in this reopening, outside the
+  # `record` block: `crystal docs` cannot parse a documented private
+  # constant or method inside a macro block.
+
+  struct Header
+    # The bytes RFC 9110 allows in a token (`tchar`, section 5.6.2), which
+    # is what a field name is: element *byte* is true for each of them.
+    private TOKEN_BYTES = begin
+      map = StaticArray(Bool, 256).new(false)
+      "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!#$%&'*+-.^_`|~".each_byte do |byte|
+        map[byte] = true
+      end
+      map
     end
 
     # Scans every byte once. Returns the rule of `#syntax_violation` the

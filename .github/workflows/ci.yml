@@ -35,6 +35,10 @@ jobs:
         run: shards install --frozen --skip-postinstall --skip-executables
       - name: Check formatting
         run: crystal tool format --check src spec
+      # Apps that pin Mica publish API docs, and `crystal docs` parses every
+      # file they require, so Mica must build its own docs cleanly.
+      - name: Build the API docs
+        run: crystal docs -o "$RUNNER_TEMP/mica-docs"
       - name: Fetch the YAML test suite (pinned commit, sha256 verified)
         run: ruby conformance/yaml/fetch_suite.rb
       - name: Fetch the HPACK test cases (pinned commit, sha256 verified)

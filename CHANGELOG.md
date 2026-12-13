@@ -16,6 +16,12 @@ fewer steps through the core.
   next messages without calling the core (or taking the lock around it);
   `#return_send_credit` puts back what they did not use. Requirement
   `H2-API-send-credit`.
+- `crystal docs` builds again for Mica and for every app that requires
+  `mica/hpack`. The private members of `HPACK::Header` moved out of its
+  `record` block into a reopening of the struct: a documented private
+  constant or method inside a macro block stopped the docs generator at
+  `src/mica/hpack/header.cr:19` ("unexpected token: NEWLINE"). CI now
+  builds the API docs on every run.
 
 ## 0.10.3 (2026-12-08)
 
