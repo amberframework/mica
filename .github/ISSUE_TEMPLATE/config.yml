@@ -1,11 +1,14 @@
+# Every issue starts from a form, so it arrives in the shape someone with no
+# history in the project can pick up (.github/CONTRIBUTING.md, "How work is
+# stated"). Security reports never go to a public issue.
 blank_issues_enabled: false
 contact_links:
-  - name: Report a security problem privately
+  - name: Report a security vulnerability
     url: https://github.com/amberframework/mica/security/advisories/new
-    about: An input that gets past a limit, a work budget or a deadline. Please do not open a public issue.
+    about: A way past a limit, budget or deadline, or an input that makes a parser run away. Report it privately through GitHub private vulnerability reporting; never in a public issue.
   - name: Ask a question without a GitHub account
     url: https://amberframework.org
     about: The Amber framework site, docs and community links.
-  - name: Need parsing or Amber work done for your business?
+  - name: Need this work done for your business?
     url: https://agentc.consulting
-    about: AgentC Consulting builds and maintains Mica and Amber. Email agent_c@agentc.consulting.
+    about: AgentC Consulting builds and maintains this project. Email agent_c@agentc.consulting.
