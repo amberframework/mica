@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.10.4 (2026-12-13)
 
 A WebSocket server over HTTP/2 can take a message in, and send one, with
-fewer steps through the core.
+fewer steps through the core, and `crystal docs` builds again for every
+program that requires `mica/hpack`.
 
 - `HTTP2::Connection#receive_lone_data_frame(bytes, stream_id)` takes a
   read that is exactly one plain DATA frame on the stream used last and
