@@ -193,7 +193,8 @@ jobs:
             ^src/mica/regex/(candidate_search|class_memo|off_heap_list|prefilter|start_filter|static_matcher|static_prefilter)\.cr$
             ^src/mica/encoding/(words|encoder|decoder|codec|decoders/legacy|decoders/unicode)\.cr$
             ^src/mica/decimal/decimal128\.cr$
-        run: echo "run=$( [ "$(bash scripts/ci_macos_decision.sh)" = run ] && echo true || echo false )" >> "$GITHUB_OUTPUT"
+        # Only an exact `skip` skips macOS; empty or failed output runs it.
+        run: if [ "$(bash scripts/ci_macos_decision.sh)" = skip ]; then echo run=false; else echo run=true; fi >> "$GITHUB_OUTPUT"
 
   spec-macos:
     # Apple silicon with the stock compiler, whose default target CPU does
