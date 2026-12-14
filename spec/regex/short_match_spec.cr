@@ -56,6 +56,10 @@ private def match_state : HandState
   HandState.new(HandKind::Match, 0_u8, 0_u8, 0, 0, 0)
 end
 
+private def fail_state : HandState
+  HandState.new(HandKind::Fail, 0_u8, 0_u8, 0, 0, 0)
+end
+
 private def byte_state(low : UInt8, high : UInt8, next_state : Int32) : HandState
   HandState.new(HandKind::ByteRange, low, high, next_state, 0, 0)
 end
@@ -170,6 +174,25 @@ describe "Mica::Regex short matches" do
       expect_raises(ArgumentError, "ShortMatch shortest 513 is outside 0..512") do
         Mica::Regex::ShortMatch.new(512_u16, [] of UInt8, 513_u16, program)
       end
+    end
+
+    it_satisfies "REGEX-R3-short-match", "keeps longest as the shortest length when the match state cannot be reached" do
+      Mica::Regex::StartFilter.shortest_match(hand_built_program([fail_state, match_state])).should eq(Int32::MAX)
+      nothing = Mica::Regex::ShortMatch.analyze(hand_built_program([fail_state, match_state])).should_not be_nil
+      nothing.longest.should eq(0_u16)
+      nothing.shortest.should eq(0_u16)
+      nothing.skips_short_stretches?.should be_false
+      one_byte = hand_built_program([byte_state(0x61_u8, 0x61_u8, 1), fail_state, match_state])
+      Mica::Regex::StartFilter.shortest_match(one_byte).should eq(Int32::MAX)
+      after_a_byte = Mica::Regex::ShortMatch.analyze(one_byte).should_not be_nil
+      after_a_byte.longest.should eq(1_u16)
+      after_a_byte.shortest.should eq(1_u16)
+      after_a_byte.skips_short_stretches?.should be_false
+      program = Mica::Regex::Expression.new("a[^\\s\\S]", compile_limits: Mica::Regex::CompileLimits::TRUSTED_PATTERN).program
+      never = Mica::Regex::ShortMatch.analyze(program).should_not be_nil
+      never.shortest.should eq(never.longest)
+      never.shortest.should be <= Mica::Regex::ShortMatch::BOUND
+      never.skips_short_stretches?.should be_false
     end
 
     it_satisfies "REGEX-R3-short-match", "converts lengths of 0 and BOUND from Int32 and refuses -1 and BOUND + 1" do

@@ -25,8 +25,9 @@ module Mica::Regex
     # `MAX_FINAL_BYTES` (or the program can match the empty string).
     getter list_of_final_bytes : Array(UInt8)
 
-    # The fewest bytes a match spans (`StartFilter.shortest_match`), never
-    # more than `longest`.
+    # The fewest bytes a match spans (`StartFilter.shortest_match`). Only
+    # `analyze` guarantees it is no more than `longest`; the constructors
+    # take it as given.
     getter shortest : UInt16
     # True for each byte no state of the program reads, so no match holds
     # it (`u` in `[a-q][^u-z]{80}x`); see `outside?`.
