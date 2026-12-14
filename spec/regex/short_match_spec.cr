@@ -49,7 +49,7 @@ private def hand_built_program(list_of_states : Array(HandState),
                                list_of_transitions : Array(HandTransition) = [] of HandTransition) : Mica::Regex::Program
   Mica::Regex::Program.new(Mica::Regex::OffHeapList(HandState).copy_of(list_of_states),
     Mica::Regex::OffHeapList(HandTransition).copy_of(list_of_transitions), 0, 0,
-    [] of Mica::Regex::Ast::GroupName, Mica::Regex::CompileOptions::None, 0_i64)
+    Array(Mica::Regex::Ast::GroupName).new, Mica::Regex::CompileOptions::None, 0_i64)
 end
 
 private def match_state : HandState
