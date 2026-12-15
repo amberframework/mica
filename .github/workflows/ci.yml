@@ -2,8 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "release/**"]
+    tags: ["*"]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number > 0 && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
@@ -144,9 +146,61 @@ jobs:
           crystal build --release conformance/encoding/iconv_differential.cr -o bin/iconv_differential
           bin/iconv_differential 20261122 3000 iconv-differential-glibc.tsv | tee iconv-differential-glibc.txt
 
+  # macOS runs on a pull request only when it changes platform-specific code;
+  # tags, release/** branches and manual runs get the full macOS suite.
+  # scripts/ci_macos_decision.sh holds the rules, and its test runs first.
+  macos-decision:
+    name: Decide whether macOS runs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - name: Test the macOS decision
+        run: bash scripts/ci_macos_decision_test.sh
+      - name: Decide
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BASE_REPO: ${{ github.repository }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # Platform-specific paths (extended regular expressions, one per line). Errs wide.
+          # Beyond the shared lines: macOS is Mica's arm64 coverage, so the
+          # architecture kernels count (processor feature detection, CRC-32 and
+          # Adler-32, word-at-a-time scans and copies, memchr and malloc/free
+          # bindings, byte-order handling), with all of Deflate and its specs,
+          # the part of the suite the macOS job runs.
+          MACOS_PATHS: |
+            ^\.github/workflows/
+            ^scripts/ci_macos_decision
+            ^shard\.(yml|lock)$
+            \.(c|h|m|mm|swift|s|S)$
+            ^src/mica/core/(processor_kernels|byte_scan|byte_search|utf8)\.cr$
+            ^src/mica/deflate/
+            ^src/mica/(deflate|gzip|zlib)\.cr$
+            ^spec/deflate/
+            ^spec/core/processor_kernels_spec\.cr$
+            ^src/mica/brotli/(decoder|prefix_code|bit_writer|match_finder)\.cr$
+            ^src/mica/brotli/encode/(entropy_encode|hasher|metablock|zopfli)\.cr$
+            ^src/mica/regex/(candidate_search|class_memo|off_heap_list|prefilter|start_filter|static_matcher|static_prefilter)\.cr$
+            ^src/mica/encoding/(words|encoder|decoder|codec|decoders/legacy|decoders/unicode)\.cr$
+            ^src/mica/decimal/decimal128\.cr$
+        # Only an exact `skip` skips macOS; empty or failed output runs it.
+        run: if [ "$(bash scripts/ci_macos_decision.sh)" = skip ]; then echo run=false; else echo run=true; fi >> "$GITHUB_OUTPUT"
+
   spec-macos:
     # Apple silicon with the stock compiler, whose default target CPU does
     # not declare the CRC extension the CRC-32 instructions belong to.
+    needs: macos-decision
+    if: ${{ !cancelled() && (needs.macos-decision.result != 'success' || needs.macos-decision.outputs.run == 'true') }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -157,3 +211,18 @@ jobs:
         run: shards install --frozen --skip-postinstall --skip-executables
       - name: Run the Deflate specs
         run: crystal spec spec/deflate
+
+  macos:
+    name: macOS
+    needs: [macos-decision, spec-macos]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every macOS job passed or was skipped
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            case "$result" in success|skipped) ;; *) echo "a macOS job ended $result"; exit 1 ;; esac
+          done
