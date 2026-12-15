@@ -13,9 +13,10 @@ listed in [`scripts/version_references.yml`](../scripts/version_references.yml).
 5. Run the macOS workflow manually on the merge commit
    (`gh workflow run ci.yml -R amberframework/mica --ref <release branch or commit's branch>`,
    or Actions > CI > Run workflow) and wait for every macOS job to pass. A
-   manual run tests the branch head, so confirm the run's commit
-   (`gh run list -R amberframework/mica -w ci.yml -L 1 --json headSha`) is the
-   one you will tag. If the commit changes, run it again.
+   manual run tests the branch head, so list the manual run on the full SHA
+   you will tag
+   (`gh run list -R amberframework/mica --workflow ci.yml -e workflow_dispatch -c <full sha>`)
+   and confirm it passed. If the commit changes, run it again.
 6. Tag only the commit whose macOS run passed, as `v<version>`, and publish
    the GitHub release with the commit hash, the tarball and its sha256.
 
