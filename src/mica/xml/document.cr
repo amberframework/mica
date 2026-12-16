@@ -43,6 +43,9 @@ module Mica::XML
     private CHUNK_MASK  = CHUNK_SIZE - 1
     private LARGE_VALUE = 16 * 1024
     private MAX_CHUNKS  = Int32::MAX // CHUNK_SIZE
+    # The value heap's ceiling in bytes: chunks allocated plus values over
+    # `LARGE_VALUE`, which take an allocation each.
+    private MAX_HEAP_BYTES = MAX_CHUNKS.to_u64 * CHUNK_SIZE
 
     # :nodoc:
     getter names : NameTable
@@ -75,6 +78,7 @@ module Mica::XML
     @chunks = [] of Bytes
     @chunk_used = CHUNK_SIZE
     @large_values = [] of Bytes
+    @large_value_bytes = 0_u64
     @order_keys : Array(Int32)? = nil
     @merging_text_node = -1
     @text_merge_buffer = IO::Memory.new
@@ -600,12 +604,13 @@ module Mica::XML
     # reference: a chunk offset, or a negative large-value index.
     private def copy_value(value : Bytes) : Int32
       size = value.size
+      ensure_value_room(size)
       if size > LARGE_VALUE
         @large_values << value.dup
+        @large_value_bytes += size
         @stored_value_bytes += size
         return -@large_values.size
       end
-      ensure_value_room(size)
       if @chunk_used + size > CHUNK_SIZE
         @chunks << Bytes.new(CHUNK_SIZE)
         @chunk_used = 0
@@ -617,11 +622,19 @@ module Mica::XML
       ref
     end
 
-    # Raises before any change when a value of *size* bytes would not fit in
-    # the value heap.
+    # Raises before any change when a value of *size* bytes would take the
+    # value heap past `MAX_HEAP_BYTES`: a value over `LARGE_VALUE` adds its
+    # own size, a smaller one a new chunk when the last chunk lacks room.
     private def ensure_value_room(size : Int32) : Nil
-      return if size == 0 || size > LARGE_VALUE
-      return unless @chunk_used + size > CHUNK_SIZE && @chunks.size >= MAX_CHUNKS
+      return if size == 0
+      if size > LARGE_VALUE
+        growth = size.to_u64
+      else
+        return unless @chunk_used + size > CHUNK_SIZE
+        growth = CHUNK_SIZE.to_u64
+      end
+      heap_bytes = @chunks.size.to_u64 * CHUNK_SIZE + @large_value_bytes
+      return if heap_bytes + growth <= MAX_HEAP_BYTES
       raise Error.new("Document text exceeds 2 GiB")
     end
 

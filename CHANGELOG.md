@@ -10,6 +10,15 @@
   `ConnectionStateError` (which it already does for
   SETTINGS_MAX_CONCURRENT_STREAMS) and opens a new connection.
 
+- `XML::Document` counts values over 16 KiB, which take an allocation
+  each, toward the value heap's ceiling of 2,147,221,504 bytes, beside the
+  256 KiB chunks that hold smaller values. Before, only the chunks counted,
+  so a document of many large values could hold more than the ceiling. The
+  value that would cross it raises `Mica::Error` ("Document text exceeds 2
+  GiB"), the same error the chunked path raises, and leaves the document
+  unchanged. Upgrade: only a document whose node values add up to about
+  2 GiB is affected; it now fails the same way one of small values does.
+
 - `HTTP2::Connection#send_headers` and `#send_trailers` check the block
   they send with the same `HTTP2::FieldRules` check the peer applies (a
   client's request, a server's informational or final response, or

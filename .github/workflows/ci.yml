@@ -82,7 +82,7 @@ jobs:
           spec/deflate/gzip_spec.cr 6
           spec/deflate/one_shot_limit_spec.cr 7
           spec/encoding/converter_limit_boundaries_spec.cr 2
-          spec/xml/limit_boundaries_spec.cr 2"
+          spec/xml/limit_boundaries_spec.cr 4"
           gated="$(grep -rl 'MICA_LARGE_SPECS' spec --include='*_spec.cr' | LC_ALL=C sort)"
           if [ "$gated" != "$(echo "$large_examples" | cut -d' ' -f1)" ]; then
             echo "::error::The spec files that read MICA_LARGE_SPECS changed; update this step's list to:"
