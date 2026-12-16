@@ -65,11 +65,12 @@ jobs:
         # collector seldom returns freed memory to the OS, so in one process
         # their peaks add up past the runner's 16 GB. Each example runs in its
         # own process, logs its peak resident memory and must stay within
-        # half the runner's memory. Peaks measured on Linux arm64 (Crystal
-        # 1.21.0, 2026-12-16): each encoder example about 7.2 GB (the encoder
-        # file in one process passed 8 GB), the one-shot decode examples 2.7
-        # to 5.0 GB, the XML heap examples 2.1 GB, the encoding caps 1.6 GB,
-        # the gzip ISIZE examples under 20 MB. WHOLE_SUITE_PLACEHOLDER
+        # half the runner's memory (8,192 MiB). Peaks measured with GNU time
+        # on Linux arm64, Crystal 1.21.0, 2026-12-16: each encoder example
+        # 7,190 MiB, the one-shot decode examples 2,821 to 4,934 MiB, the XML
+        # heap examples 2,095 MiB, the encoding cap 2,060 MiB, the gzip ISIZE
+        # examples 17 MiB. In one process the encoder file alone passed
+        # 8 GiB, and the whole suite reached 14,422 MiB (macOS arm64).
         env:
           MICA_LARGE_SPECS: "1"
         run: |
@@ -113,7 +114,7 @@ jobs:
                 echo "::error file=$file,line=$line::expected exactly one example to run at this line"
                 status=1
               elif [ "$peak_kib" -gt "$budget_kib" ]; then
-                echo "::error file=$file,line=$line::peak resident memory $((peak_kib / 1024)) MiB is above the 8,192 MiB budget (half the runner's memory)"
+                echo "::error file=$file,line=$line::peak resident memory $((peak_kib / 1024)) MiB is above the budget of $((budget_kib / 1024)) MiB, half the runner's memory"
                 status=1
               fi
             done

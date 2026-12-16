@@ -4,7 +4,7 @@ require "../spec_helper"
 # `Mica::Deflate::ONE_SHOT_MAX_OUTPUT_BYTES` (just under 2 GiB) whatever
 # `max_output_bytes` allows (issue #122: past 2 GiB it raised OverflowError
 # instead of a Mica error). The 2 GiB cases decode about 2 GiB each (each
-# example peaks at 2.7 to 5.0 GB), so they run with MICA_LARGE_SPECS=1; CI's
+# example peaks at 2.8 to 4.9 GiB), so they run with MICA_LARGE_SPECS=1; CI's
 # `spec` job sets it and runs each in its own process.
 
 private LARGE_LIMITS = Mica::Deflate::DecodeLimits.custom(max_output_bytes: 3_000_000_000_i64,
