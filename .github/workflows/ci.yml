@@ -76,14 +76,15 @@ jobs:
         run: |
           # Keep going past a failing example, so every peak is logged.
           set +e -uo pipefail
-          large_files="spec/deflate/encoder_spec.cr
-          spec/deflate/gzip_spec.cr
-          spec/deflate/one_shot_limit_spec.cr
-          spec/encoding/converter_limit_boundaries_spec.cr
-          spec/xml/limit_boundaries_spec.cr"
-          # Every spec file that reads the switch is in the list above.
+          # Each spec file that reads the switch, and how many examples its
+          # MICA_LARGE_SPECS branch holds.
+          large_examples="spec/deflate/encoder_spec.cr 2
+          spec/deflate/gzip_spec.cr 6
+          spec/deflate/one_shot_limit_spec.cr 7
+          spec/encoding/converter_limit_boundaries_spec.cr 2
+          spec/xml/limit_boundaries_spec.cr 2"
           gated="$(grep -rl 'MICA_LARGE_SPECS' spec --include='*_spec.cr' | LC_ALL=C sort)"
-          if [ "$gated" != "$large_files" ]; then
+          if [ "$gated" != "$(echo "$large_examples" | cut -d' ' -f1)" ]; then
             echo "::error::The spec files that read MICA_LARGE_SPECS changed; update this step's list to:"
             echo "$gated"
             exit 1
@@ -92,33 +93,48 @@ jobs:
           budget_kib=8388608
           status=0
           mkdir -p "$RUNNER_TEMP/large-specs"
-          for file in $large_files; do
+          while read -r file expected_count; do
             binary="$RUNNER_TEMP/large-specs/$(basename "$file" .cr)"
-            crystal build "$file" -o "$binary" || { status=1; continue; }
+            if ! crystal build "$file" -o "$binary"; then
+              echo "::error file=$file::the spec file does not build"
+              status=1
+              continue
+            fi
             # The line of each example inside the file's MICA_LARGE_SPECS branch.
             lines="$(awk '/if ENV\["MICA_LARGE_SPECS"\]/ {inside = 1} inside && /^ *else$/ {inside = 0} inside && /^ *(it|it_satisfies) / {print NR}' "$file")"
-            if [ -z "$lines" ]; then
-              echo "::error file=$file::no example found inside the MICA_LARGE_SPECS branch"
+            found_count=$(echo "$lines" | grep -c .)
+            if [ "$found_count" -ne "$expected_count" ]; then
+              echo "::error file=$file::found $found_count examples inside the MICA_LARGE_SPECS branch, expected $expected_count; update this step's count or the line finder"
               status=1
             fi
             for line in $lines; do
               echo "::group::$file:$line"
-              /usr/bin/time -v -o "$binary.time" "$binary" --no-color -l "$line" | tee "$binary.log"
+              rm -f "$binary.time" "$binary.log"
+              /usr/bin/time -v -o "$binary.time" "$binary" --no-color --location "$file:$line" | tee "$binary.log"
               spec_status=${PIPESTATUS[0]}
               echo "::endgroup::"
-              peak_kib="$(awk -F': ' '/Maximum resident set size/ {print $2}' "$binary.time")"
-              echo "$file:$line: exit $spec_status, peak resident memory $((${peak_kib:-0} / 1024)) MiB, $(grep 'Elapsed (wall clock)' "$binary.time" | sed 's/^[[:space:]]*//')"
+              peak_kib="$(awk -F': ' '/Maximum resident set size/ {print $2}' "$binary.time" 2>/dev/null)"
+              echo "$file:$line: exit $spec_status, peak resident memory ${peak_kib:-unknown} KiB, $(grep 'Elapsed (wall clock)' "$binary.time" 2>/dev/null | sed 's/^[[:space:]]*//')"
               if [ "$spec_status" -ne 0 ]; then
+                case "$spec_status" in
+                  127) reason="exit 127: /usr/bin/time or the spec binary was not found" ;;
+                  137) reason="exit 137: killed by signal 9 (out of memory?)" ;;
+                  *) reason="exit $spec_status: the example failed" ;;
+                esac
+                echo "::error file=$file,line=$line::$reason"
                 status=1
               elif ! grep -q '^1 examples, 0 failures, 0 errors, 0 pending$' "$binary.log"; then
                 echo "::error file=$file,line=$line::expected exactly one example to run at this line"
+                status=1
+              elif ! [[ "$peak_kib" =~ ^[0-9]+$ ]]; then
+                echo "::error file=$file,line=$line::GNU time reported no peak resident memory"
                 status=1
               elif [ "$peak_kib" -gt "$budget_kib" ]; then
                 echo "::error file=$file,line=$line::peak resident memory $((peak_kib / 1024)) MiB is above the budget of $((budget_kib / 1024)) MiB, half the runner's memory"
                 status=1
               fi
             done
-          done
+          done <<< "$large_examples"
           exit "$status"
 
   spec-floor:
