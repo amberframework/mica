@@ -1,3 +1,4 @@
+require "digest/crc32"
 require "./support/bit_writer"
 
 # Conformance specs for gzip streams (RFC 1952) in Mica::Gzip: the member
@@ -66,6 +67,88 @@ private def header_of(input : Bytes) : Mica::Gzip::Header
   list_of_headers = headers_of(input)
   list_of_headers.size.should eq(1)
   list_of_headers[0]
+end
+
+# A gzip member (RFC 1952) of *size* zero bytes in stored blocks of up to
+# 65,535 bytes (RFC 1951 3.2.4; one empty block for 0), made as it is read: a member of 4 GiB
+# holds no more memory than one block. *crc* and *isize* are written to
+# the trailer as given.
+private class ZeroMemberIO < IO
+  ZEROS = Bytes.new(65_535)
+
+  @left : UInt64
+  @data_left : UInt32 = 0_u32
+  @piece : Bytes = Bytes.empty
+  @header_sent = false
+  @block_sent = false
+  @trailer_sent = false
+
+  def initialize(size : UInt64, @crc : UInt32, @isize : UInt32)
+    @left = size
+  end
+
+  def read(slice : Bytes) : Int32
+    return 0 if slice.empty?
+    @piece = next_piece if @piece.empty?
+    count = Math.min(slice.size, @piece.size)
+    slice.copy_from(@piece.to_unsafe, count)
+    @piece += count
+    count
+  end
+
+  def write(slice : Bytes) : NoReturn
+    raise IO::Error.new("ZeroMemberIO is read-only")
+  end
+
+  private def next_piece : Bytes
+    unless @header_sent
+      @header_sent = true
+      return Bytes[0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 0xFF]
+    end
+    if @data_left > 0
+      piece = ZEROS[0, @data_left]
+      @data_left = 0_u32
+      return piece
+    end
+    if @left > 0 || !@block_sent
+      @block_sent = true
+      size = Math.min(@left, 65_535_u64).to_u16
+      @left -= size
+      @data_left = size.to_u32
+      final = @left == 0 ? 1_u8 : 0_u8
+      return Bytes[final, size.to_u8!, (size >> 8).to_u8!, (~size).to_u8!, ((~size) >> 8).to_u8!]
+    end
+    return Bytes.empty if @trailer_sent
+    @trailer_sent = true
+    trailer = IO::Memory.new(8)
+    trailer.write_bytes(@crc, IO::ByteFormat::LittleEndian)
+    trailer.write_bytes(@isize, IO::ByteFormat::LittleEndian)
+    trailer.to_slice
+  end
+end
+
+# The CRC-32 of *count* zero bytes (*count* below 2^32), from the
+# standard library's CRC-32 by halving, so it reads no 4 GiB buffer.
+private def zeros_crc32(count : UInt64) : UInt32
+  return 0_u32 if count == 0
+  return Digest::CRC32.update(Bytes[0], zeros_crc32(count - 1)) if count.odd?
+  half = count // 2
+  half_crc = zeros_crc32(half)
+  Digest::CRC32.combine(half_crc, half_crc, half.to_i32)
+end
+
+# Reads a `ZeroMemberIO` member through `Gzip::Reader` to its end and
+# returns the bytes that came out, or raises what the reader raised.
+private def read_zero_member(size : UInt64, crc : UInt32, isize : UInt32) : UInt64
+  limits = Mica::Deflate::DecodeLimits.custom(max_output_bytes: 5_000_000_000_i64)
+  reader = Mica::Gzip::Reader.new(ZeroMemberIO.new(size, crc, isize), limits: limits, timeout: nil)
+  buffer = Bytes.new(1 << 20)
+  total = 0_u64
+  while (count = reader.read(buffer)) > 0
+    buffer[count - 1].should eq(0_u8)
+    total += count.to_u64
+  end
+  total
 end
 
 describe Mica::Gzip do
@@ -279,6 +362,65 @@ describe Mica::Gzip do
         end
         error.limit.should eq("max_output_bytes")
       end
+    end
+  end
+
+  # ISIZE is the member's size modulo 2^32 (RFC 1952 2.3.1). The members
+  # here pass 4 GiB, so they stream through the Reader from a generator;
+  # each costs time (about 4 GiB of copying and CRC-32), not memory, and
+  # runs with MICA_LARGE_SPECS=1, as CI's `spec` job sets.
+  describe "ISIZE of a member past 4 GiB (RFC 1952 2.3.1)" do
+    it_satisfies "DEFLATE-1952-2.3-isize", "builds members that decode, with zeros_crc32 equal to the decoder's CRC-32" do
+      {0_u64, 1_u64, 65_535_u64, 65_536_u64, 200_001_u64}.each do |size|
+        input = ZeroMemberIO.new(size, zeros_crc32(size), size.to_u32).getb_to_end
+        Mica::Gzip.decode(input, limits: DeflateConformance::LIMITS, timeout: nil).should eq(Bytes.new(size))
+      end
+      expect_raises(Mica::Deflate::ChecksumError, "ISIZE mismatch") do
+        read_zero_member(200_001_u64, zeros_crc32(200_001_u64), 200_000_u32)
+      end
+    end
+
+    if ENV["MICA_LARGE_SPECS"]? == "1"
+      below_wrap = UInt32::MAX.to_u64 # 2^32 - 1
+      crc_below_wrap = zeros_crc32(below_wrap)
+      crc_at_wrap = Digest::CRC32.update(Bytes[0], crc_below_wrap)
+      crc_past_wrap = Digest::CRC32.update(Bytes[0], crc_at_wrap)
+
+      context "at the boundary: members of 2^32 - 1, 2^32 and 2^32 + 1 bytes" do
+        it_satisfies "DEFLATE-1952-2.3-isize", "accepts 4,294,967,295 bytes with ISIZE 0xFFFFFFFF" do
+          read_zero_member(below_wrap, crc_below_wrap, UInt32::MAX).should eq(below_wrap)
+        end
+
+        it_satisfies "DEFLATE-1952-2.3-isize", "accepts 4,294,967,296 bytes with ISIZE 0" do
+          read_zero_member(below_wrap + 1, crc_at_wrap, 0_u32).should eq(below_wrap + 1)
+        end
+
+        it_satisfies "DEFLATE-1952-2.3-isize", "accepts 4,294,967,297 bytes with ISIZE 1" do
+          read_zero_member(below_wrap + 2, crc_past_wrap, 1_u32).should eq(below_wrap + 2)
+        end
+      end
+
+      context "just past the boundary: each member with its neighbor's ISIZE" do
+        it_satisfies "DEFLATE-1952-2.3-isize", "refuses 4,294,967,295 bytes with ISIZE 0" do
+          expect_raises(Mica::Deflate::ChecksumError, "ISIZE mismatch") do
+            read_zero_member(below_wrap, crc_below_wrap, 0_u32)
+          end
+        end
+
+        it_satisfies "DEFLATE-1952-2.3-isize", "refuses 4,294,967,296 bytes with ISIZE 0xFFFFFFFF" do
+          expect_raises(Mica::Deflate::ChecksumError, "ISIZE mismatch") do
+            read_zero_member(below_wrap + 1, crc_at_wrap, UInt32::MAX)
+          end
+        end
+
+        it_satisfies "DEFLATE-1952-2.3-isize", "refuses 4,294,967,297 bytes with ISIZE 0" do
+          expect_raises(Mica::Deflate::ChecksumError, "ISIZE mismatch") do
+            read_zero_member(below_wrap + 2, crc_past_wrap, 0_u32)
+          end
+        end
+      end
+    else
+      pending "decodes members of 2^32 - 1, 2^32 and 2^32 + 1 bytes and checks ISIZE modulo 2^32 (set MICA_LARGE_SPECS=1)"
     end
   end
 
