@@ -106,6 +106,26 @@ class CheckRfcMapCitationsTest < Minitest::Test
     assert_refuses('`src/mica/http2/connection.cr:2,7-8`', 'cites line numbers, which drift')
   end
 
+  def test_refuses_a_line_continuation_after_a_citation
+    output = assert_refuses('`src/mica/http2/connection.cr#send_headers`, `:7`', 'cites line numbers, which drift')
+    assert_includes output, '`:7`'
+    assert_refuses('`src/mica/http2/connection.cr#send_headers`, `:7-8`', 'cites line numbers, which drift')
+  end
+
+  def test_refuses_a_short_path_with_line_numbers_bare_or_backticked
+    output = assert_refuses('`src/mica/http2/connection.cr#send_headers` (checked at connection.cr:7)',
+                            'cites line numbers, which drift')
+    assert_includes output, '`connection.cr:7`'
+    assert_refuses('`src/mica/http2/connection.cr#send_headers` (`connection.cr:7-8`)', 'cites line numbers')
+    assert_refuses('`src/mica/http2/connection.cr#send_headers` (http2/connection.cr:2,7)', 'cites line numbers')
+  end
+
+  def test_counts_a_full_path_line_citation_once
+    output, passed = check_row('`src/mica/http2/connection.cr:7`')
+    refute passed
+    assert_includes output, '1 of 2 citations in docs/rfc-map.md do not resolve'
+  end
+
   def test_refuses_a_name_the_file_no_longer_defines
     assert_refuses('`src/mica/http2/connection.cr#send_trailers`',
                    'src/mica/http2/connection.cr defines no method, type or constant named send_trailers')

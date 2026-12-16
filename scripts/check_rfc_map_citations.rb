@@ -7,7 +7,8 @@
 # A source citation names a file and a method, type or constant in it:
 # `src/mica/http2/connection.cr#send_headers`. A bare path cites a whole
 # file (or a directory ending in `/`, or a glob that must match a file).
-# Line numbers (`src/x.cr:120-140`) are refused: they drift with every
+# Line numbers are refused in every form (`src/x.cr:120-140`, a short
+# `x.cr:120`, or a `:120` after another citation): they drift with every
 # change above them, and a checker cannot tell which code they meant.
 #
 # Exits 0 when every citation resolves, and 1 naming each row whose
@@ -17,6 +18,11 @@ class CheckRfcMapCitations
   ROOTS = %w[src spec scripts conformance bench fuzz].freeze
   CITATION = %r{`((?:#{ROOTS.join('|')})/[^`\s]*)`}.freeze
   LINE_FORM = /\A[^#:]+:\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*\z/.freeze
+  LINES = '\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*'
+  # Line numbers in any other form: a short path (`inflater.cr:964-966`,
+  # bare or backticked) or a backticked `:79` that continues the citation
+  # before it.
+  OTHER_LINE_CITATION = %r{`:#{LINES}`|(?<![\w/.-])[\w/.-]*\.cr:#{LINES}}.freeze
 
   # The declarations a `path#name` citation may name, each capturing the
   # name. A `def self.{{ ... }}` a macro writes names nothing here.
@@ -28,6 +34,8 @@ class CheckRfcMapCitations
     /^\s*(?:class_)?(?:getter|property|setter)[?!]? ([a-z_]\w*)/,
     /^\s*fun ([a-z_]\w*)/
   ].freeze
+
+  LINE_REASON = 'cites line numbers, which drift as code moves; cite the file and a method, type or constant (path#name)'
 
   Problem = Struct.new(:map_name, :line_number, :feature, :citation, :reason) do
     def to_s
@@ -48,10 +56,20 @@ class CheckRfcMapCitations
   def problems
     list_of_problems = []
     File.readlines(@map_path, encoding: 'UTF-8').each_with_index do |line, index|
-      line.scan(CITATION) do |(citation)|
+      list_of_spans = []
+      line.to_enum(:scan, CITATION).each do
+        match = Regexp.last_match
+        list_of_spans << (match.begin(0)...match.end(0))
         @citation_count += 1
-        reason = reason_for(citation)
-        list_of_problems << Problem.new(map_name, index + 1, feature_of(line), citation, reason) if reason
+        reason = reason_for(match[1])
+        list_of_problems << Problem.new(map_name, index + 1, feature_of(line), match[1], reason) if reason
+      end
+      line.to_enum(:scan, OTHER_LINE_CITATION).each do
+        match = Regexp.last_match
+        next if list_of_spans.any? { |span| span.cover?(match.begin(0)) }
+
+        @citation_count += 1
+        list_of_problems << Problem.new(map_name, index + 1, feature_of(line), match[0].delete('`'), LINE_REASON)
       end
     end
     list_of_problems
@@ -74,9 +92,7 @@ class CheckRfcMapCitations
   end
 
   def reason_for(citation)
-    if LINE_FORM.match?(citation)
-      return 'cites line numbers, which drift as code moves; cite the file and a method, type or constant (path#name)'
-    end
+    return LINE_REASON if LINE_FORM.match?(citation)
 
     path, name = citation.split('#', 2)
     full_path = File.join(@root, path)
