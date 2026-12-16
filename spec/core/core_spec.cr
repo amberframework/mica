@@ -454,3 +454,319 @@ describe Mica::Core::Position do
     error.column_number.should eq(6)
   end
 end
+
+# A reader that holds one region of a stream in its buffer (the region's
+# first byte stays marked), so specs reach the token size limit exactly.
+private class HeldRegionReader
+  include Mica::Core::ByteInput
+
+  def initialize(io : IO, @token_limit : Int32)
+    setup_stream(io)
+  end
+
+  # Holds *count* bytes from the current position in the buffer at once.
+  # Returns false when the source ends first.
+  def hold(count : Int32) : Bool
+    @mark = @pos
+    ensure_bytes(count)
+  end
+
+  private def input_token_limit : Int32
+    @token_limit
+  end
+
+  private def input_size_limit : Int64?
+    nil
+  end
+
+  private def input_limit_error(message : String) : NoReturn
+    raise Mica::LimitExceededError.new(message, Mica::Core::Position.new(source_offset_at(@buffer, @mark, @base_offset)))
+  end
+
+  private def input_size_exceeded(message : String, excess_index : Int32) : NoReturn
+    raise Mica::LimitExceededError.new(message, Mica::Core::Position.new(source_offset_at(@buffer, excess_index, @base_offset)))
+  end
+
+  private def discarding_input(keep : Int32) : Nil
+  end
+
+  private def moving_input(count : Int64) : Nil
+  end
+
+  private def input_received(count : Int32) : Nil
+  end
+end
+
+# An IO that returns one byte per read and counts the bytes it handed out.
+private class CountingTrickleIO < IO
+  getter bytes_read = 0
+
+  def initialize(@bytes : Bytes, @chunk : Int32)
+  end
+
+  def read(slice : Bytes) : Int32
+    count = Math.min(Math.min(@chunk, slice.size), @bytes.size - @bytes_read)
+    return 0 if count <= 0
+    slice[0, count].copy_from(@bytes[@bytes_read, count])
+    @bytes_read += count
+    count
+  end
+
+  def write(slice : Bytes) : Nil
+    raise IO::Error.new("read-only")
+  end
+end
+
+# Records of *payload_size* bytes each (tag 1).
+private def toy_records_of(count : UInt16, payload_size : UInt8) : Bytes
+  io = IO::Memory.new
+  count.times do
+    io.write_byte(1_u8)
+    io.write_byte(payload_size)
+    payload_size.times { |offset| io.write_byte(offset.to_u8!) }
+  end
+  io.to_slice
+end
+
+describe "Mica::Core::ByteInput input size limit" do
+  records = toy_records(10)
+  limit = records.size.to_i64
+
+  context "at the boundary: a limit of 0 bytes" do
+    it "reads an empty input from bytes and from streams of 1 and 4,096 bytes per read" do
+      read_all(ToyRecordReader.new(Bytes.empty, size_limit: 0_i64)).should be_empty
+      {1, 4096}.each do |chunk|
+        read_all(ToyRecordReader.new(TrickleIO.new(Bytes.empty, chunk), size_limit: 0_i64)).should be_empty
+      end
+    end
+  end
+
+  context "just past the boundary: one byte under a limit of 0 bytes" do
+    it "raises LimitExceededError at byte 0 from bytes and from streams" do
+      error = expect_raises(Mica::LimitExceededError) { read_all(ToyRecordReader.new(Bytes[1], size_limit: 0_i64)) }
+      error.detail.should eq("Input exceeds the input size limit (0 bytes)")
+      error.byte_offset.should eq(0)
+      {1, 4096}.each do |chunk|
+        error = expect_raises(Mica::LimitExceededError) do
+          read_all(ToyRecordReader.new(TrickleIO.new(Bytes[1], chunk), size_limit: 0_i64))
+        end
+        error.detail.should eq("Input exceeds the input size limit (0 bytes)")
+        error.byte_offset.should eq(0)
+      end
+    end
+  end
+
+  context "at the boundary: a limit equal to the input's size" do
+    it "reads all 10 records from bytes and from streams" do
+      read_all(ToyRecordReader.new(records, size_limit: limit)).size.should eq(10)
+      {1, 4096}.each do |chunk|
+        read_all(ToyRecordReader.new(TrickleIO.new(records, chunk), size_limit: limit)).size.should eq(10)
+      end
+    end
+  end
+
+  context "just past the boundary: a limit one byte under the input's size" do
+    it "raises LimitExceededError at the first byte past the limit and reads no more than the limit plus one byte" do
+      error = expect_raises(Mica::LimitExceededError) { read_all(ToyRecordReader.new(records, size_limit: limit - 1)) }
+      error.detail.should eq("Input exceeds the input size limit (#{limit - 1} bytes)")
+      error.byte_offset.should eq(limit - 1)
+      # The stream goes on past the input, so the reader's own cap on each
+      # read is what stops it one byte past the limit.
+      longer = Bytes.new(records.size + 100, 1_u8)
+      records.copy_to(longer)
+      {1, 4096}.each do |chunk|
+        source = CountingTrickleIO.new(longer, chunk)
+        error = expect_raises(Mica::LimitExceededError) do
+          read_all(ToyRecordReader.new(source, size_limit: limit - 1))
+        end
+        error.detail.should eq("Input exceeds the input size limit (#{limit - 1} bytes)")
+        error.byte_offset.should eq(limit - 1)
+        source.bytes_read.should eq(limit)
+      end
+    end
+  end
+end
+
+describe "Mica::Core::ByteInput token size limit" do
+  slack = Mica::Core::ByteInput::TOKEN_SLACK
+
+  it "keeps 64 KiB of slack past the token limit and starts the buffer at 64 KiB" do
+    slack.should eq(65_536)
+    Mica::Core::ByteInput::INITIAL_BUFFER_SIZE.should eq(65_536)
+  end
+
+  context "at the boundary: a token limit of 0" do
+    it "reads 257-byte records, which the slack covers, from a stream of 1 byte per read" do
+      records = toy_records_of(3_u16, 255_u8)
+      list_of_items = read_all(ToyRecordReader.new(TrickleIO.new(records, 1), token_limit: 0))
+      list_of_items.size.should eq(3)
+      list_of_items.all? { |item| item.payload.size == 255 }.should be_true
+    end
+  end
+
+  {0, 1_000}.each do |token_limit|
+    context "at the boundary: a held region of the token limit #{token_limit} plus the slack" do
+      it "holds all #{token_limit + slack} bytes" do
+        bytes = Bytes.new(token_limit + slack + 1, 0x61_u8)
+        reader = HeldRegionReader.new(TrickleIO.new(bytes, 1), token_limit)
+        reader.hold(token_limit + slack).should be_true
+      end
+    end
+
+    context "just past the boundary: a held region one byte longer than the token limit #{token_limit} plus the slack" do
+      it "raises LimitExceededError at the region's first byte" do
+        bytes = Bytes.new(token_limit + slack + 2, 0x61_u8)
+        reader = HeldRegionReader.new(TrickleIO.new(bytes, 1), token_limit)
+        error = expect_raises(Mica::LimitExceededError) { reader.hold(token_limit + slack + 1) }
+        error.detail.should eq("Token exceeds the token size limit (#{token_limit} bytes)")
+        error.byte_offset.should eq(0)
+      end
+    end
+  end
+
+  context "just past the boundary: a token limit of -1" do
+    it "behaves as a limit of 0, since the buffer starts at the slack's size" do
+      bytes = Bytes.new(slack + 2, 0x61_u8)
+      HeldRegionReader.new(TrickleIO.new(bytes, 1), -1).hold(slack).should be_true
+      reader = HeldRegionReader.new(TrickleIO.new(bytes, 1), -1)
+      error = expect_raises(Mica::LimitExceededError) { reader.hold(slack + 1) }
+      error.detail.should eq("Token exceeds the token size limit (-1 bytes)")
+    end
+  end
+end
+
+describe Mica::Core::WorkBudget do
+  context "at the boundary: every bound at 0" do
+    it "allows no operations and judges 0 operations within it" do
+      budget = Mica::Core::WorkBudget.new(operations_per_unit: 0, base_operations: 0, max_operations: 0)
+      budget.allowance(1_000_i64).should eq(0)
+      meter = Mica::Core::WorkMeter.new(budget)
+      meter.charge(0).should be_false
+      meter.verdict.should eq(Mica::Core::WorkMeter::Verdict::Within)
+      meter.charge(1).should be_true
+      meter.verdict.should eq(Mica::Core::WorkMeter::Verdict::BudgetExceeded)
+    end
+  end
+
+  context "at the boundary: every bound at Int64::MAX" do
+    it "saturates the allowance at Int64::MAX" do
+      budget = Mica::Core::WorkBudget.new(operations_per_unit: Int64::MAX, base_operations: Int64::MAX, max_operations: Int64::MAX)
+      budget.allowance(Int64::MAX).should eq(Int64::MAX)
+      budget.allowance(0_i64).should eq(Int64::MAX)
+    end
+  end
+
+  context "just past the boundary: a bound of -1" do
+    it "raises ArgumentError naming the bound" do
+      error = expect_raises(ArgumentError) { Mica::Core::WorkBudget.new(operations_per_unit: -1) }
+      error.message.should eq("operations_per_unit must not be negative")
+      error = expect_raises(ArgumentError) { Mica::Core::WorkBudget.new(base_operations: -1) }
+      error.message.should eq("base_operations must not be negative")
+      error = expect_raises(ArgumentError) { Mica::Core::WorkBudget.new(max_operations: -1) }
+      error.message.should eq("max_operations must not be negative")
+    end
+  end
+
+  context "at the boundary: operations equal to the allowance" do
+    it "is within an allowance of 10 from base_operations and from max_operations" do
+      meter = Mica::Core::WorkMeter.new(Mica::Core::WorkBudget.new(operations_per_unit: 0, base_operations: 10))
+      meter.charge(10).should be_false
+      meter.verdict.should eq(Mica::Core::WorkMeter::Verdict::Within)
+      meter.enforce { Mica::Core::Position.new(0_i64) }
+
+      capped = Mica::Core::WorkMeter.new(Mica::Core::WorkBudget.new(max_operations: 10))
+      capped.add_units(1_000)
+      capped.allowance.should eq(10)
+      capped.charge(10).should be_false
+      capped.verdict.should eq(Mica::Core::WorkMeter::Verdict::Within)
+    end
+  end
+
+  context "just past the boundary: one operation over the allowance" do
+    it "raises WorkBudgetExceededError with the operations and the allowance" do
+      meter = Mica::Core::WorkMeter.new(Mica::Core::WorkBudget.new(operations_per_unit: 0, base_operations: 10))
+      meter.charge(11).should be_true
+      meter.verdict.should eq(Mica::Core::WorkMeter::Verdict::BudgetExceeded)
+      error = expect_raises(Mica::WorkBudgetExceededError) { meter.enforce { Mica::Core::Position.new(7_i64) } }
+      error.detail.should eq("Work budget exhausted: 11 operations for 0 units of input (allowance 10)")
+      error.operations.should eq(11)
+      error.allowance.should eq(10)
+      error.byte_offset.should eq(7)
+
+      capped = Mica::Core::WorkMeter.new(Mica::Core::WorkBudget.new(max_operations: 10))
+      capped.add_units(1_000)
+      capped.charge(11).should be_true
+      error = expect_raises(Mica::WorkBudgetExceededError) { capped.enforce { Mica::Core::Position.new(0_i64) } }
+      error.detail.should eq("Work budget exhausted: 11 operations for 1000 units of input (allowance 10)")
+    end
+  end
+end
+
+describe "Mica::Core::WorkMeter deadline" do
+  interval = Mica::Core::WorkMeter::CLOCK_INTERVAL
+
+  it "reads the clock at most once every 65,536 operations" do
+    interval.should eq(65_536)
+  end
+
+  context "at the boundary: no timeout" do
+    it "never reads a deadline, however much work is charged" do
+      meter = Mica::Core::WorkMeter.new(Mica::Core::WorkBudget.new(timeout: nil))
+      meter.charge(interval * 4).should be_false
+      meter.deadline_passed?.should be_false
+      meter.verdict.should eq(Mica::Core::WorkMeter::Verdict::Within)
+      meter.enforce_deadline { Mica::Core::Position.new(0_i64) }
+      meter.elapsed.should be >= Time::Span.zero
+    end
+
+    it "reads a 1 MiB stream to the end" do
+      records = toy_records_of(4_096_u16, 255_u8)
+      records.size.should eq(1_052_672)
+      budget = Mica::Core::WorkBudget.new(timeout: nil)
+      read_all(ToyRecordReader.new(TrickleIO.new(records, 4096), budget: budget)).size.should eq(4_096)
+    end
+  end
+
+  context "just past the boundary: a zero timeout" do
+    it "has passed when the meter starts" do
+      meter = Mica::Core::WorkMeter.new(Mica::Core::WorkBudget.new(timeout: Time::Span.zero))
+      meter.deadline_passed?.should be_true
+      error = expect_raises(Mica::DeadlineExceededError) { meter.enforce_deadline { Mica::Core::Position.new(3_i64) } }
+      error.detail.should start_with("Deadline exceeded:")
+      error.byte_offset.should eq(3)
+    end
+  end
+
+  context "at the boundary: CLOCK_INTERVAL operations under a timeout" do
+    it "asks for no clock read until the interval is passed" do
+      meter = Mica::Core::WorkMeter.new(Mica::Core::WorkBudget.new(timeout: 1.hour))
+      meter.charge(interval - 1).should be_false
+      meter.charge(1).should be_false
+      meter.headroom.should eq(0)
+      meter.deadline_passed?.should be_false
+    end
+
+    it "lets a 1-nanosecond deadline pass unseen by charge for CLOCK_INTERVAL operations" do
+      meter = Mica::Core::WorkMeter.new(Mica::Core::WorkBudget.new(timeout: 1.nanosecond))
+      sleep 1.millisecond
+      meter.charge(interval).should be_false
+    end
+  end
+
+  context "just past the boundary: one operation past CLOCK_INTERVAL under a timeout" do
+    it "asks for a clock read, and enforce raises DeadlineExceededError for a passed deadline" do
+      meter = Mica::Core::WorkMeter.new(Mica::Core::WorkBudget.new(timeout: 1.nanosecond))
+      sleep 1.millisecond
+      meter.charge(interval + 1).should be_true
+      error = expect_raises(Mica::DeadlineExceededError) { meter.enforce { Mica::Core::Position.new(0_i64) } }
+      error.detail.should start_with("Deadline exceeded:")
+    end
+
+    it "moves the next clock read CLOCK_INTERVAL operations on when the deadline has not passed" do
+      meter = Mica::Core::WorkMeter.new(Mica::Core::WorkBudget.new(timeout: 1.hour))
+      meter.charge(interval + 1).should be_true
+      meter.verdict.should eq(Mica::Core::WorkMeter::Verdict::Within)
+      meter.headroom.should eq(interval)
+    end
+  end
+end
