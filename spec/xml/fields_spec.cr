@@ -244,3 +244,71 @@ describe Mica::XML::Fields do
     end
   end
 end
+
+# A body of exactly *size* bytes: <r><x>, filler, </x></r>.
+private def body_of_size(size : Int32) : String
+  "<r><x>" + "a" * (size - "<r><x></x></r>".bytesize) + "</x></r>"
+end
+
+private def nested(levels : Int32) : String
+  "<a>" * (levels - 1) + "<a/>" + "</a>" * (levels - 1)
+end
+
+private DEEPER_PARSING = Mica::XML::ParserOptions.new(max_element_depth: 100_000, max_input_bytes: 1_000_000_i64, allow_document_type: false)
+
+describe "Mica::XML::Fields::MAX_BODY_BYTES boundaries" do
+  context "at the boundary: the smallest body and a body of exactly MAX_BODY_BYTES" do
+    it "reads <r/> and a 1,048,576-byte body, from a String and an IO" do
+      Mica::XML::Fields.read("<r/>").should eq({} of String => JSON::Any)
+      Mica::XML::Fields::MAX_BODY_BYTES.should eq(1_048_576)
+      body = body_of_size(1_048_576)
+      body.bytesize.should eq(Mica::XML::Fields::MAX_BODY_BYTES)
+      Mica::XML::Fields.read(body)["x"].as_s.bytesize.should eq(1_048_576 - 14)
+      Mica::XML::Fields.read(IO::Memory.new(body))["x"].as_s.bytesize.should eq(1_048_576 - 14)
+    end
+  end
+
+  context "just past the boundary: an empty body and a body one byte over" do
+    it "refuses an empty body as a ParseError and 1,048,577 bytes at byte 1,048,576" do
+      empty = expect_raises(Mica::ParseError, "Document has no root element") { Mica::XML::Fields.read("") }
+      empty.class.should eq(Mica::ParseError)
+      body = body_of_size(1_048_577)
+      [body, IO::Memory.new(body)].each do |source|
+        error = expect_raises(Mica::LimitExceededError, "Input exceeds the input size limit (1048576 bytes)") do
+          Mica::XML::Fields.read(source)
+        end
+        error.class.should eq(Mica::LimitExceededError)
+        error.byte_offset.should eq(1_048_576)
+      end
+    end
+  end
+end
+
+describe "Mica::XML::Fields::MAX_DEPTH boundaries" do
+  context "at the boundary: one level and 64 levels" do
+    it "reads <r/> and 64 nested levels, with the default options and with a deeper max_element_depth" do
+      Mica::XML::Fields.read("<r/>").should eq({} of String => JSON::Any)
+      Mica::XML::Fields::MAX_DEPTH.should eq(64)
+      Mica::XML::Fields.read(nested(64)).has_key?("a").should be_true
+      Mica::XML::Fields.read(nested(64), DEEPER_PARSING).has_key?("a").should be_true
+    end
+  end
+
+  context "just past the boundary: an empty body and 65 levels" do
+    it "refuses an empty body as a ParseError and 65 levels under either options" do
+      empty = expect_raises(Mica::ParseError, "Document has no root element") { Mica::XML::Fields.read("") }
+      empty.class.should eq(Mica::ParseError)
+      # The default options stop the reader at its own max_element_depth.
+      by_reader = expect_raises(Mica::LimitExceededError, "Elements nested deeper than max_element_depth (64)") do
+        Mica::XML::Fields.read(nested(65))
+      end
+      by_reader.class.should eq(Mica::LimitExceededError)
+      # At the end of the 65th start tag, <a/>.
+      by_reader.byte_offset.should eq(64 * "<a>".bytesize + "<a/>".bytesize)
+      # Options that allow deeper parsing still meet Fields' own cap.
+      expect_raises(Mica::XML::Fields::RejectedDocumentError, "A request body cannot nest elements deeper than 64 levels") do
+        Mica::XML::Fields.read(nested(65), DEEPER_PARSING)
+      end
+    end
+  end
+end
