@@ -35,9 +35,14 @@ describe "scripts/check_static_array_constants.cr" do
     # LOOKUP (a Bytes literal), @@typed (a typed class variable), CHOSEN (a
     # ternary), BRANCHED (an if), PICKED (a case), HELD (a record), NESTED
     # (a struct in a struct), lazy_table and shared_table (class_getter and
-    # class_property), NOT_MARKED (a marker only in a trailing comment above)
-    # and Big::BOX (a struct named in a nested module).
-    list_of_reported_lines.sort.should eq([5, 11, 34, 38, 40, 42, 53, 58, 117, 120, 122, 130, 137, 149, 152, 153, 157, 165])
+    # class_property), NOT_MARKED (a marker only in a trailing comment above),
+    # Big::BOX (a struct named in a nested module), QUOTED (the marker inside
+    # a string on its line), AFTER_STRING (the marker on a line of a
+    # multi-line string above), PAIRS (a tuple), NAMED (a named tuple) and
+    # GENERIC (a generic struct's own field), TUPLE_PAST and NAMED_PAST
+    # (1,028 bytes, one group past the limit).
+    list_of_reported_lines.sort.should eq([5, 11, 34, 38, 40, 42, 53, 58, 117, 120, 122, 130, 137, 149, 152, 153, 157,
+                                           165, 169, 174, 177, 178, 185, 188, 189])
 
     script_run.output.should contain("Offending::TABLE builds 8192 bytes of StaticArray by value")
     script_run.output.should contain("Offending::WORDS builds 1040 bytes of StaticArray by value")
@@ -50,10 +55,17 @@ describe "scripts/check_static_array_constants.cr" do
     script_run.output.should contain("Offending::NESTED builds 1600 bytes of StaticArray by value")
     script_run.output.should contain("Offending::@@lazy_table builds 8192 bytes of StaticArray by value")
     script_run.output.should contain("Offending::Big::BOX builds 4096 bytes of StaticArray by value")
-    script_run.output.should contain("18 tables over 1024 bytes filled one element at a time in 1 file")
+    script_run.output.should contain("Offending::QUOTED builds 8192 bytes of StaticArray by value")
+    script_run.output.should contain("Offending::AFTER_STRING builds 8192 bytes of StaticArray by value")
+    script_run.output.should contain("Offending::PAIRS builds 2400 bytes of StaticArray by value")
+    script_run.output.should contain("Offending::NAMED builds 2400 bytes of StaticArray by value")
+    script_run.output.should contain("Offending::GENERIC builds 2048 bytes of StaticArray by value")
+    script_run.output.should contain("Offending::TUPLE_PAST builds 1028 bytes of StaticArray by value")
+    script_run.output.should contain("Offending::NAMED_PAST builds 1028 bytes of StaticArray by value")
+    script_run.output.should contain("25 tables over 1024 bytes filled one element at a time in 1 file")
   end
 
-  it "passes over slices, small arrays, uninitialized storage, locals, pointers, marked lines and same-named small structs" do
+  it "passes over slices, small arrays and tuples of them (1,024 bytes exactly, too), uninitialized storage, locals, pointers, marked lines (a marker after a string holding #, too) and same-named small structs" do
     script_run = run_script(File.join(FIXTURES, "clean"))
     script_run.exit_code.should eq(0), script_run.output
     script_run.output.should contain("0 tables over 1024 bytes filled one element at a time in 1 file")
