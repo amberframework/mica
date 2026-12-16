@@ -65,6 +65,8 @@ it. Everything below is accepted:
   `\b(?<=\w)`, each is two items: a quantifier after one repeats the
   lookaround alone, and the `\b` stays (`a[[:<:]]*` does not match `ab`).
 - **Other atoms:** `.`, `\N`, `\R`.
+- **Extended classes:** `(?[...])`, which combines classes with set
+  operators (see "Extended classes" below).
 - **Quantifiers:** `* + ? {n} {n,} {n,m} {,m}` (spaces allowed inside the
   braces), each with a lazy `?` suffix; counts up to 65535.
 - **Groups:** `(...)`, `(?:...)`, `(?<name>...)`, `(?'name'...)`,
@@ -85,6 +87,46 @@ options one for one.
 
 The pattern itself must be valid UTF-8; an invalid byte is a `SyntaxError`
 at its offset.
+
+## Extended classes
+
+`(?[...])` is PCRE2's Perl extended class (pcre2pattern "Perl extended
+character classes"), which gives UTS #18 RL1.3 its intersection and
+subtraction. It is one class: it matches one character, and a quantifier
+after it repeats it.
+
+| Operator | Meaning | Precedence |
+|---|---|---|
+| `!x` | complement: every code point not in `x` | highest |
+| `x & y` | intersection | middle |
+| `x + y`, `x \| y` | union | lowest |
+| `x - y` | difference: in `x` and not in `y` | lowest |
+| `x ^ y` | symmetric difference: in exactly one | lowest |
+
+Operators of the same precedence group left to right, and `( )` groups.
+The operands are escapes (`\x{3B1}`, `\n`), class escapes and properties
+(`\d`, `\w`, `\p{Greek}`), POSIX classes (`[:alpha:]`) and ordinary
+classes (`[a-z]`, `[^\d.]`), inside which ranges and `^` keep their usual
+meaning. Space and tab are ignored everywhere inside, as under `(?xx)`.
+A literal character outside a nested class, two operands with no
+operator between them, a leading or trailing operator, an empty
+expression and a `]` not followed by `)` are `SyntaxError`s with PCRE2's
+messages and byte offsets. Nesting of `(` and `[` is limited to 15
+levels, the class included (PCRE2's limit).
+
+```crystal
+limits = Mica::Regex::CompileLimits::UNTRUSTED_PATTERN
+greek = Mica::Regex::Expression.new(%q(\A(?[\p{L} & \p{Greek}])+\z), compile_limits: limits)
+greek.matches?("αβγ", limits: Mica::Regex::SearchLimits::REQUEST) # => true
+greek.matches?("abc", limits: Mica::Regex::SearchLimits::REQUEST) # => false
+```
+
+Under `(?i)` each operand is folded on its own before the operators
+combine the sets, as in PCRE2, so `(?i)(?[[a-z] - [k]])` leaves out `k`,
+`K` and U+212A KELVIN SIGN. Each operand, each intermediate set and the
+result is held to `max_class_ranges`; a set past it raises
+`CompileLimitError` naming `max_class_ranges`, at the operand's byte for
+an operand and at the `(` of `(?[` otherwise.
 
 ## Excluded constructs
 
@@ -108,7 +150,6 @@ appears in the PCRE2 test corpus.
 | `\X` (extended grapheme cluster) | Arrives in milestone R9 |
 | `(*CR)`, `(*CRLF)`, `(*ANY)`, `(*ANYCRLF)`, `(*NUL)` newline conventions | Crystal uses LF; match `\r?$` explicitly |
 | `(*NOTEMPTY)`, `(*NOTEMPTY_ATSTART)`, `(*TURKISH_CASING)` | None |
-| Extended classes `(?[...])` | Ordinary classes |
 
 ### Finding these constructs in a code base
 
@@ -1520,10 +1561,10 @@ part of `crystal-alpha spec`.
 
 | Category | Patterns |
 |---|---|
-| Accepted by both, with equal capture counts and group names | 5,870 |
-| Refused by Mica as an excluded construct (named, with offset; PCRE2 accepts or rejects at the same or a later byte) | 2,339 |
-| Rejected by both as invalid at the same byte offset (a different offset fails the gate) | 314 |
-| Refused by Mica by a named compile limit | 6 |
+| Accepted by both, with equal capture counts and group names | 5,944 |
+| Refused by Mica as an excluded construct (named, with offset; PCRE2 accepts or rejects at the same or a later byte) | 2,228 |
+| Rejected by both as invalid at the same byte offset (a different offset fails the gate) | 354 |
+| Refused by Mica by a named compile limit | 3 |
 | Outside the dialect: needs a pcre2test option Crystal cannot set | 850 |
 | Rejected by pcre2test itself before compiling | 4 |
 | Unexplained mismatches | 0 |
