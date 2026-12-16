@@ -39,13 +39,17 @@
 #   (`object.table`), an instance method, and a method without a declared
 #   return type: the receiver's type or the result's type is unknown;
 # - types reached only through `alias`, `include` or a generic struct's
-#   type arguments.
+#   type arguments (a generic struct's own fields count: `Gen(Int32).new`
+#   is sized like `Gen.new`).
+#
+# A tuple or named tuple literal counts the StaticArrays its elements build.
 #
 # Sizes come from the source: element types are the numeric primitives (a
 # pointer or reference counts 8 bytes), and an array length is a number
 # literal or an integer constant. A line holding the comment
 # `# mica: static array by value`, or a comment-only line above it holding
-# it, is passed over.
+# it, is passed over. The marker counts only as a comment: inside a string
+# literal (on the line, or on a line of a multi-line string) it does not.
 #
 # Exits 1 when a value is found, 0 otherwise.
 require "compiler/crystal/syntax"
@@ -337,11 +341,47 @@ module CheckStaticArrayConstants
     end
   end
 
+  # The places string literals cover, so a marker inside one is not taken
+  # for a comment.
+  class StringSpans < Crystal::Visitor
+    record Span, start_line : Int32, start_column : Int32, end_line : Int32, end_column : Int32
+
+    getter list_of_spans = [] of Span
+
+    def visit(node : Crystal::StringLiteral | Crystal::StringInterpolation) : Bool
+      start_location = node.location
+      end_location = node.end_location
+      if start_location && end_location
+        @list_of_spans << Span.new(start_location.line_number, start_location.column_number,
+          end_location.line_number, end_location.column_number)
+      end
+      false
+    end
+
+    def visit(node : Crystal::ASTNode) : Bool
+      true
+    end
+
+    # Whether the character at *line_number*, *column_number* (both from 1)
+    # lies inside a string literal.
+    def inside?(line_number : Int32, column_number : Int32) : Bool
+      @list_of_spans.any? do |span|
+        after_start = line_number > span.start_line ||
+                      (line_number == span.start_line && column_number > span.start_column)
+        before_end = line_number < span.end_line ||
+                     (line_number == span.end_line && column_number < span.end_column)
+        after_start && before_end
+      end
+    end
+  end
+
   # Second pass: finds the values built by value.
   class ValueFinder < ScopedVisitor
     getter list_of_findings = [] of Finding
 
     def initialize(@facts : Facts, @source : SourceFile)
+      @string_spans = StringSpans.new
+      @source.tree.accept(@string_spans)
     end
 
     def visit(node : Crystal::ClassDef) : Bool
@@ -456,11 +496,21 @@ module CheckStaticArrayConstants
         list_of_bodies.compact_map { |body| value_bytes(body, assigns) }.max?
       when Crystal::UninitializedVar
         nil
+      when Crystal::TupleLiteral
+        sum_of_bytes(node.elements.map { |element| value_bytes(element, assigns) })
+      when Crystal::NamedTupleLiteral
+        sum_of_bytes(node.entries.map { |entry| value_bytes(entry.value, assigns) })
       when Crystal::Call
         call_bytes(node)
       else
         nil
       end
+    end
+
+    # The total of the sizes that are known, or nil when none is.
+    private def sum_of_bytes(list_of_bytes : Array(Int64?)) : Int64?
+      list_of_known = list_of_bytes.compact
+      list_of_known.empty? ? nil : list_of_known.sum
     end
 
     private def largest(first : Int64?, second : Int64?) : Int64?
@@ -480,6 +530,10 @@ module CheckStaticArrayConstants
       end
       if receiver.is_a?(Crystal::Path) && node.name == "new" && @facts.struct_name(receiver, @scope)
         return @facts.struct_bytes(receiver, @scope)
+      end
+      if receiver.is_a?(Crystal::Generic) && node.name == "new" && (generic_name = receiver.name).is_a?(Crystal::Path) &&
+         !CheckStaticArrayConstants.static_array_type?(receiver) && @facts.struct_name(generic_name, @scope)
+        return @facts.struct_bytes(generic_name, @scope)
       end
       if found = method_return_type(node)
         return_type, method_scope = found
@@ -540,6 +594,24 @@ module CheckStaticArrayConstants
       end
     end
 
+    # Whether line *line_number* holds the marker as a real comment (not
+    # inside a string literal); with *comment_only*, the line must also hold
+    # nothing but that comment.
+    private def marker_comment_on?(line_number : Int32, comment_only : Bool) : Bool
+      line = @source.lines[line_number - 1]? || ""
+      if comment_only
+        indent = line.size - line.lstrip.size
+        return false unless line.lstrip.starts_with?('#')
+        return false if @string_spans.inside?(line_number, indent + 1)
+      end
+      offset = 0
+      while marker_index = line.index(MARKER, offset)
+        return true unless @string_spans.inside?(line_number, marker_index + 1)
+        offset = marker_index + 1
+      end
+      false
+    end
+
     private def qualified(name : String) : String
       (@scope + [name]).join("::")
     end
@@ -549,10 +621,8 @@ module CheckStaticArrayConstants
       return unless location
 
       line_number = location.line_number
-      this_line = @source.lines[line_number - 1]? || ""
-      line_above = line_number >= 2 ? @source.lines[line_number - 2].strip : ""
-      return if this_line.includes?(MARKER)
-      return if line_above.starts_with?('#') && line_above.includes?(MARKER)
+      return if marker_comment_on?(line_number, comment_only: false)
+      return if line_number >= 2 && marker_comment_on?(line_number - 1, comment_only: true)
 
       @list_of_findings << Finding.new(@source.path, line_number, location.column_number, message)
     end

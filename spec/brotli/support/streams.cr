@@ -42,6 +42,11 @@ module BrotliStreams
       self
     end
 
+    # The number of bits written so far.
+    def bit_size : Int64
+      @io.size.to_i64 * 8 + @used
+    end
+
     def to_slice : Bytes
       copy = IO::Memory.new
       copy.write(@io.to_slice)

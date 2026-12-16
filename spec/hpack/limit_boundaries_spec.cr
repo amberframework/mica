@@ -1,9 +1,9 @@
 require "./support"
 
-# Boundary tables for the HPACK decoder's limits: each limit's smallest and
+# Boundary tables for the HPACK decoder's and encoder's limits: each limit's smallest and
 # largest accepted value, and one step outside each refused with the exact
-# error class and message (RFC 7541 sections 4.2, 4.4, 5.1 and 7.4; RFC 9113
-# section 6.5.2).
+# error class and message (RFC 7541 sections 4.2, 4.4, 5.1, 5.2, 6.1, 6.2.2
+# and 7.4; RFC 9113 section 6.5.2).
 
 private alias Header = Mica::HPACK::Header
 private alias Limits = Mica::HPACK::DecodeLimits
@@ -21,6 +21,16 @@ private def boundary_literal(name : String, value : String) : Bytes
   io.write_byte(0x40_u8)
   Mica::HPACK::PrefixInteger.encode(io, 0x00_u8, 7, name.bytesize.to_i64)
   io << name
+  Mica::HPACK::PrefixInteger.encode(io, 0x00_u8, 7, value.bytesize.to_i64)
+  io << value
+  io.to_slice
+end
+
+# A literal without indexing (RFC 7541 6.2.2) naming static entry
+# *name_index*, with a raw *value*.
+private def literal_without_indexing(name_index : Int64, value : String) : Bytes
+  io = IO::Memory.new
+  Mica::HPACK::PrefixInteger.encode(io, 0x00_u8, 4, name_index)
   Mica::HPACK::PrefixInteger.encode(io, 0x00_u8, 7, value.bytesize.to_i64)
   io << value
   io.to_slice
@@ -229,6 +239,47 @@ describe Mica::HPACK::Decoder do
     end
   end
 
+  describe "#decode with the recent-literal ring (RFC 7541 6.2.2)" do
+    context "at the boundary: a field of RECENT_LITERAL_MAX_BYTES and the RECENT_LITERAL_COUNT-th newest field" do
+      it_satisfies "HPACK-API-recent-literals", "shares a repeated literal whose Header#size is exactly 256 bytes" do
+        # :path (5 bytes) + 219 + 32 = 256.
+        block = literal_without_indexing(4, "/" + "a" * 218)
+        decoder = Decoder.new(limits: Limits::PUBLIC_SERVER)
+        first = decoder.decode(block).first
+        first.size.should eq 256
+        decoder.decode(block).first.value.same?(first.value).should be_true
+      end
+
+      it_satisfies "HPACK-API-recent-literals", "still shares a field after 7 newer ones, with the ring full at 8" do
+        decoder = Decoder.new(limits: Limits::PUBLIC_SERVER)
+        first = decoder.decode(literal_without_indexing(4, "/first")).first
+        7.times { |index| decoder.decode(literal_without_indexing(4, "/#{index}")) }
+        decoder.@list_of_recent_literals.size.should eq 8
+        decoder.decode(literal_without_indexing(4, "/first")).first.value.same?(first.value).should be_true
+      end
+    end
+
+    context "just past the boundary: a field one byte over RECENT_LITERAL_MAX_BYTES and a ninth field" do
+      it_satisfies "HPACK-API-recent-literals", "does not share a repeated literal whose Header#size is 257 bytes" do
+        block = literal_without_indexing(4, "/" + "a" * 219)
+        decoder = Decoder.new(limits: Limits::PUBLIC_SERVER)
+        first = decoder.decode(block).first
+        first.size.should eq 257
+        decoder.decode(block).first.value.same?(first.value).should be_false
+        decoder.@list_of_recent_literals.should be_empty
+      end
+
+      it_satisfies "HPACK-API-recent-literals", "forgets the oldest field when an 8th newer one arrives, and keeps the ring at 8" do
+        decoder = Decoder.new(limits: Limits::PUBLIC_SERVER)
+        first = decoder.decode(literal_without_indexing(4, "/first")).first
+        8.times { |index| decoder.decode(literal_without_indexing(4, "/#{index}")) }
+        decoder.@list_of_recent_literals.size.should eq 8
+        decoder.@list_of_recent_literals.map(&.value).should_not contain("/first")
+        decoder.decode(literal_without_indexing(4, "/first")).first.value.same?(first.value).should be_false
+      end
+    end
+  end
+
   describe "#max_table_size=" do
     it_satisfies "HPACK-7541-4.2-size-update-required", "accepts 0 to max_table_bytes and refuses one step outside" do
       decoder = Decoder.new(limits: Limits::PUBLIC_SERVER)
@@ -279,6 +330,43 @@ describe Mica::HPACK::Decoder do
 end
 
 describe Mica::HPACK::PrefixInteger do
+  describe ".encode" do
+    context "at the boundary: prefixes 1 and 8, values 0 and Int64::MAX" do
+      it_satisfies "HPACK-7541-5.1-integer", "encodes with a 1-bit and an 8-bit prefix" do
+        boundary_integer(0x00_u8, 1, 0_i64).should eq Bytes[0x00]
+        boundary_integer(0x00_u8, 1, 1_i64).should eq Bytes[0x01, 0x00]
+        boundary_integer(0x00_u8, 8, 254_i64).should eq Bytes[0xfe]
+        boundary_integer(0x00_u8, 8, 255_i64).should eq Bytes[0xff, 0x00]
+      end
+
+      it_satisfies "HPACK-7541-5.1-integer", "encodes 0 in the first octet and Int64::MAX in nine continuation octets" do
+        boundary_integer(0xe0_u8, 5, 0_i64).should eq Bytes[0xe0]
+        boundary_integer(0x00_u8, 8, Int64::MAX).should eq Bytes[0xff, 0x80, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f]
+        boundary_integer(0x00_u8, 1, Int64::MAX).should eq Bytes[0x01, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f]
+      end
+    end
+
+    context "just past the boundary: prefixes 0 and 9, value -1" do
+      it_satisfies "HPACK-7541-5.1-integer", "refuses a prefix of 0 and of 9 bits and writes nothing" do
+        {0, 9}.each do |prefix|
+          io = IO::Memory.new
+          expect_raises(ArgumentError, "prefix must be between 1 and 8 bits") do
+            Mica::HPACK::PrefixInteger.encode(io, 0x00_u8, prefix, 1_i64)
+          end
+          io.size.should eq 0
+        end
+      end
+
+      it_satisfies "HPACK-7541-5.1-integer", "refuses a value of -1 and writes nothing" do
+        io = IO::Memory.new
+        expect_raises(ArgumentError, "value must not be negative") do
+          Mica::HPACK::PrefixInteger.encode(io, 0x00_u8, 5, -1_i64)
+        end
+        io.size.should eq 0
+      end
+    end
+  end
+
   describe ".decode" do
     it_satisfies "HPACK-7541-5.1-integer-overflow", "accepts MAX_INTEGER for every decoder prefix and refuses MAX_INTEGER + 1" do
       {4, 5, 6, 7}.each do |prefix|
@@ -315,6 +403,111 @@ describe Mica::HPACK::PrefixInteger do
 end
 
 describe Mica::HPACK::Encoder do
+  describe ".new" do
+    context "at the boundary: max_table_size 0 and Int32::MAX" do
+      it_satisfies "HPACK-7541-4.2-size-update-required", "accepts a table size of 0 and of Int32::MAX" do
+        Mica::HPACK::Encoder.new(max_table_size: 0).max_table_size.should eq 0
+        Mica::HPACK::Encoder.new(max_table_size: Int32::MAX).max_table_size.should eq Int32::MAX
+      end
+    end
+
+    context "just past the boundary: max_table_size -1" do
+      it_satisfies "HPACK-7541-4.2-size-update-required", "refuses a table size of -1" do
+        expect_raises(ArgumentError, "max_table_size must not be negative") do
+          Mica::HPACK::Encoder.new(max_table_size: -1)
+        end
+      end
+    end
+  end
+
+  describe "#max_table_size=" do
+    context "at the boundary: 0 and Int32::MAX" do
+      it_satisfies "HPACK-7541-4.2-size-update-required", "accepts 0 and Int32::MAX and starts the next block with the update" do
+        encoder = Mica::HPACK::Encoder.new(huffman: false)
+        (encoder.max_table_size = 0).should eq 0
+        encoder.max_table_size.should eq 0
+        encoder.encode([] of Header).should eq Bytes[0x20]
+
+        encoder = Mica::HPACK::Encoder.new(huffman: false)
+        (encoder.max_table_size = Int32::MAX).should eq Int32::MAX
+        encoder.max_table_size.should eq Int32::MAX
+        encoder.encode([] of Header).should eq size_update(Int32::MAX.to_i64)
+      end
+    end
+
+    context "just past the boundary: -1" do
+      it_satisfies "HPACK-7541-4.2-size-update-required", "refuses -1 and leaves the table and the next block unchanged" do
+        encoder = Mica::HPACK::Encoder.new(max_table_size: 100, huffman: false)
+        expect_raises(ArgumentError, "max_table_size must not be negative") { encoder.max_table_size = -1 }
+        encoder.max_table_size.should eq 100
+        encoder.encode([] of Header).should eq Bytes.empty
+      end
+    end
+  end
+
+  describe "#encode with Huffman coding (RFC 7541 5.2)" do
+    # :path is static name 4, so each block is 0x44, then the value.
+    context "at the boundary: a code as long as the string, and the empty string" do
+      it_satisfies "HPACK-7541-5.2-string-literal", "Huffman-codes a string whose code is exactly as long as it" do
+        # '&' has an 8-bit code: "&&" codes to 2 bytes, its own length.
+        Mica::HPACK::Huffman.encoded_size("&&".to_slice).should eq 2
+        Mica::HPACK::Encoder.new.encode([Header.new(":path", "&&")]).should eq Bytes[0x44, 0x82, 0xf8, 0xf8]
+      end
+
+      it_satisfies "HPACK-7541-5.2-string-literal", "Huffman-codes the empty string as an empty code" do
+        Mica::HPACK::Huffman.encoded_size(Bytes.empty).should eq 0
+        Mica::HPACK::Encoder.new.encode([Header.new(":path", "")]).should eq Bytes[0x44, 0x80]
+      end
+    end
+
+    context "just past the boundary: a code one byte longer than the string" do
+      it_satisfies "HPACK-7541-5.2-string-literal", "sends the string raw" do
+        # '#' has a 12-bit code: "&#" codes to 20 bits, 3 bytes for 2.
+        Mica::HPACK::Huffman.encoded_size("&#".to_slice).should eq 3
+        Mica::HPACK::Encoder.new.encode([Header.new(":path", "&#")]).should eq Bytes[0x44, 0x02, 0x26, 0x23]
+      end
+    end
+  end
+
+  describe "#encode with the recent-field ring (RFC 7541 6.1)" do
+    context "at the boundary: a field of RECENT_FIELD_MAX_BYTES and RECENT_FIELD_COUNT fields" do
+      it_satisfies "HPACK-ENCODER-ROUND-TRIP", "keeps a dynamic field whose Header#size is exactly 256 bytes" do
+        field = Header.new("x-a", "v" * 221) # 3 + 221 + 32 = 256
+        field.size.should eq 256
+        encoder = Mica::HPACK::Encoder.new(huffman: false)
+        encoder.encode([field])
+        encoder.@list_of_recent_fields.map(&.value).should eq [field.value]
+        encoder.encode([field]).should eq Bytes[0xbe]
+      end
+
+      it_satisfies "HPACK-ENCODER-ROUND-TRIP", "keeps all of 8 fields, the first one still among them" do
+        encoder = Mica::HPACK::Encoder.new(huffman: false)
+        (2..9).each { |index| encoder.encode([Mica::HPACK::StaticTable[index]]) }
+        encoder.@list_of_recent_fields.map(&.static_index).should eq (2..9).to_a
+      end
+    end
+
+    context "just past the boundary: a field one byte over RECENT_FIELD_MAX_BYTES and a ninth field" do
+      it_satisfies "HPACK-ENCODER-ROUND-TRIP", "keeps a 257-byte dynamic field out of the ring, and still indexes it" do
+        field = Header.new("x-a", "v" * 222)
+        field.size.should eq 257
+        encoder = Mica::HPACK::Encoder.new(huffman: false)
+        encoder.encode([field])
+        encoder.@list_of_recent_fields.should be_empty
+        encoder.encode([field]).should eq Bytes[0xbe]
+      end
+
+      it_satisfies "HPACK-ENCODER-ROUND-TRIP", "overwrites the oldest of 8 fields with the ninth and keeps 8" do
+        encoder = Mica::HPACK::Encoder.new(huffman: false)
+        (2..10).each { |index| encoder.encode([Mica::HPACK::StaticTable[index]]) }
+        encoder.@list_of_recent_fields.map(&.static_index).should eq [10, 3, 4, 5, 6, 7, 8, 9]
+        # The tenth goes in the slot after the ninth's.
+        encoder.encode([Mica::HPACK::StaticTable[11]])
+        encoder.@list_of_recent_fields.map(&.static_index).should eq [10, 11, 4, 5, 6, 7, 8, 9]
+      end
+    end
+  end
+
   describe "#encode" do
     it_satisfies "HPACK-7541-4.4-eviction-on-add", "indexes a field of exactly the table capacity and sends one byte more without indexing" do
       fits = Header.new("a" * 34, "b" * 34) # 100 bytes
