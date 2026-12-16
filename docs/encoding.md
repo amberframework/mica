@@ -102,7 +102,7 @@ is the standard's "BOM sniff".
 |---|---|
 | Label length | 64 bytes, checked before lookup |
 | Decoder output | `Codec#max_decoded_size(n)`: `3n + 3` bytes (every byte a U+FFFD at worst); `1.5n + 3` for UTF-16 and UCS-2; `n + 3` for UTF-32 |
-| Encoder output | `Codec#max_encoded_size(n, mode)`: `3n` for UTF-8, `2n + 2` for UTF-16, `4n + 4` for UTF-32, `3n + 3` for the legacy encodings, `8n + 3` with `Replacement` (an `&#65533;` per ill-formed byte) |
+| Encoder output | `Codec#max_encoded_size(n, mode)`: `3n` for UTF-8, `2n + 2` for UTF-16, `4n + 4` for UTF-32, `3n + 3` for the legacy encodings, `8n + 3` with `Replacement` (an `&#65533;` per ill-formed byte); both raise `ArgumentError` for a negative `n` |
 | State | at most four restored bytes and one shift state per converter; nothing grows with the input |
 | Output buffer | `MIN_OUTPUT_BYTES` (16): one step never writes more |
 | Allocation | `convert` into the caller's buffers allocates nothing (spec `ENC-NO-ALLOCATION`) |
