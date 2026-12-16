@@ -37,8 +37,15 @@ module Mica::HTTP2
     # True when the response may carry a body its content-length does not
     # describe (a response to HEAD, or a 304).
     property? content_length_unchecked = false
-    # The request method we sent (client side), to know a HEAD response.
+    # The request method: the one we sent (client side) or the peer sent
+    # (server side), to know a response to HEAD.
     property request_method : String? = nil
+    # The `content-length` of the final header block we sent, nil when it
+    # declared none or when its message carries no body that length
+    # describes (a response to HEAD, or a 304), and the DATA bytes we have
+    # queued or handed out as send credit against it since.
+    property sent_content_length : UInt64? = nil
+    property sent_content_bytes = 0_u64
 
     def initialize(@id : Int32, @state : StreamState, @send_window : Int64, @receive_window : Int64)
     end
@@ -54,6 +61,8 @@ module Mica::HTTP2
       @final_headers_sent = false
       @content_length_unchecked = false
       @request_method = nil
+      @sent_content_length = nil
+      @sent_content_bytes = 0_u64
     end
 
     # Returns true while the peer may still send on the stream.

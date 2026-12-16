@@ -431,13 +431,23 @@ module Mica::HTTP2
       if stream.final_headers_sent?
         raise ConnectionStateError.new("Stream #{stream_id} already sent its headers; trailers need end_stream") unless end_stream
         check_outbound(stream_id, "trailers", FieldRules.check_trailers(list_of_headers))
+        check_sent_content_length_at_end(stream)
         write_header_block(stream_id, list_of_headers, true)
         local_ended(stream)
         return
       end
       informational = @role.server? && informational_status?(list_of_headers)
       raise ArgumentError.new("An informational response cannot end the stream") if informational && end_stream
-      check_outbound(stream_id, "a response", FieldRules.check_response(list_of_headers))
+      result = FieldRules.check_response(list_of_headers)
+      check_outbound(stream_id, "a response", result)
+      unless informational
+        # check_response leaves :status first: it is the only pseudo-header
+        # field a response may carry, and pseudo-header fields come first.
+        unchecked = list_of_headers.first.value == "304" || stream.request_method == "HEAD"
+        declared = unchecked ? nil : sent_content_length_of(result)
+        raise_unless_content_length_sent(stream_id, declared, 0_u64) if end_stream
+        stream.sent_content_length = declared
+      end
       write_header_block(stream_id, list_of_headers, end_stream)
       stream.final_headers_sent = true unless informational
       local_ended(stream) if end_stream
@@ -448,14 +458,30 @@ module Mica::HTTP2
     # left under `ConnectionLimits#max_outbound_queue_bytes`, and returns
     # how many it queued. *end_stream* applies only when all of *data* was
     # queued; wait for `WindowUpdated` before sending the rest.
+    #
+    # When the final header block declared a `content-length`, the DATA
+    # must add up to it (RFC 9113 section 8.1.1): *data* that would take
+    # the bytes queued past it, or an end of the stream short of it,
+    # raises `ArgumentError` and nothing is queued. Responses to HEAD and
+    # 304 responses are not checked, as the peer does not check them.
     def send_data(stream_id : Int32, data : Bytes, end_stream : Bool = false) : Int32
       check_not_terminated
       stream = sendable_stream(stream_id)
       raise ConnectionStateError.new("Stream #{stream_id} has sent no headers yet") unless stream.final_headers_sent?
+      if declared = stream.sent_content_length
+        sent = stream.sent_content_bytes
+        if data.size.to_u64 > declared - sent
+          raise ArgumentError.new("Cannot send DATA on stream #{stream_id}: content-length #{declared} declared, " \
+                                  "#{sent} bytes sent and #{data.size} more asked (RFC 9113 section 8.1.1)")
+        end
+      end
       room = Math.max(@limits.max_outbound_queue_bytes.to_i64 - outbound_bytes, 0_i64)
       count = Math.min(Math.min(data.size.to_i64, flow_control_window(stream)), room).to_i32
       ending = end_stream && count == data.size
       return 0 if count == 0 && !ending
+      # Counts what is queued, which flow control may make less than *data*.
+      check_sent_content_length_at_end(stream, count.to_u64) if ending
+      stream.sent_content_bytes += count.to_u64
       offset = 0
       loop do
         chunk = Math.min(count - offset, @peer_max_frame_size)
@@ -479,8 +505,10 @@ module Mica::HTTP2
     # Returns `true` when the stream is open for sending and has sent its
     # final headers, *payload_bytesize* fits the peer's
     # SETTINGS_MAX_FRAME_SIZE, the stream's send window and the connection's,
-    # and no frame waits in the outbound queue (frames queued earlier must
-    # reach the socket first). Then both windows are debited by
+    # and the `content-length` the final headers declared, if any (with
+    # *end_stream*, the payload must complete it, as in `send_data`), and no
+    # frame waits in the outbound queue (frames queued earlier must reach
+    # the socket first). Then both windows are debited by
     # *payload_bytesize*, *end_stream* ends our side of the stream as
     # `send_data` would, and the caller must write the header and then the
     # payload before any frame it takes from `data_to_send` later. Returns
@@ -516,6 +544,11 @@ module Mica::HTTP2
       return false unless stream && stream.local_open? && stream.final_headers_sent?
       return false if payload_bytesize > @peer_max_frame_size
       return false if payload_bytesize > stream.send_window || payload_bytesize > @connection_send_window
+      if declared = stream.sent_content_length
+        total = stream.sent_content_bytes + payload_bytesize.to_u64
+        return false if total > declared || (end_stream && total != declared)
+        stream.sent_content_bytes = total
+      end
       write_data_frame_header(header, stream_id, payload_bytesize, end_stream)
       stream.send_window -= payload_bytesize
       @connection_send_window -= payload_bytesize
@@ -532,7 +565,10 @@ module Mica::HTTP2
     #
     # Returns 0, changing nothing, when both windows are not open, the
     # stream is not open for sending or has not sent its final headers, a
-    # frame waits in the outbound queue, or the connection has ended.
+    # frame waits in the outbound queue, or the connection has ended. On a
+    # stream whose final headers declared a `content-length`, the credit
+    # is at most the bytes still to send and counts as sent until it is
+    # returned.
     #
     # The caller keeps each frame within `#peer_max_frame_size` (one of at
     # most `DEFAULT_MAX_FRAME_SIZE` bytes always is) and sends no END_STREAM
@@ -566,6 +602,10 @@ module Mica::HTTP2
       stream = open_stream_used_last_or_looked_up(stream_id)
       return 0 unless stream && stream.local_open? && stream.final_headers_sent?
       credit = Math.min(flow_control_window(stream), most_bytesize.to_i64)
+      if declared = stream.sent_content_length
+        credit = Math.min(credit, (declared - stream.sent_content_bytes).to_i64)
+        stream.sent_content_bytes += credit.to_u64
+      end
       stream.send_window -= credit
       @connection_send_window -= credit
       credit.to_i32
@@ -582,6 +622,9 @@ module Mica::HTTP2
       @connection_send_window = Math.min(@connection_send_window + bytesize, MAX_WINDOW_SIZE.to_i64)
       if stream = open_stream_used_last_or_looked_up(stream_id)
         stream.send_window = Math.min(stream.send_window + bytesize, MAX_WINDOW_SIZE.to_i64)
+        if stream.sent_content_length
+          stream.sent_content_bytes -= Math.min(bytesize.to_u64, stream.sent_content_bytes)
+        end
       end
     end
 
@@ -600,6 +643,7 @@ module Mica::HTTP2
       raise ConnectionStateError.new("Stream #{stream_id} has sent no headers yet") unless stream.final_headers_sent?
       list_of_headers = outbound_headers(headers)
       check_outbound(stream_id, "trailers", FieldRules.check_trailers(list_of_headers))
+      check_sent_content_length_at_end(stream)
       write_header_block(stream_id, list_of_headers, true)
       local_ended(stream)
     end
@@ -1027,6 +1071,10 @@ module Mica::HTTP2
       end
       stream.expected_content_length = content_length
       stream.final_headers_received = true
+      # check_request found :method, so this finds it.
+      if method = list_of_headers.find { |header| header.name == ":method" }
+        stream.request_method = method.value
+      end
       add_stream(stream)
       emit RequestReceived.new(stream_id, list_of_headers, end_stream)
       if priority = list_of_headers.find { |header| header.name == "priority" }
@@ -1299,13 +1347,16 @@ module Mica::HTTP2
       if !@peer_enable_connect_protocol && list_of_headers.any? { |header| header.name == FieldRules::PROTOCOL_PSEUDO_NAME }
         raise ConnectionStateError.new("The server has not sent SETTINGS_ENABLE_CONNECT_PROTOCOL 1; :protocol cannot be sent")
       end
-      check_outbound(stream_id, "a request",
-        FieldRules.check_request(list_of_headers, allows_extended_connect: @peer_enable_connect_protocol))
+      result = FieldRules.check_request(list_of_headers, allows_extended_connect: @peer_enable_connect_protocol)
+      check_outbound(stream_id, "a request", result)
+      declared = sent_content_length_of(result)
+      raise_unless_content_length_sent(stream_id, declared, 0_u64) if end_stream
       @highest_local_stream_id = stream_id
       @streams_opened_in_window += 1
       stream = Stream.new(stream_id, end_stream ? StreamState::HalfClosedLocal : StreamState::Open,
         @peer_initial_window_size.to_i64, @local_initial_window_size)
       stream.final_headers_sent = true
+      stream.sent_content_length = declared
       if method = list_of_headers.find { |header| header.name == ":method" }
         stream.request_method = method.value
       end
@@ -1443,6 +1494,30 @@ module Mica::HTTP2
       received = stream.received_content_bytes
       if received > expected || (end_stream && received != expected)
         "Stream #{stream.id} declared content-length #{expected} and carried #{received} DATA bytes"
+      end
+    end
+
+    # Raises `ArgumentError` unless the DATA bytes sent on *stream*, with
+    # *more* about to be queued, add up to the `content-length` its final
+    # headers declared (RFC 9113 section 8.1.1). Nothing to check when
+    # none was declared.
+    private def check_sent_content_length_at_end(stream : Stream, more : UInt64 = 0_u64) : Nil
+      raise_unless_content_length_sent(stream.id, stream.sent_content_length, stream.sent_content_bytes + more)
+    end
+
+    # Raises `ArgumentError` when a message that declared *declared* bytes
+    # would end on *stream_id* after *sent*. Nil *declared* passes.
+    private def raise_unless_content_length_sent(stream_id : Int32, declared : UInt64?, sent : UInt64) : Nil
+      return if declared.nil? || sent == declared
+      raise ArgumentError.new("Cannot end stream #{stream_id}: content-length #{declared} declared " \
+                              "and #{sent} bytes sent (RFC 9113 section 8.1.1)")
+    end
+
+    # The `content-length` a block we send declares, as the count of DATA
+    # bytes its message must carry; nil when it declares none.
+    private def sent_content_length_of(result : FieldRules::Result) : UInt64?
+      if content_length = result.content_length
+        content_length.to_u64
       end
     end
 
