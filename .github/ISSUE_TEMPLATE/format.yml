@@ -21,3 +21,13 @@ body:
       description: The app and the input it would read. Untrusted input is the case Mica is built for.
     validations:
       required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: What done looks like
+      description: Checks a contributor can run, one per line. Each is a spec name, a command or an input, with its expected result.
+      placeholder: |
+        - [ ] Reading the attached sample returns the values the standard's example lists.
+        - [ ] An input one entry past the documented limit raises an error naming the limit and its value.
+    validations:
+      required: true

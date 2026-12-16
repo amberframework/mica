@@ -382,16 +382,25 @@ describe "Mica::Deflate encoders, streaming" do
 
   describe "memory" do
     it_satisfies "DEFLATE-ENC-MEMORY-bounded", "holds under 384 KiB for a level 9 stream of any size" do
-      sink = DiscardingIO.new
       piece = EncoderSamples.text(65_536, 59)
-      before = allocated_bytes_so_far
-      writer = Mica::Gzip::Writer.new(sink, level: 9)
-      writer.write(piece[0, 100])
-      writer.flush
-      for_the_first_bytes = allocated_bytes_so_far - before
-      40.times { writer.write(piece) }
-      writer.close
-      for_the_whole_stream = allocated_bytes_so_far - before
+      # GC.stats counts every allocation in the process, so a one-off
+      # allocation elsewhere (a finalizer the collector runs mid-stream)
+      # once read 5,360 bytes on hosted macOS (#235). Pending finalizers
+      # run first, and the stream is measured three times: an allocation
+      # per write shows in every attempt, a one-off in at most one.
+      list_of_measurements = Array(Tuple(Int64, Int64)).new(3) do
+        GC.collect
+        sink = DiscardingIO.new
+        before = allocated_bytes_so_far
+        writer = Mica::Gzip::Writer.new(sink, level: 9)
+        writer.write(piece[0, 100])
+        writer.flush
+        first_bytes = allocated_bytes_so_far - before
+        40.times { writer.write(piece) }
+        writer.close
+        {first_bytes, allocated_bytes_so_far - before}
+      end
+      for_the_first_bytes, for_the_whole_stream = list_of_measurements.min_by { |first, whole| whole - first }
       # The window, the hash and chain tables and the symbol buffer are
       # 262,144 bytes from libc, with a 16 KiB output buffer and the code
       # builders' workspace beside them; the collector supplies the
@@ -404,7 +413,7 @@ describe "Mica::Deflate encoders, streaming" do
       for_the_first_bytes.should be < 8_000
       (tables + output_buffer + workspace + for_the_first_bytes).should be < 384 * 1_024
       # 2.6 MB more input allocates nothing more.
-      (for_the_whole_stream - for_the_first_bytes).should be < 4_096
+      (for_the_whole_stream - for_the_first_bytes).should be < 4_096, "growth per attempt: #{list_of_measurements.map { |first, whole| whole - first }}"
     end
 
     it "frees the tables of an unclosed writer whose destination refers back to it" do
