@@ -386,8 +386,8 @@ end
 # of 65,535 with a 5-byte header each (RFC 1951 3.2.4), N + 5 * ceil(N /
 # 65,535) bytes of raw DEFLATE, so 2,147,319,801 bytes of input (32,766
 # blocks) give exactly Int32::MAX - 16 bytes. (Before #115's spec, an
-# output past 1 GiB raised OverflowError in `BlockWriter#result`.) Each case holds about 5 GB,
-# so they run with MICA_LARGE_SPECS=1, as CI's `spec` job sets.
+# output past 1 GiB raised OverflowError in `BlockWriter#result`.) Each case peaks at about
+# 7.2 GB, so they run with MICA_LARGE_SPECS=1, as CI's `spec` job sets, each in its own process.
 private LARGEST_STORED_INPUT = 2_147_319_801
 
 # Yields *size* zero bytes and frees them afterward, so the next large
