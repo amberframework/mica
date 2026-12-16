@@ -216,3 +216,49 @@ describe "Mica work budget and deadline" do
     table.operations.should be >= table.probes
   end
 end
+
+# A 160-byte document a SlowIO delivers in 10 reads of 16 bytes, 2 ms apart
+# (and an 11th read at the end of input).
+private def ten_read_document : Bytes
+  ("<r>" + "x" * 153 + "</r>").to_slice
+end
+
+private def deadline_options(timeout : Time::Span?) : Mica::XML::ParserOptions
+  Mica::XML::ParserOptions.new(work_budget: Mica::Core::WorkBudget.new(timeout: timeout))
+end
+
+describe "Parse deadline boundaries (ParserOptions work_budget timeout)" do
+  context "at the boundary: no deadline, and a slow parse finishing inside its deadline" do
+    it_satisfies "MICA-BUDGET-DEADLINE", "finishes a 10-read slow stream with no timeout and under a 200 ms timeout" do
+      ten_read_document.size.should eq(160)
+      Mica::XML.parse(SlowIO.new(ten_read_document, 16, 2.milliseconds), deadline_options(nil))
+        .xpath_string("string-length(/r)").should eq("153")
+      started = Time.instant
+      Mica::XML.parse(SlowIO.new(ten_read_document, 16, 2.milliseconds), deadline_options(200.milliseconds))
+        .xpath_string("string-length(/r)").should eq("153")
+      (Time.instant - started).should be >= 20.milliseconds
+    end
+  end
+
+  context "just past the boundary: a negative timeout, and the same stream under 10 ms" do
+    it_satisfies "MICA-BUDGET-DEADLINE", "treats a negative timeout as already passed at the first checkpoint" do
+      # WorkBudget accepts a negative timeout; the deadline has passed
+      # before the first byte is read.
+      error = expect_raises(Mica::DeadlineExceededError, "Deadline exceeded: ") do
+        Mica::XML.parse("<r/>", deadline_options(-1.second))
+      end
+      error.message.to_s.should contain("(timeout -1000.0 ms)")
+      error.byte_offset.should eq(0)
+    end
+
+    it_satisfies "MICA-BUDGET-DEADLINE", "raises DeadlineExceededError inside the document once 10 ms have passed" do
+      error = expect_raises(Mica::DeadlineExceededError, "Deadline exceeded: ") do
+        Mica::XML.parse(SlowIO.new(ten_read_document, 16, 2.milliseconds), deadline_options(10.milliseconds))
+      end
+      error.message.to_s.should contain("(timeout 10.0 ms)")
+      error.elapsed.should be >= 10.milliseconds
+      error.byte_offset.should be > 0
+      error.byte_offset.should be < 160
+    end
+  end
+end

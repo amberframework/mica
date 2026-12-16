@@ -366,3 +366,76 @@ describe "Mica::Deflate encoders, one-shot" do
     end
   end
 end
+
+# An IO that counts the bytes written to it and keeps none.
+private class CountingSink < IO
+  getter count : UInt64 = 0_u64
+
+  def read(slice : Bytes) : NoReturn
+    raise IO::Error.new("CountingSink is write-only")
+  end
+
+  def write(slice : Bytes) : Nil
+    @count += slice.size.to_u64
+  end
+end
+
+# The one-shot encoders return one `Bytes`, so their output stops at
+# `Int32::MAX` less the block writer's `SLACK` (16) bytes: the writer
+# raises once a block would end past it. Level 0 stores N bytes in blocks
+# of 65,535 with a 5-byte header each (RFC 1951 3.2.4), N + 5 * ceil(N /
+# 65,535) bytes of raw DEFLATE, so 2,147,319,801 bytes of input (32,766
+# blocks) give exactly Int32::MAX - 16 bytes. (Before #115's spec, an
+# output past 1 GiB raised OverflowError in `BlockWriter#result`.) Each case holds about 5 GB,
+# so they run with MICA_LARGE_SPECS=1, as CI's `spec` job sets.
+private LARGEST_STORED_INPUT = 2_147_319_801
+
+# Yields *size* zero bytes and frees them afterward, so the next large
+# example does not wait on the collector for the room.
+private def with_zero_input(size : Int32, & : Bytes ->) : Nil
+  GC.collect
+  input = Bytes.new(GC.malloc_atomic(size).as(UInt8*), size)
+  input.fill(0_u8)
+  begin
+    yield input
+  ensure
+    GC.free(input.to_unsafe.as(Void*))
+  end
+end
+
+describe "Mica::Deflate encoders, one-shot output ceiling (RFC 1951 2)" do
+  if ENV["MICA_LARGE_SPECS"]? == "1"
+    context "at the boundary: output of Int32::MAX - 16 bytes" do
+      it_satisfies "DEFLATE-ENC-1951-3.2.4-stored", "encodes 2,147,319,801 bytes at level 0 in one call" do
+        with_zero_input(LARGEST_STORED_INPUT) do |input|
+          output = Mica::Deflate.encode(input, level: 0)
+          begin
+            output.size.should eq(Int32::MAX - 16)
+            output[0, 5].should eq(Bytes[0x00, 0xFF, 0xFF, 0x00, 0x00])
+            # The last block holds the remaining 65,526 bytes and sets BFINAL.
+            output[output.size - 65_526 - 5, 5].should eq(Bytes[0x01, 0xF6, 0xFF, 0x09, 0x00])
+          ensure
+            GC.free(output.to_unsafe.as(Void*))
+          end
+        end
+      end
+    end
+
+    context "just past the boundary: output of Int32::MAX - 15 bytes" do
+      it_satisfies "DEFLATE-ENC-1951-3.2.4-stored", "refuses one byte more of input with ArgumentError, and the Writer streams it" do
+        with_zero_input(LARGEST_STORED_INPUT + 1) do |input|
+          expect_raises(ArgumentError, "The compressed output passes 2 GiB") { Mica::Deflate.encode(input, level: 0) }
+          GC.collect
+
+          sink = CountingSink.new
+          writer = Mica::Deflate::Writer.new(sink, level: 0)
+          writer.write(input)
+          writer.close
+          sink.count.should eq((Int32::MAX - 15).to_u64)
+        end
+      end
+    end
+  else
+    pending "encodes output of Int32::MAX - 16 bytes and refuses one byte more (set MICA_LARGE_SPECS=1)"
+  end
+end
