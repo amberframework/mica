@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- `HTTP2::Connection` checks the DATA it sends against the `content-length`
+  its final headers declared (RFC 9113 section 8.1.1), as it already did
+  for DATA it receives. `send_data` with bytes past the declared length
+  raises `ArgumentError` ("Cannot send DATA on stream 1: content-length 5
+  declared, 5 bytes sent and 1 more asked (RFC 9113 section 8.1.1)"), and
+  ending the stream short of it (`end_stream`, `send_data` with
+  `end_stream`, trailers, or headers with `end_stream`) raises ("Cannot end
+  stream 1: content-length 5 declared and 4 bytes sent ..."); nothing is
+  queued either way. The count is of bytes queued, so a `send_data` cut
+  short by flow control counts only what it sent. The direct-send header
+  returns `false` and `reserve_send_credit` gives no credit past the
+  declared length. Responses to HEAD and 304 responses are not checked.
+  Upgrade: such a message was sent before and the peer reset the stream;
+  an application that streams a body of unknown length leaves
+  `content-length` out. Requirement `H2-9113-8.1.1-outbound-content-length`.
+
 - `HTTP2::Connection#next_stream_id` raises `HTTP2::ConnectionStateError`
   ("No stream id is left after stream 2147483647; open a new connection")
   once a client has used stream 2^31-1, the largest id RFC 9113 section
