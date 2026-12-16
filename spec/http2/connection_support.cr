@@ -170,3 +170,18 @@ module ConnectionSpec
     "ok"
   end
 end
+
+# Lets a spec end a connection with a detail of a length it chooses: no
+# error the peer can cause carries a detail longer than
+# `Connection::MAX_DEBUG_DATA_BYTES`.
+class Mica::HTTP2::Connection
+  # :nodoc:
+  # Ends the connection as a connection error with *detail* does, and
+  # returns the events that queues. For specs only.
+  def end_with_error_for_spec(error_code : ErrorCode, detail : String) : Array(Event)
+    connection_error(error_code, detail)
+    events = @events
+    @events = [] of Event
+    events
+  end
+end
