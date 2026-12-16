@@ -5,7 +5,8 @@ require "./support/bit_writer"
 # value the constructor accepts and the first value it refuses, then the
 # decode edge (exactly the limit accepted, one step past it refused with
 # the exact error) through the one-shot decode and the Reader, and through
-# zlib and gzip where the limit applies.
+# zlib and gzip where the limit applies. Last, the timeout every decode
+# takes.
 
 private alias Limits = Mica::Deflate::DecodeLimits
 
@@ -62,6 +63,31 @@ private def reader(format : DeflateConformance::Format, input : Bytes, limits : 
   in .zlib? then Mica::Zlib::Reader.new(io, limits: limits, timeout: nil)
   in .gzip? then Mica::Gzip::Reader.new(io, limits: limits, timeout: nil)
   end
+end
+
+private def decode(format : DeflateConformance::Format, input : Bytes, timeout : Time::Span?) : Bytes
+  limits = LIMITS_FULL_WINDOW
+  case format
+  in .raw?  then Mica::Deflate.decode(input, limits: limits, timeout: timeout)
+  in .zlib? then Mica::Zlib.decode(input, limits: limits, timeout: timeout)
+  in .gzip? then Mica::Gzip.decode(input, limits: limits, timeout: timeout)
+  end
+end
+
+private def reader(format : DeflateConformance::Format, input : Bytes, timeout : Time::Span?) : IO
+  io = TrickleIO.new(input, 4_096)
+  limits = LIMITS_FULL_WINDOW
+  case format
+  in .raw?  then Mica::Deflate::Reader.new(io, limits: limits, timeout: timeout)
+  in .zlib? then Mica::Zlib::Reader.new(io, limits: limits, timeout: timeout)
+  in .gzip? then Mica::Gzip::Reader.new(io, limits: limits, timeout: timeout)
+  end
+end
+
+# The message of a deadline that had passed when the decode started:
+# the elapsed time varies, the timeout and the place do not.
+private def deadline_message(timeout_milliseconds : String) : Regex
+  /\ADeadline exceeded: \d+\.\d+ ms \(timeout #{Regex.escape(timeout_milliseconds)} ms\) while decoding \(byte 0\)\z/
 end
 
 # Runs the block, expects `DecodeLimitError` naming *limit* with exactly
@@ -399,6 +425,40 @@ describe "Mica::Deflate decode limit boundaries" do
       zero = Limits.custom(work_per_unit: 0_i64, base_work: 0_i64, work_ceiling: 0_i64)
       expect_raises(Mica::WorkBudgetExceededError, /\AWork budget exhausted/) do
         Mica::Deflate.decode(empty_stream.to_slice, limits: zero, timeout: nil)
+      end
+    end
+  end
+
+  describe "timeout" do
+    # nil means no deadline; a span is a deadline measured from the start
+    # of the decode, and one that has passed (zero or below) when the
+    # decode starts refuses it before any output.
+    stream = zeros_stream(200_000)
+
+    context "at the boundary: nil and Time::Span::MAX" do
+      it_satisfies "DEFLATE-LIMIT-deadline", "decodes with no deadline and with the longest span, one-shot and through a Reader, in each format" do
+        in_each_format(stream).each do |format, input|
+          {nil, Time::Span::MAX}.each do |timeout|
+            decode(format, input, timeout).should eq(stream.expected)
+            read_through(reader(format, input, timeout)).should eq({stream.expected, nil})
+          end
+        end
+      end
+    end
+
+    context "just past the boundary: zero and -1 ns" do
+      it_satisfies "DEFLATE-LIMIT-deadline", "refuses a zero timeout and one of -1 ns at the start, one-shot and when a Reader is made, in each format" do
+        in_each_format(stream).each do |format, input|
+          {Time::Span.zero => "0.0", -1.nanosecond => "-1.0e-6"}.each do |timeout, milliseconds|
+            error = expect_raises(Mica::DeadlineExceededError) { decode(format, input, timeout) }
+            error.message.should match(deadline_message(milliseconds))
+            error.byte_offset.should eq(0)
+
+            # The Reader checks the deadline as it starts, so it is never made.
+            error = expect_raises(Mica::DeadlineExceededError) { reader(format, input, timeout) }
+            error.message.should match(deadline_message(milliseconds))
+          end
+        end
       end
     end
   end
