@@ -6,6 +6,23 @@ private def round_trip(input : Bytes, quality : Int32, window_bits : Int32 = 22)
   encoded
 end
 
+# *block* random bytes, random bytes up to *distance*, then the first
+# *block* bytes again: the repeat starts exactly *distance* bytes after
+# its source, and random bytes have nothing else to match.
+private def repeat_at(distance : Int32, block : Int32) : Bytes
+  random = Random.new(11)
+  input = Bytes.new(distance + block)
+  distance.times { |index| input[index] = random.rand(256).to_u8 }
+  input[distance, block].copy_from(input[0, block])
+  input
+end
+
+# Text of exactly *size* bytes that compresses well (few literals).
+private def compressible_text(size : Int32) : Bytes
+  chunk = BrotliEncoderInputs.text(65_536)
+  Bytes.new(size) { |index| chunk[index % chunk.size] }
+end
+
 describe Mica::Brotli do
   describe ".encode" do
     it_satisfies "BROTLI-ENC-roundtrip-qualities", "round-trips every input shape at every quality" do
@@ -73,6 +90,71 @@ describe Mica::Brotli do
       end
       {9, 25}.each do |bits|
         expect_raises(ArgumentError, /window_bits/) { Mica::Brotli.encode(Bytes[1], window_bits: bits) }
+      end
+    end
+
+    # #89: no match reaches past (1 << window_bits) - 16 bytes. A repeat
+    # the encoder matches shrinks the stream by about the repeat's size;
+    # one it cannot reach leaves random bytes the size of the input.
+    describe "the max backward distance" do
+      context "at the boundary: a repeat at exactly (1 << window_bits) - 16" do
+        it_satisfies "BROTLI-ENC-roundtrip-windows", "matches a repeat at distance 1,008 under window_bits 10 at every quality" do
+          input = repeat_at(1_008, 900)
+          (0..11).each do |quality|
+            round_trip(input, quality, 10).size.should be < input.size - 450
+          end
+        end
+
+        it_satisfies "BROTLI-ENC-roundtrip-windows", "matches a repeat at distance 16,777,200 under window_bits 24 at quality 9" do
+          input = repeat_at(16_777_200, 4_096)
+          round_trip(input, 9, 24).size.should be < input.size - 2_048
+        end
+      end
+
+      context "just past the boundary: a repeat one byte farther" do
+        it_satisfies "BROTLI-ENC-roundtrip-windows", "leaves a repeat at distance 1,009 under window_bits 10 unmatched at every quality" do
+          input = repeat_at(1_009, 900)
+          (0..11).each do |quality|
+            encoded = round_trip(input, quality, 10)
+            encoded.size.should be >= input.size
+            Mica::Brotli.decode(encoded, limits: Mica::Brotli::DecodeLimits.custom(max_window_bytes: 1_024), timeout: nil)
+              .should eq(input)
+          end
+        end
+
+        it_satisfies "BROTLI-ENC-roundtrip-windows", "leaves a repeat at distance 16,777,201 under window_bits 24 unmatched at quality 9" do
+          input = repeat_at(16_777_201, 4_096)
+          round_trip(input, 9, 24).size.should be >= input.size
+        end
+      end
+    end
+
+    # #90: MLEN is at most 16,777,216 (2^24). A meta-block longer than that
+    # has no MLEN encoding, so its header would be wrong and the round trip
+    # would fail.
+    describe "meta-block lengths" do
+      context "at the boundary: empty, 1 byte and 2^24 bytes" do
+        it_satisfies "BROTLI-ENC-metablocks", "writes the empty stream for empty input and one meta-block for 1 byte" do
+          {0, 11}.each do |quality|
+            # WBITS 22 (bits 1, 101), then ISLAST and ISLASTEMPTY: 0x3b.
+            round_trip(Bytes.empty, quality).should eq(Bytes[0x3b])
+            # One uncompressed meta-block of MLEN 1 (4 nibbles of 0), the
+            # byte, then the empty last meta-block.
+            round_trip(Bytes[0x61], quality).should eq(Bytes[0x0b, 0x00, 0x80, 0x61, 0x03])
+          end
+        end
+
+        it_satisfies "BROTLI-ENC-metablocks", "round-trips 2^24 bytes under window_bits 24" do
+          input = compressible_text(16_777_216)
+          {1, 5, 9}.each { |quality| round_trip(input, quality, 24) }
+        end
+      end
+
+      context "just past the boundary: 2^24 + 1 bytes" do
+        it_satisfies "BROTLI-ENC-metablocks", "splits 2^24 + 1 bytes into meta-blocks that round-trip under window_bits 24" do
+          input = compressible_text(16_777_217)
+          {1, 5, 9}.each { |quality| round_trip(input, quality, 24) }
+        end
       end
     end
   end
