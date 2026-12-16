@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- `HTTP2::Connection#next_stream_id` raises `HTTP2::ConnectionStateError`
+  ("No stream id is left after stream 2147483647; open a new connection")
+  once a client has used stream 2^31-1, the largest id RFC 9113 section
+  5.1.1 allows. It raised `OverflowError` before. Upgrade: a client that
+  opens about a billion streams on one connection rescues
+  `ConnectionStateError` (which it already does for
+  SETTINGS_MAX_CONCURRENT_STREAMS) and opens a new connection.
+
 ## 0.10.4 (2026-12-13)
 
 A WebSocket server over HTTP/2 can take a message in, and send one, with

@@ -160,6 +160,87 @@ describe Mica::HTTP2::Connection do
       peer.connection.reset_stream(1)
       C.names(peer.request(7)).should eq ["RequestReceived", "StreamEnded"]
     end
+
+    describe "stream ids up to 2^31-1 (RFC 9113 5.1.1)" do
+      context "at the boundary: stream 1 and stream 2^31-1" do
+        it_satisfies "H2-9113-5.1.1-ids", "opens client streams 1 and 2^31-1, and serves a peer's stream 2^31-1" do
+          client = Peer.new(role: H2::Role::Client, limits: H2::ConnectionLimits::CLIENT)
+          connection = client.connection
+          connection.next_stream_id.should eq 1
+          connection.send_headers(1, C.request, end_stream: true)
+          connection.next_stream_id.should eq 3
+          connection.send_headers(2_147_483_647, C.request, end_stream: true)
+          connection.stream_state(2_147_483_647).should eq H2::StreamState::HalfClosedLocal
+          client.frames.compact_map(&.as?(H2::HeadersFrame)).map(&.stream_id).should eq [1_u32, 2_147_483_647_u32]
+
+          peer = Peer.new
+          C.names(peer.request(2_147_483_647)).should eq ["RequestReceived", "StreamEnded"]
+          peer.connection.highest_peer_stream_id.should eq 2_147_483_647
+        end
+      end
+
+      context "just past the boundary: ids 0 and -1, and the id after 2^31-1" do
+        it_satisfies "H2-9113-5.1.1-ids", "refuses client ids 0 and -1, and reports that no id is left after 2^31-1" do
+          client = Peer.new(role: H2::Role::Client, limits: H2::ConnectionLimits::CLIENT)
+          connection = client.connection
+          {0, -1}.each do |stream_id|
+            expect_raises(H2::StreamClosedError, "Stream #{stream_id} is not open, and this side cannot open it") do
+              connection.send_headers(stream_id, C.request)
+            end
+          end
+          connection.send_headers(2_147_483_645, C.request, end_stream: true)
+          connection.next_stream_id.should eq 2_147_483_647
+          connection.send_headers(2_147_483_647, C.request, end_stream: true)
+          expect_raises(H2::ConnectionStateError, "No stream id is left after stream 2147483647; open a new connection") do
+            connection.next_stream_id
+          end
+          # Stream ids are never reused.
+          expect_raises(H2::StreamClosedError, "Stream 1 is not open, and this side cannot open it") do
+            connection.send_headers(1, C.request)
+          end
+        end
+      end
+    end
+
+    describe "ConnectionLimits#max_concurrent_streams (RFC 9113 5.1.2)" do
+      context "at the boundary: limit 0, and 100 open streams at PUBLIC_SERVER's 100" do
+        it_satisfies "H2-9113-5.1.2-concurrency", "advertises 0 and refuses the first stream, and serves 100 open streams at 100" do
+          peer = Peer.new(limits: limits(max_concurrent_streams: 0), handshake: false)
+          peer.send_bytes(H2::PREFACE)
+          settings = peer.frames.first.as(H2::SettingsFrame)
+          settings.list_of_settings.should contain(H2::Setting.new(H2::SettingId::MaxConcurrentStreams, 0_u32))
+          peer.send(H2::SettingsFrame.new, H2::SettingsFrame.new(ack: true))
+          peer.frames
+          events = peer.request(1)
+          C.names(events).should eq ["StreamReset"]
+          events.first.as(H2::StreamReset).error_code.should eq H2::ErrorCode::RefusedStream
+          C.resets(peer.frames).should eq [{1, H2::ErrorCode::RefusedStream}]
+
+          peer = Peer.new
+          100.times do |index|
+            C.names(peer.request(1 + 2 * index, end_stream: false)).should eq ["RequestReceived"]
+          end
+          C.resets(peer.frames).should be_empty
+        end
+      end
+
+      context "just past the boundary: the 101st open stream, and a limit of -1" do
+        it_satisfies "H2-9113-5.1.2-concurrency", "refuses the 101st open stream at 100 with REFUSED_STREAM, and refuses a limit of -1" do
+          peer = Peer.new
+          100.times { |index| peer.request(1 + 2 * index, end_stream: false) }
+          peer.frames
+          events = peer.request(201)
+          C.names(events).should eq ["StreamReset"]
+          events.first.as(H2::StreamReset).error_code.should eq H2::ErrorCode::RefusedStream
+          C.resets(peer.frames).should eq [{201, H2::ErrorCode::RefusedStream}]
+          peer.connection.closed?.should be_false
+
+          limits(max_concurrent_streams: 0).max_concurrent_streams.should eq 0
+          limits(max_concurrent_streams: Int32::MAX).max_concurrent_streams.should eq Int32::MAX
+          expect_raises(ArgumentError, "max_concurrent_streams must not be negative") { limits(max_concurrent_streams: -1) }
+        end
+      end
+    end
   end
 
   describe "errors (RFC 9113 section 5.4)" do
@@ -254,6 +335,55 @@ describe Mica::HTTP2::Connection do
       block[0].should eq 0x20 # a size update to 0 starts the block
       peer.header_blocks(list_of_frames).should eq [[C.header(":status", "200"), C.header("x-a", "b")]]
     end
+
+    describe "the peer's SETTINGS_HEADER_TABLE_SIZE, capped at MAX_ENCODER_TABLE_SIZE (RFC 9113 6.5.2)" do
+      response = [C.header(":status", "200"), C.header("x-a", "b")]
+
+      context "at the boundary: 0 and 4,096" do
+        it_satisfies "H2-CORE-6.5-settings", "sends a size update to 0, and none for 4,096" do
+          H2::Connection::MAX_ENCODER_TABLE_SIZE.should eq 4_096
+          peer = Peer.new
+          peer.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::HeaderTableSize, 0_u32)]))
+          peer.request(1)
+          peer.connection.send_headers(1, response, end_stream: true)
+          list_of_frames = peer.frames.reject(H2::SettingsFrame)
+          list_of_frames.first.as(H2::HeadersFrame).field_block[0].should eq 0x20
+          peer.header_blocks(list_of_frames).should eq [response]
+
+          peer = Peer.new
+          peer.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::HeaderTableSize, 4_096_u32)]))
+          peer.request(1)
+          peer.connection.send_headers(1, response, end_stream: true)
+          list_of_frames = peer.frames.reject(H2::SettingsFrame)
+          (list_of_frames.first.as(H2::HeadersFrame).field_block[0] & 0xe0).should_not eq 0x20
+          peer.header_blocks(list_of_frames).should eq [response]
+        end
+      end
+
+      context "just past the boundary: 4,097 and 2^32-1" do
+        it_satisfies "H2-CORE-6.5-settings", "keeps the encoder's table at 4,096 for a peer value of 4,097 or 2^32-1" do
+          {4_097_u32, UInt32::MAX}.each do |value|
+            peer = Peer.new
+            peer.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::HeaderTableSize, value)]))
+            peer.request(1)
+            peer.connection.send_headers(1, response, end_stream: true)
+            list_of_frames = peer.frames.reject(H2::SettingsFrame)
+            (list_of_frames.first.as(H2::HeadersFrame).field_block[0] & 0xe0).should_not eq 0x20
+            peer.header_blocks(list_of_frames).should eq [response]
+          end
+          # From 0 back up past the cap: the size updates go to 0, then to
+          # 4,096 (0x3f 0xe1 0x1f), never to 4,097.
+          peer = Peer.new
+          peer.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::HeaderTableSize, 0_u32)]))
+          peer.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::HeaderTableSize, 4_097_u32)]))
+          peer.request(1)
+          peer.connection.send_headers(1, response, end_stream: true)
+          list_of_frames = peer.frames.reject(H2::SettingsFrame)
+          list_of_frames.first.as(H2::HeadersFrame).field_block[0, 4].should eq Bytes[0x20, 0x3f, 0xe1, 0x1f]
+          peer.header_blocks(list_of_frames).should eq [response]
+        end
+      end
+    end
   end
 
   describe "PING (RFC 9113 section 6.7)" do
@@ -331,6 +461,32 @@ describe Mica::HTTP2::Connection do
       events[1].as(H2::StreamReset).stream_id.should eq 3
       events[1].as(H2::StreamReset).error_code.should eq H2::ErrorCode::RefusedStream
       expect_raises(H2::ConnectionClosedError) { connection.send_headers(5, C.request) }
+    end
+
+    describe "the debug data of our GOAWAY, cut at MAX_DEBUG_DATA_BYTES (RFC 9113 6.8)" do
+      context "at the boundary: details of 1, 255 and 256 bytes" do
+        it_satisfies "H2-9113-5.4-errors", "sends a detail of up to 256 bytes whole in GOAWAY and ConnectionTerminated" do
+          H2::Connection::MAX_DEBUG_DATA_BYTES.should eq 256
+          {1, 255, 256}.each do |size|
+            detail = "d" * size
+            peer = Peer.new
+            events = peer.connection.end_with_error_for_spec(H2::ErrorCode::ProtocolError, detail)
+            String.new(events.last.as(H2::ConnectionTerminated).additional_data).should eq detail
+            String.new(C.goaway(peer.frames).should_not(be_nil).debug_data).should eq detail
+          end
+        end
+      end
+
+      context "just past the boundary: a detail of 257 bytes" do
+        it_satisfies "H2-9113-5.4-errors", "cuts a 257-byte detail to its first 256 bytes in GOAWAY and ConnectionTerminated" do
+          peer = Peer.new
+          events = peer.connection.end_with_error_for_spec(H2::ErrorCode::ProtocolError, "a" * 256 + "z")
+          event = events.last.as(H2::ConnectionTerminated)
+          event.error_code.should eq H2::ErrorCode::ProtocolError
+          String.new(event.additional_data).should eq "a" * 256
+          String.new(C.goaway(peer.frames).should_not(be_nil).debug_data).should eq "a" * 256
+        end
+      end
     end
   end
 
@@ -625,6 +781,45 @@ describe Mica::HTTP2::Connection do
       client.connection.send_headers(1, C.request, end_stream: true)
       expect_raises(H2::ConnectionStateError, /1 concurrent/) { client.connection.send_headers(3, C.request) }
     end
+
+    describe "the server's SETTINGS_MAX_CONCURRENT_STREAMS on a client (RFC 9113 5.1.2)" do
+      context "at the boundary: 0, and 3 open streams at 3" do
+        it_satisfies "H2-API-client", "opens no stream at 0 and three streams at 3" do
+          client = Peer.new(role: H2::Role::Client, limits: H2::ConnectionLimits::CLIENT)
+          client.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::MaxConcurrentStreams, 0_u32)]))
+          client.connection.peer_max_concurrent_streams.should eq 0
+          expect_raises(H2::ConnectionStateError, "The peer allows 0 concurrent streams") do
+            client.connection.send_headers(1, C.request)
+          end
+
+          client = Peer.new(role: H2::Role::Client, limits: H2::ConnectionLimits::CLIENT)
+          client.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::MaxConcurrentStreams, 3_u32)]))
+          client.frames
+          {1, 3, 5}.each { |stream_id| client.connection.send_headers(stream_id, C.request, end_stream: true) }
+          client.frames.compact_map(&.as?(H2::HeadersFrame)).map(&.stream_id).should eq [1_u32, 3_u32, 5_u32]
+
+          # The largest value, 2^32-1, sets no practical limit.
+          client = Peer.new(role: H2::Role::Client, limits: H2::ConnectionLimits::CLIENT)
+          client.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::MaxConcurrentStreams, UInt32::MAX)]))
+          client.connection.send_headers(1, C.request, end_stream: true)
+          client.connection.stream_state(1).should eq H2::StreamState::HalfClosedLocal
+        end
+      end
+
+      context "just past the boundary: a 4th stream at 3" do
+        it_satisfies "H2-API-client", "refuses a 4th open stream at 3 until one closes" do
+          client = Peer.new(role: H2::Role::Client, limits: H2::ConnectionLimits::CLIENT)
+          client.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::MaxConcurrentStreams, 3_u32)]))
+          {1, 3, 5}.each { |stream_id| client.connection.send_headers(stream_id, C.request, end_stream: true) }
+          expect_raises(H2::ConnectionStateError, "The peer allows 3 concurrent streams") do
+            client.connection.send_headers(7, C.request)
+          end
+          client.send(client.headers(1, C.response, end_stream: true))
+          client.connection.send_headers(7, C.request, end_stream: true)
+          client.connection.stream_state(7).should eq H2::StreamState::HalfClosedLocal
+        end
+      end
+    end
   end
 end
 
@@ -844,5 +1039,18 @@ describe Mica::HTTP2::Connection do
         {% end %}
       end
     end
+  end
+end
+
+# Lets a spec end a connection with a detail of a length it chooses: no
+# error the peer can cause carries a detail longer than MAX_DEBUG_DATA_BYTES.
+class Mica::HTTP2::Connection
+  # Ends the connection as a connection error with *detail* does, and
+  # returns the events that queues.
+  def end_with_error_for_spec(error_code : ErrorCode, detail : String) : Array(Event)
+    connection_error(error_code, detail)
+    events = @events
+    @events = [] of Event
+    events
   end
 end
