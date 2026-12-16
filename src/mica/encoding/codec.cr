@@ -173,11 +173,11 @@ module Mica::Encoding
 
     # Returns the largest number of UTF-8 bytes decoding *input_size*
     # bytes can produce, in any error mode and any chunking. Callers that
-    # meter output can charge this before converting.
-    #
-    # Raises `ArgumentError` for a negative *input_size*.
-    def max_decoded_size(input_size : Int) : Int64
-      size = checked_input_size(input_size)
+    # meter output can charge this before converting. *input_size* is a
+    # byte count (`Bytes#size.to_u32`); the largest bound, 3 x
+    # `UInt32::MAX` + 3, needs 64 bits.
+    def max_decoded_size(input_size : UInt32) : UInt64
+      size = input_size.to_u64
       case self
       when .utf16?, .utf16_be?, .utf16_le?, .ucs2?, .ucs2_be?, .ucs2_le?
         size // 2 * 3 + 3
@@ -193,11 +193,10 @@ module Mica::Encoding
     # Returns the largest number of bytes encoding *input_size* bytes of
     # UTF-8 can produce. `ErrorMode::Replacement` writes a decimal
     # character reference (`&#65533;`, 8 bytes) for each byte that fails,
-    # which dominates the bound for the legacy encodings.
-    #
-    # Raises `ArgumentError` for a negative *input_size*.
-    def max_encoded_size(input_size : Int, error_mode : ErrorMode = ErrorMode::Fatal) : Int64
-      size = checked_input_size(input_size)
+    # which dominates the bound for the legacy encodings. The largest
+    # bound, 8 x `UInt32::MAX` + 3, needs 64 bits.
+    def max_encoded_size(input_size : UInt32, error_mode : ErrorMode = ErrorMode::Fatal) : UInt64
+      size = input_size.to_u64
       case self
       when .utf8?
         size * 3
@@ -211,13 +210,6 @@ module Mica::Encoding
         # for 4 bytes of input, 8 bytes for 1.
         error_mode.replacement? ? size * 8 + 3 : size * 3 + 3
       end
-    end
-
-    # Returns *input_size* as an `Int64`, refusing a negative size: a meter
-    # charged for one would be charged nothing.
-    private def checked_input_size(input_size : Int) : Int64
-      raise ArgumentError.new("Input size must not be negative: #{input_size}") if input_size < 0
-      input_size.to_i64
     end
   end
 end

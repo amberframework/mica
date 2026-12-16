@@ -28,7 +28,7 @@ end
 
 # Converts *input* into an output buffer of *size* bytes in one call and
 # returns the status and the bytes written.
-private def convert_once(converter : Mica::Encoding::Decoder | Mica::Encoding::Encoder, input : Bytes, size : Int64) : {Mica::Encoding::Status, Bytes}
+private def convert_once(converter : Mica::Encoding::Decoder | Mica::Encoding::Encoder, input : Bytes, size : UInt64) : {Mica::Encoding::Status, Bytes}
   output = Bytes.new(size.to_i32)
   result = converter.convert(input, output, last: true)
   {result.status, output[0, result.written]}
@@ -46,7 +46,7 @@ describe "Mica::Encoding converter output buffer of at least MIN_OUTPUT_BYTES (W
         ErrorMode.values.each do |mode|
           8.times do
             input = random_encoding_bytes(random, 200)
-            _, whole = convert_once(codec.decoder(mode), input, codec.max_decoded_size(input.size) + MIN_OUTPUT)
+            _, whole = convert_once(codec.decoder(mode), input, codec.max_decoded_size(input.size.to_u32) + MIN_OUTPUT)
             convert_in_minimum_buffers(codec.decoder(mode), input).should eq(whole)
           end
         end
@@ -61,7 +61,7 @@ describe "Mica::Encoding converter output buffer of at least MIN_OUTPUT_BYTES (W
           inputs = [ENCODE_STEPS, Bytes[0xFF, 0x61, 0xF4, 0x8F, 0xBF, 0xBF, 0xC0]]
           6.times { inputs << random_encoding_text(random, 40) }
           inputs.each do |input|
-            _, whole = convert_once(codec.encoder(mode), input, codec.max_encoded_size(input.size, mode) + MIN_OUTPUT)
+            _, whole = convert_once(codec.encoder(mode), input, codec.max_encoded_size(input.size.to_u32, mode) + MIN_OUTPUT)
             convert_in_minimum_buffers(codec.encoder(mode), input).should eq(whole)
           end
         end
@@ -75,11 +75,11 @@ describe "Mica::Encoding converter output buffer of at least MIN_OUTPUT_BYTES (W
       Codec.values.each do |codec|
         ErrorMode.values.each do |mode|
           input = random_encoding_bytes(random, 200)
-          status, _ = convert_once(codec.decoder(mode), input, codec.max_decoded_size(input.size) + MIN_OUTPUT)
+          status, _ = convert_once(codec.decoder(mode), input, codec.max_decoded_size(input.size.to_u32) + MIN_OUTPUT)
           status.should_not eq(Mica::Encoding::Status::OutputFull)
           next unless codec.encodes?
           text = random_encoding_text(random, 40)
-          status, _ = convert_once(codec.encoder(mode), text, codec.max_encoded_size(text.size, mode) + MIN_OUTPUT)
+          status, _ = convert_once(codec.encoder(mode), text, codec.max_encoded_size(text.size.to_u32, mode) + MIN_OUTPUT)
           status.should_not eq(Mica::Encoding::Status::OutputFull)
         end
       end
@@ -149,7 +149,7 @@ describe "Mica::Encoding worst-case output growth (WHATWG Encoding 4.1)" do
         utf16 = Codec::UTF16LE.decoder(ErrorMode::Replacement)
         utf16.convert(Bytes[0x00, 0xD8], output, last: false).written.should eq(0)
         input = Bytes.new(size) { |index| index.odd? ? 0xD8_u8 : 0x00_u8 }
-        utf16.convert(input, output, last: true).written.should eq(Codec::UTF16LE.max_decoded_size(size))
+        utf16.convert(input, output, last: true).written.should eq(Codec::UTF16LE.max_decoded_size(size.to_u32))
       end
       Codec::UTF16LE.max_decoded_size(11).should eq(18)
 
@@ -186,26 +186,32 @@ describe "Mica::Encoding worst-case output growth (WHATWG Encoding 4.1)" do
       jis.convert("亜".to_slice, output, last: false)
       jis.convert("a".to_slice, output, last: true).written.should eq(4)
       Codec::ISO2022JP.max_encoded_size(1).should eq(6)
+      # An escape before every character: U+00A5 needs Roman (ESC ( J 5C)
+      # and a backslash needs ASCII again (ESC ( B 5C), 8 bytes for every
+      # 3 bytes of input, within 3n + 3.
+      run = ("\u{A5}\\" * 5).to_slice
+      run.size.should eq(15)
+      escaped = Mica::Encoding.encode(run, Codec::ISO2022JP)
+      escaped.should eq(("\e(J\\\e(B\\" * 5).to_slice)
+      escaped.size.should eq(40)
+      escaped.size.should be <= Codec::ISO2022JP.max_encoded_size(run.size.to_u32)
+      Codec::ISO2022JP.max_encoded_size(15).should eq(48)
     end
 
-    it_satisfies "ENC-OUTPUT-BOUND", "takes the largest Bytes size, Int32::MAX, without overflow" do
-      Codec::UTF8.max_decoded_size(Int32::MAX).should eq(6_442_450_944_i64)
-      Codec::UTF16LE.max_decoded_size(Int32::MAX).should eq(3_221_225_472_i64)
-      Codec::UTF32LE.max_decoded_size(Int32::MAX).should eq(2_147_483_650_i64)
-      Codec::UTF8.max_encoded_size(Int32::MAX).should eq(6_442_450_941_i64)
-      Codec::UTF16.max_encoded_size(Int32::MAX).should eq(4_294_967_296_i64)
-      Codec::UTF32.max_encoded_size(Int32::MAX).should eq(8_589_934_592_i64)
-      Codec::ShiftJIS.max_encoded_size(Int32::MAX, ErrorMode::Replacement).should eq(17_179_869_179_i64)
-    end
-  end
-
-  context "just past the boundary: a negative input size" do
-    it_satisfies "ENC-OUTPUT-BOUND", "raises ArgumentError from max_decoded_size and max_encoded_size for -1" do
-      Codec.values.each do |codec|
-        expect_raises(ArgumentError, "Input size must not be negative: -1") { codec.max_decoded_size(-1) }
-        expect_raises(ArgumentError, "Input size must not be negative: -1") { codec.max_encoded_size(-1, ErrorMode::Replacement) }
-      end
-      expect_raises(ArgumentError, "Input size must not be negative: #{Int64::MIN}") { Codec::UTF8.max_decoded_size(Int64::MIN) }
+    it_satisfies "ENC-OUTPUT-BOUND", "takes the largest input size, UInt32::MAX, without overflow" do
+      # A byte count never goes below 0, so the size is a UInt32 and a
+      # negative size cannot be passed; the bounds need 64 bits.
+      Codec::UTF8.max_decoded_size(UInt32::MAX).should eq(12_884_901_888_u64)
+      Codec::UTF16LE.max_decoded_size(UInt32::MAX).should eq(6_442_450_944_u64)
+      Codec::UTF32LE.max_decoded_size(UInt32::MAX).should eq(4_294_967_298_u64)
+      Codec::UTF8.max_encoded_size(UInt32::MAX).should eq(12_884_901_885_u64)
+      Codec::UTF16.max_encoded_size(UInt32::MAX).should eq(8_589_934_592_u64)
+      Codec::UTF32.max_encoded_size(UInt32::MAX).should eq(17_179_869_184_u64)
+      Codec::ShiftJIS.max_encoded_size(UInt32::MAX, ErrorMode::Fatal).should eq(12_884_901_888_u64)
+      Codec::ShiftJIS.max_encoded_size(UInt32::MAX, ErrorMode::Replacement).should eq(34_359_738_363_u64)
+      # The largest Bytes size, which every caller's input.size.to_u32 is at most.
+      Codec::UTF8.max_decoded_size(Int32::MAX.to_u32).should eq(6_442_450_944_u64)
+      Codec::ShiftJIS.max_encoded_size(Int32::MAX.to_u32, ErrorMode::Replacement).should eq(17_179_869_179_u64)
     end
   end
 end
@@ -219,17 +225,6 @@ describe "Mica::Encoding one-shot size caps (WHATWG Encoding 4.1)" do
   invalid_utf8 = Bytes.new(64, 0xFF_u8)
   view = ->(buffer : Bytes, size : Int32) { Bytes.new(buffer.to_unsafe, size, read_only: true) }
 
-  context "at the boundary: decode with max_decoded_size(n) + 16 = Int32::MAX - 1" do
-    it_satisfies "ENC-ONE-SHOT-CAP", "passes the cap and decodes (UTF-32LE, n = 2,147,483,627)" do
-      size = Int32::MAX - 20
-      (Codec::UTF32LE.max_decoded_size(size) + MIN_OUTPUT).should eq(Int32::MAX - 1)
-      # Past the cap the decoder runs and stops at the first invalid unit.
-      expect_raises(Mica::Encoding::ConversionError, "UTF-32LE: invalid byte sequence at byte 0") do
-        Codec::UTF32LE.decoder(ErrorMode::Fatal).decode(view.call(invalid_utf32, size))
-      end
-    end
-  end
-
   context "just past the boundary: decode with max_decoded_size(n) + 16 = Int32::MAX" do
     it_satisfies "ENC-ONE-SHOT-CAP", "raises ArgumentError for UTF-32LE, UTF-16LE and UTF-8 one byte past their largest n" do
       {
@@ -237,21 +232,11 @@ describe "Mica::Encoding one-shot size caps (WHATWG Encoding 4.1)" do
         {Codec::UTF16LE, 1_431_655_752, invalid_utf32},
         {Codec::UTF8, 715_827_876, invalid_utf8},
       }.each do |codec, size, buffer|
-        (codec.max_decoded_size(size) + MIN_OUTPUT).should eq(Int32::MAX)
-        (codec.max_decoded_size(size - 1) + MIN_OUTPUT).should be <= Int32::MAX - 1
+        (codec.max_decoded_size(size.to_u32) + MIN_OUTPUT).should eq(Int32::MAX)
+        (codec.max_decoded_size((size - 1).to_u32) + MIN_OUTPUT).should be <= Int32::MAX - 1
         expect_raises(ArgumentError, "Input too large to decode into one String") do
           codec.decoder(ErrorMode::Fatal).decode(view.call(buffer, size))
         end
-      end
-    end
-  end
-
-  context "at the boundary: encode with max_encoded_size(n) + 16 = Int32::MAX" do
-    it_satisfies "ENC-ONE-SHOT-CAP", "passes the cap and encodes (UTF-8, n = 715,827,877; allocates a 2 GiB output once)" do
-      size = 715_827_877
-      (Codec::UTF8.max_encoded_size(size) + MIN_OUTPUT).should eq(Int32::MAX)
-      expect_raises(Mica::Encoding::ConversionError, "UTF-8: invalid byte sequence at byte 0") do
-        Codec::UTF8.encoder(ErrorMode::Fatal).encode(view.call(invalid_utf8, size))
       end
     end
   end
@@ -263,12 +248,47 @@ describe "Mica::Encoding one-shot size caps (WHATWG Encoding 4.1)" do
         {Codec::UTF16, ErrorMode::Fatal, 1_073_741_815},
         {Codec::Windows1252, ErrorMode::Replacement, 268_435_454},
       }.each do |codec, mode, size|
-        (codec.max_encoded_size(size, mode) + MIN_OUTPUT).should be > Int32::MAX
-        (codec.max_encoded_size(size - 1, mode) + MIN_OUTPUT).should be <= Int32::MAX
+        (codec.max_encoded_size(size.to_u32, mode) + MIN_OUTPUT).should be > Int32::MAX
+        (codec.max_encoded_size((size - 1).to_u32, mode) + MIN_OUTPUT).should be <= Int32::MAX
         expect_raises(ArgumentError, "Input too large to encode in one call") do
           codec.encoder(mode).encode(view.call(invalid_utf8, size))
         end
       end
     end
+  end
+
+  context "at the boundary: the largest n each one-shot cap passes" do
+    it_satisfies "ENC-ONE-SHOT-CAP", "gives max_decoded_size(n) + 16 = Int32::MAX - 1 and max_encoded_size(n) + 16 = Int32::MAX" do
+      (Codec::UTF32LE.max_decoded_size((Int32::MAX - 20).to_u32) + MIN_OUTPUT).should eq(Int32::MAX - 1)
+      (Codec::UTF8.max_encoded_size(715_827_877) + MIN_OUTPUT).should eq(Int32::MAX)
+    end
+  end
+
+  # The two cases at the caps allocate a 2 GiB String (untouched) and a
+  # 2 GiB Bytes (zero-filled), so they run with MICA_LARGE_SPECS=1, as
+  # spec/deflate/one_shot_limit_spec.cr does; CI's `spec` job sets it.
+  if ENV["MICA_LARGE_SPECS"]? == "1"
+    context "at the boundary: decode with max_decoded_size(n) + 16 = Int32::MAX - 1" do
+      it_satisfies "ENC-ONE-SHOT-CAP", "passes the cap and decodes (UTF-32LE, n = 2,147,483,627)" do
+        size = Int32::MAX - 20
+        (Codec::UTF32LE.max_decoded_size(size.to_u32) + MIN_OUTPUT).should eq(Int32::MAX - 1)
+        # Past the cap the decoder runs and stops at the first invalid unit.
+        expect_raises(Mica::Encoding::ConversionError, "UTF-32LE: invalid byte sequence at byte 0") do
+          Codec::UTF32LE.decoder(ErrorMode::Fatal).decode(view.call(invalid_utf32, size))
+        end
+      end
+    end
+
+    context "at the boundary: encode with max_encoded_size(n) + 16 = Int32::MAX" do
+      it_satisfies "ENC-ONE-SHOT-CAP", "passes the cap and encodes (UTF-8, n = 715,827,877; allocates a 2 GiB output once)" do
+        size = 715_827_877
+        (Codec::UTF8.max_encoded_size(size.to_u32) + MIN_OUTPUT).should eq(Int32::MAX)
+        expect_raises(Mica::Encoding::ConversionError, "UTF-8: invalid byte sequence at byte 0") do
+          Codec::UTF8.encoder(ErrorMode::Fatal).encode(view.call(invalid_utf8, size))
+        end
+      end
+    end
+  else
+    pending "decodes and encodes at the one-shot caps (set MICA_LARGE_SPECS=1)"
   end
 end
