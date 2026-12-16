@@ -34,21 +34,23 @@ ensure
   searcher.try(&.finish)
 end
 
-# The operations the Pike VM takes to find WORK_PATTERN in WORK_HAYSTACK.
-private def work_total(program : Mica::Regex::Program) : Int64
+# The operations the Pike VM takes to find *program* in *haystack*, a
+# match of the whole haystack.
+private def work_total(program : Mica::Regex::Program, haystack : String = WORK_HAYSTACK) : Int64
   unlimited = SearchLimits.custom(work_ceiling: Int64::MAX // 2, work_per_byte: 1_000_000_i64)
-  searcher = Mica::Regex::Searcher.new(program, WORK_HAYSTACK, unlimited, nil, Mica::Regex::Engine::PikeVM, CachePool.new)
-  searcher.find(0, NONE, false).should eq(Slice[0_i64, WORK_HAYSTACK.bytesize.to_i64])
+  searcher = Mica::Regex::Searcher.new(program, haystack, unlimited, nil, Mica::Regex::Engine::PikeVM, CachePool.new)
+  searcher.find(0, NONE, false).should eq(Slice[0_i64, haystack.bytesize.to_i64])
   searcher.meter.operations
 ensure
   searcher.try(&.finish)
 end
 
-private def work_refusal(program : Mica::Regex::Program, limits : SearchLimits, total : Int64) : SearchLimitError
-  allowance = limits.max_work(program.state_count, WORK_HAYSTACK.bytesize.to_i64)
+private def work_refusal(program : Mica::Regex::Program, limits : SearchLimits, total : Int64,
+                         haystack : String = WORK_HAYSTACK) : SearchLimitError
+  allowance = limits.max_work(program.state_count, haystack.bytesize.to_i64)
   allowance.should eq(total - 1)
   error = expect_raises(SearchLimitError, "A search of #{total} operations exceeds max_work (#{total - 1})") do
-    pike_span(program, WORK_HAYSTACK, limits)
+    pike_span(program, haystack, limits)
   end
   error.limit_name.should eq("max_work")
   error.limit_value.should eq(total - 1)
@@ -166,6 +168,17 @@ describe Mica::Regex::Expression do
           limits.max_work(program.state_count, bytes).should eq(total)
           pike_span(program, WORK_HAYSTACK, limits).should eq([0, bytes])
         end
+
+        # On a one-byte haystack the meter's first checkpoint (set from the
+        # base terms, before the haystack's bytes raise the allowance) is
+        # one charge below the full allowance, so the search's last charge
+        # lands exactly on the allowance when the meter first checks it.
+        single = expression("a").program
+        single_total = work_total(single, "a")
+        limits = SearchLimits.custom(work_ceiling: ceiling, work_per_byte: 1_i64, work_per_state: 0_i64,
+          base_work: single_total - 1)
+        limits.max_work(single.state_count, 1_i64).should eq(single_total)
+        pike_span(single, "a", limits).should eq([0, 1])
       end
     end
 
@@ -188,6 +201,12 @@ describe Mica::Regex::Expression do
         work_refusal(program,
           SearchLimits.custom(work_ceiling: ceiling, work_per_byte: 0_i64, work_per_state: 1_i64, base_work: total - states - 1),
           total)
+
+        single = expression("a").program
+        single_total = work_total(single, "a")
+        work_refusal(single,
+          SearchLimits.custom(work_ceiling: ceiling, work_per_byte: 1_i64, work_per_state: 0_i64, base_work: single_total - 2),
+          single_total, "a")
       end
     end
   end
@@ -311,6 +330,21 @@ describe Mica::Regex::CachePool do
         reservation.bytes.should eq(ceiling)
         reservation.release_all
         pool.reserved_bytes.should eq(0)
+
+        # A search whose lazy-DFA cache cannot grow within the ceiling runs
+        # on the Pike VM instead, with the same span. (The pattern is not
+        # one-pass, so its search uses the lazy DFAs.)
+        program = expression("[a-c]*[a-c]d").program
+        roomy = Mica::Regex::Searcher.new(program, "xxabcabd", REQUEST, nil, Mica::Regex::Engine::Auto, CachePool.new)
+        roomy.find(0, NONE, false).try(&.to_a).should eq([2, 8])
+        roomy.dfa_gave_up?.should be_false
+        roomy.finish
+        capped = Mica::Regex::Searcher.new(program, "xxabcabd", REQUEST, nil, Mica::Regex::Engine::Auto,
+          CachePool.new(max_cache_bytes: 1_i64))
+        capped.find(0, NONE, false).try(&.to_a).should eq([2, 8])
+        capped.dfa_gave_up?.should be_true
+        capped.last_path.should eq(Mica::Regex::Searcher::Path::PikeVM)
+        capped.finish
       end
     end
   end
