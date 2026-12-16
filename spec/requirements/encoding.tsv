@@ -17,3 +17,5 @@ ENC-STREAMING	streaming	Output is the same for every split of the input into chu
 ENC-OUTPUT-BOUND	limits	Output never exceeds the encoding's documented worst-case growth
 ENC-NO-ALLOCATION	limits	Converting into a caller's buffers allocates nothing per call beyond the result
 ENC-VECTORS-PINNED	vectors	Every vector file is verified against its pinned sha256 before use, and a mismatch names the file
+ENC-OUTPUT-BUFFER	limits	convert refuses an output buffer smaller than 16 bytes (MIN_OUTPUT_BYTES) and makes progress in one of exactly 16
+ENC-ONE-SHOT-CAP	limits	A one-shot decode or encode refuses input whose worst-case output plus MIN_OUTPUT_BYTES does not fit in one String or Bytes

@@ -185,6 +185,14 @@ The generator mirrors PCRE2's own table builders, and its loose property
 names were checked against PCRE2 10.49's `pcre2_ucptables_inc.h` (518 of
 518 match). Sets are sorted, disjoint range lists.
 
+Mica reads one property name beyond PCRE2's: `\p{Assigned}` (UTS #18 RL1.2),
+every code point whose general category is not `Cn`, so it equals
+`\P{Cn}` and `\P{Assigned}` equals `\p{Cn}`. In Unicode 17.0.0 it runs
+from U+0000 to U+10FFFD and leaves out U+0378, U+10FFFE and U+10FFFF.
+PCRE2 10.49 refuses the name ("unknown property after \P or \p"), so a
+pattern that uses it runs on Mica only; write `\P{Cn}` for a pattern
+that must also compile on PCRE2.
+
 In UCP mode `\d` is `\p{Nd}`, `\s` is PCRE2's `Xsp`, `\w` is `Xwd`
 (`L`, `N`, `Mn`, `Pc`), and the POSIX classes use PCRE2's substitutions
 (`[:alpha:]` is `\p{L}`, `[:graph:]` is PCRE2's `PXgraph`, and so on).

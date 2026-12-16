@@ -51,11 +51,11 @@ describe "Mica::Encoding streaming" do
         ROUNDS.times do
           input = random_encoding_bytes(random, 256)
           output, _ = convert_in_chunks(codec.decoder(mode), input, random, 64)
-          output.size.should be <= codec.max_decoded_size(input.size)
+          output.size.should be <= codec.max_decoded_size(input.size.to_u32)
           next unless codec.encodes?
           text = random_encoding_text(random, 64)
           encoded, _ = convert_in_chunks(codec.encoder(mode), text, random, 64)
-          encoded.size.should be <= codec.max_encoded_size(text.size, mode)
+          encoded.size.should be <= codec.max_encoded_size(text.size.to_u32, mode)
         end
       end
     end

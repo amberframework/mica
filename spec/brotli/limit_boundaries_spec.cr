@@ -81,6 +81,20 @@ private def letters(count : Int) : Bytes
   Bytes.new(count, 'a'.ord.to_u8)
 end
 
+# Expects `Mica::WorkBudgetExceededError` one-shot and through the Reader,
+# with *allowance*, *charged* operations and the input's end as its
+# position (the last operation is charged there).
+private def expect_work_refused(input : Bytes, limits : Limits, allowance : Int64, charged : Int64) : Nil
+  error = expect_raises(Mica::WorkBudgetExceededError) { Mica::Brotli.decode(input, limits: limits, timeout: nil) }
+  streamed = read_through(input, limits)[1]
+  streamed.should be_a(Mica::WorkBudgetExceededError)
+  {error, streamed.as(Mica::WorkBudgetExceededError)}.each do |refusal|
+    refusal.allowance.should eq(allowance)
+    refusal.operations.should eq(charged)
+    refusal.position.byte_offset.should eq(input.size)
+  end
+end
+
 # Far above every ratio these specs reach, so only the limit under test
 # decides the outcome.
 private UNBOUNDED_RATIO = 1_000_000_000_i64
@@ -205,6 +219,88 @@ describe "Mica::Brotli decode limit boundaries" do
       ten = Limits.custom(max_metadata_bytes: 10)
       expect_accepted(metadata_stream(5, 5), ten, Bytes.empty)
       expect_refused(metadata_stream(5, 6), ten, "max_metadata_bytes", "Metadata exceeds max_metadata_bytes (10)")
+    end
+  end
+
+  # #102: allowance = min(base_work + work_per_unit * units, work_ceiling).
+  # A repeat stream of 2 metablocks of 100,000 bytes charges one operation
+  # per output byte plus the table entries of its 6 single-symbol prefix
+  # codes (256 root entries each): 200,000 + 2 * 3 * 256 = 201,536. Its last
+  # operation is charged at the end of its input, so a refusal names that
+  # byte.
+  describe "work budget" do
+    work_stream = BrotliStreams.repeat_bomb(2, 100_000)
+    work_charged = 201_536_i64
+
+    context "at the boundary: no work at all, and exactly the operations charged" do
+      it_satisfies "BROTLI-LIMIT-work", "accepts 0 for work_per_unit, base_work and work_ceiling, and a nil work_ceiling" do
+        zero = Limits.custom(work_per_unit: 0_i64, base_work: 0_i64, work_ceiling: 0_i64)
+        zero.work_per_unit.should eq(0)
+        zero.base_work.should eq(0)
+        zero.work_ceiling.should eq(0)
+        Limits.custom(work_ceiling: nil).work_ceiling.should be_nil
+      end
+
+      it_satisfies "BROTLI-LIMIT-work", "decodes the empty stream with no work allowed at all" do
+        expect_accepted(empty_stream, Limits.custom(work_per_unit: 0_i64, base_work: 0_i64, work_ceiling: nil), Bytes.empty)
+      end
+
+      it_satisfies "BROTLI-LIMIT-work", "allows base_work and work_ceiling of exactly the operations a stream charges" do
+        expect_accepted(work_stream, Limits.custom(max_ratio: UNBOUNDED_RATIO, work_per_unit: 0_i64, base_work: work_charged),
+          letters(200_000))
+        expect_accepted(work_stream, Limits.custom(max_ratio: UNBOUNDED_RATIO, base_work: Int64::MAX, work_ceiling: work_charged),
+          letters(200_000))
+      end
+    end
+
+    context "just past the boundary: -1, and one operation fewer than charged" do
+      it_satisfies "BROTLI-LIMIT-work", "refuses -1 for work_per_unit, base_work and work_ceiling" do
+        expect_constructor_error("work_per_unit must not be negative") { Limits.custom(work_per_unit: -1_i64) }
+        expect_constructor_error("base_work must not be negative") { Limits.custom(base_work: -1_i64) }
+        expect_constructor_error("work_ceiling must not be negative") { Limits.custom(work_ceiling: -1_i64) }
+      end
+
+      it_satisfies "BROTLI-LIMIT-work", "refuses base_work and work_ceiling one operation short, at the input's last byte" do
+        expect_work_refused(work_stream, Limits.custom(max_ratio: UNBOUNDED_RATIO, work_per_unit: 0_i64, base_work: work_charged - 1),
+          work_charged - 1, work_charged)
+        expect_work_refused(work_stream, Limits.custom(max_ratio: UNBOUNDED_RATIO, base_work: Int64::MAX, work_ceiling: work_charged - 1),
+          work_charged - 1, work_charged)
+      end
+    end
+  end
+
+  # #87: `timeout:` is nil or a span; the deadline is checked at least
+  # every `Decoder::RUN_BYTES` (65,536) bytes of output.
+  describe "deadline" do
+    # 4 metablocks of 16 MiB of 'a': 64 MiB from about 50 bytes.
+    deadline_stream = BrotliStreams.repeat_bomb(4, 16_777_216)
+    deadline_limits = Limits.custom(max_output_bytes: 67_108_864_i64, max_ratio: UNBOUNDED_RATIO)
+
+    context "at the boundary: no timeout, and a timeout the decode fits in" do
+      it_satisfies "BROTLI-LIMIT-work", "decodes 64 MiB with no timeout and with a 10-second timeout" do
+        {nil, 10.seconds}.each do |timeout|
+          Mica::Brotli.decode(deadline_stream, limits: deadline_limits, timeout: timeout).size.should eq(67_108_864)
+        end
+      end
+    end
+
+    context "just past the boundary: a timeout of 0 seconds and of 1 nanosecond" do
+      it_satisfies "BROTLI-LIMIT-work", "stops within one run of output, one-shot and through the Reader" do
+        {0.seconds, 1.nanosecond}.each do |timeout|
+          expect_raises(Mica::DeadlineExceededError) do
+            Mica::Brotli.decode(deadline_stream, limits: deadline_limits, timeout: timeout)
+          end
+          reader = Mica::Brotli::Reader.new(IO::Memory.new(deadline_stream, false), limits: deadline_limits, timeout: timeout)
+          buffer = Bytes.new(65_536)
+          handed = 0_i64
+          expect_raises(Mica::DeadlineExceededError) do
+            while (count = reader.read(buffer)) > 0
+              handed += count
+            end
+          end
+          handed.should be <= 65_536
+        end
+      end
     end
   end
 end

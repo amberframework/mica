@@ -13,6 +13,11 @@ BROTLI-7932-9.2-metadata	RFC 7932 9.2	Metadata metablocks are skipped and produc
 BROTLI-7932-9.2-exuberant-nibble	RFC 7932 9.2	A metablock length of 5 or 6 nibbles whose last nibble is zero, or a metadata length whose last byte is zero, is rejected
 BROTLI-7932-9.2-padding	RFC 7932 9.2	Padding bits before uncompressed and metadata contents and after the last metablock must be zero
 BROTLI-7932-3.4-simple-duplicate	RFC 7932 3.4	A simple prefix code that lists a symbol twice or a symbol outside the alphabet is rejected
+BROTLI-7932-3.5-complex-code	RFC 7932 3.5	Complex prefix codes: code length code lengths 0 to 5, code lengths 1 to 15, repeat codes 16 and 17 that stay inside the alphabet, and both codes complete
+BROTLI-7932-6-block-count	RFC 7932 6	Block counts come from the 26 block count codes (1 to 16,793,840); a code outside the alphabet is rejected
+BROTLI-7932-6-block-types	RFC 7932 6	NBLTYPES 1 to 256 per category and block type codes below NBLTYPES + 2 select the block type
+BROTLI-7932-7.3-context-map	RFC 7932 7.3	Context maps: NTREES 1 to 256, RLEMAX 0 to 16, zero runs that end inside the map, symbols below NTREES + RLEMAX, inverse move-to-front
+BROTLI-7932-4-distance-params	RFC 7932 4	NPOSTFIX 0 to 3 and NDIRECT 0 to 15 << NPOSTFIX set the distance alphabet (at most 520 symbols) and each code's distance
 BROTLI-7932-9.3-command-length	RFC 7932 9.3	Inserts, copies and dictionary words that run past their metablock are rejected
 BROTLI-7932-4-distance-copy	RFC 7932 4	Back references copy from the window, overlapping copies included
 BROTLI-7932-4-short-distance	RFC 7932 4	Short distance codes that give a distance below 1 are rejected
