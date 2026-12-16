@@ -242,16 +242,30 @@ describe "Mica::Regex and the collector's heap" do
 
   describe "the one-pass DFA" do
     it "keeps its tables outside the collector's heap" do
-      before = Mica::Regex::OffHeap.allocated_bytes
-      program = Mica::Regex::Syntax.compile("\\$\\d+", dialect: :crystal, compile_limits: LIMITS)
-      plan = program.plan
-      heap_before = GC.stats.total_bytes
-      one_pass = plan.one_pass
-      heap_after = GC.stats.total_bytes
-      one_pass.should_not be_nil
+      # GC.stats.total_bytes charges thread-local free-list refills a whole
+      # batch at a time, so the attempt whose small allocation trips a
+      # refill reads the batch, not what the DFA asked for: 1,184 and
+      # 2,560 bytes on Linux CI (#265). A refill comes at most once in
+      # several builds, so the DFA is built three times, each after
+      # pending finalizers run and from a fresh program (a plan keeps the
+      # DFA it built): its cells on the collector's heap show in every
+      # attempt, a refill batch in at most one.
+      list_of_measurements = Array(Tuple(UInt64, Int64)).new(3) do
+        GC.collect
+        program = Mica::Regex::Syntax.compile("\\$\\d+", dialect: :crystal, compile_limits: LIMITS)
+        plan = program.plan
+        off_heap_before = Mica::Regex::OffHeap.allocated_bytes
+        heap_before = GC.stats.total_bytes
+        one_pass = plan.one_pass
+        heap_after = GC.stats.total_bytes
+        off_heap_after = Mica::Regex::OffHeap.allocated_bytes
+        one_pass.should_not be_nil
+        {heap_after - heap_before, off_heap_after - off_heap_before}
+      end
+      heap_growth, off_heap_growth = list_of_measurements.min_by { |heap, _| heap }
       # The DFA object alone: its cells are tens of kilobytes outside.
-      (heap_after - heap_before).should be < 1024
-      (Mica::Regex::OffHeap.allocated_bytes - before).should be > 8 * 1024
+      heap_growth.should be < 1024, "heap and off-heap growth per attempt: #{list_of_measurements}"
+      off_heap_growth.should be > 8 * 1024, "heap and off-heap growth per attempt: #{list_of_measurements}"
     end
 
     it "answers nil for a program that is not one-pass and keeps nothing" do
