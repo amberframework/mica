@@ -385,7 +385,8 @@ end
 # raises once a block would end past it. Level 0 stores N bytes in blocks
 # of 65,535 with a 5-byte header each (RFC 1951 3.2.4), N + 5 * ceil(N /
 # 65,535) bytes of raw DEFLATE, so 2,147,319,801 bytes of input (32,766
-# blocks) give exactly Int32::MAX - 16 bytes. Each case holds about 5 GB,
+# blocks) give exactly Int32::MAX - 16 bytes. (Before #115's spec, an
+# output past 1 GiB raised OverflowError in `BlockWriter#result`.) Each case holds about 5 GB,
 # so they run with MICA_LARGE_SPECS=1, as CI's `spec` job sets.
 private LARGEST_STORED_INPUT = 2_147_319_801
 
@@ -393,6 +394,8 @@ describe "Mica::Deflate encoders, one-shot output ceiling (RFC 1951 2)" do
   if ENV["MICA_LARGE_SPECS"]? == "1"
     context "at the boundary: output of Int32::MAX - 16 bytes" do
       it_satisfies "DEFLATE-ENC-1951-3.2.4-stored", "encodes 2,147,319,801 bytes at level 0 in one call" do
+        # Hand back the previous large example's buffers before taking 5 GB more.
+        GC.collect
         output = Mica::Deflate.encode(Bytes.new(LARGEST_STORED_INPUT), level: 0)
         output.size.should eq(Int32::MAX - 16)
         output[0, 5].should eq(Bytes[0x00, 0xFF, 0xFF, 0x00, 0x00])
@@ -403,6 +406,7 @@ describe "Mica::Deflate encoders, one-shot output ceiling (RFC 1951 2)" do
 
     context "just past the boundary: output of Int32::MAX - 15 bytes" do
       it_satisfies "DEFLATE-ENC-1951-3.2.4-stored", "refuses one byte more of input with ArgumentError, and the Writer streams it" do
+        GC.collect
         input = Bytes.new(LARGEST_STORED_INPUT + 1)
         expect_raises(ArgumentError, "The compressed output passes 2 GiB") { Mica::Deflate.encode(input, level: 0) }
 

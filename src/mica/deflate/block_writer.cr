@@ -388,9 +388,10 @@ module Mica::Deflate
     end
 
     # The bytes written so far, for a writer without a sink. The slice
-    # shares the output buffer unless less than half of it is used.
+    # shares the output buffer unless less than half of it is used. The
+    # doubling is in Int64, so an output past 1 GiB does not overflow.
     def result : Bytes
-      return @buffer[0, @position] if @position * 2 >= @buffer.size
+      return @buffer[0, @position] if @position.to_i64 * 2 >= @buffer.size
       exact = Bytes.new(GC.malloc_atomic(@position).as(UInt8*), @position)
       exact.copy_from(@buffer.to_unsafe, @position)
       exact
