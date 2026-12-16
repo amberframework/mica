@@ -268,11 +268,18 @@ describe Mica::Decimal128 do
         end
       end
       run.call(10)
-      before = GC.stats.total_bytes
-      run.call(10_000)
-      # The runtime itself allocates a few KiB a second in the background;
-      # one allocation per operation would be over 1.7 MB here.
-      (GC.stats.total_bytes - before).should be < 4096
+      # The runtime itself allocates a few KiB a second in the background,
+      # and GC.stats charges a free-list refill a batch at a time (#235,
+      # #265). Pending finalizers run first and the least of five windows
+      # is taken: one allocation per operation would be over 1.7 MB in
+      # every window, a one-off lands in at most one.
+      list_of_growth = Array(UInt64).new(5) do
+        GC.collect
+        before = GC.stats.total_bytes
+        run.call(10_000)
+        GC.stats.total_bytes - before
+      end
+      list_of_growth.min.should be < 4096, "growth per window: #{list_of_growth}"
       sink.zero?.should be_false
     end
   end
