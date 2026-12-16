@@ -3,6 +3,7 @@ require "./connection_support"
 private alias H2 = Mica::HTTP2
 private alias C = ConnectionSpec
 private alias Peer = ConnectionSpec::Peer
+private alias S = HTTP2Spec
 
 private def limits(**options) : H2::ConnectionLimits
   H2::ConnectionLimits.custom(**options)
@@ -599,6 +600,91 @@ describe Mica::HTTP2::Connection do
       peer.send(H2::WindowUpdateFrame.new(3_u32, (H2::MAX_WINDOW_SIZE - 20).to_u32))
       C.answer(peer, H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::InitialWindowSize, 100_u32)]))
         .should eq "connection FlowControlError"
+    end
+
+    describe "WINDOW_UPDATE increment and the 2^31-1 window ceiling (RFC 9113 6.9, 6.9.1)" do
+      context "at the boundary: increment 1, and a window raised to exactly 2^31-1" do
+        it_satisfies "H2-9113-6.9.1-overflow", "accepts increment 1 and a window that reaches exactly 2^31-1" do
+          peer = Peer.new
+          connection = peer.connection
+          peer.request(1)
+          peer.send(H2::WindowUpdateFrame.new(0_u32, 1_u32)).should eq [H2::WindowUpdated.new(0, 1)] of H2::Event
+          connection.connection_send_window.should eq 65_536
+          connection.send_headers(1, C.response, end_stream: false)
+          peer.send(H2::WindowUpdateFrame.new(1_u32, 1_u32)).should eq [H2::WindowUpdated.new(1, 1)] of H2::Event
+          connection.stream_send_window(1).should eq 65_536
+
+          increment = (H2::MAX_WINDOW_SIZE - 65_536).to_u32
+          peer.send(H2::WindowUpdateFrame.new(0_u32, increment), H2::WindowUpdateFrame.new(1_u32, increment))
+            .should eq [H2::WindowUpdated.new(0, increment.to_i32), H2::WindowUpdated.new(1, increment.to_i32)] of H2::Event
+          connection.connection_send_window.should eq 2_147_483_647
+          connection.stream_send_window(1).should eq 2_147_483_647
+          list_of_frames = peer.frames
+          C.resets(list_of_frames).should be_empty
+          C.goaway(list_of_frames).should be_nil
+        end
+      end
+
+      context "just past the boundary: increment 0, and one byte past 2^31-1" do
+        it_satisfies "H2-9113-6.9.1-overflow", "answers increment 0 with PROTOCOL_ERROR and one byte over 2^31-1 with FLOW_CONTROL_ERROR" do
+          peer = Peer.new
+          peer.request(1)
+          C.answer_bytes(peer, S.raw(8, 0, 1_u32, S.u32(0))).should eq "stream 1 ProtocolError"
+          peer = Peer.new
+          C.answer_bytes(peer, S.raw(8, 0, 0_u32, S.u32(0))).should eq "connection ProtocolError"
+          C.of_type(peer.list_of_events, H2::ConnectionTerminated).last.error_code.should eq H2::ErrorCode::ProtocolError
+
+          # The connection window at 2^31-1, then one byte more.
+          peer = Peer.new
+          peer.send(H2::WindowUpdateFrame.new(0_u32, (H2::MAX_WINDOW_SIZE - 65_535).to_u32))
+          peer.connection.connection_send_window.should eq 2_147_483_647
+          C.answer(peer, H2::WindowUpdateFrame.new(0_u32, 1_u32)).should eq "connection FlowControlError"
+          event = peer.list_of_events.last.as(H2::ConnectionTerminated)
+          event.error_code.should eq H2::ErrorCode::FlowControlError
+          String.new(event.additional_data).should eq "WINDOW_UPDATE takes the connection window over 2^31-1"
+
+          # A stream window at 2^31-1, then one byte more.
+          peer = Peer.new
+          peer.request(1)
+          peer.send(H2::WindowUpdateFrame.new(1_u32, (H2::MAX_WINDOW_SIZE - 65_535).to_u32))
+          peer.connection.stream_send_window(1).should eq 2_147_483_647
+          C.answer(peer, H2::WindowUpdateFrame.new(1_u32, 1_u32)).should eq "stream 1 FlowControlError"
+          peer.connection.closed?.should be_false
+        end
+      end
+    end
+
+    describe "SETTINGS_INITIAL_WINDOW_SIZE and the open-stream window ceiling (RFC 9113 6.9.2)" do
+      context "at the boundary: 0, and a change that takes an open stream to exactly 2^31-1" do
+        it_satisfies "H2-9113-6.9.2-initial", "moves an open stream to 0 and to exactly 2^31-1" do
+          peer = Peer.new
+          connection = peer.connection
+          peer.request(1)
+          connection.send_headers(1, C.response, end_stream: false)
+          peer.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::InitialWindowSize, 0_u32)]))
+          connection.stream_send_window(1).should eq 0
+          connection.send_data(1, "hello".to_slice).should eq 0
+
+          peer.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::InitialWindowSize, H2::MAX_WINDOW_SIZE.to_u32)]))
+          connection.stream_send_window(1).should eq 2_147_483_647
+          connection.closed?.should be_false
+          C.goaway(peer.frames).should be_nil
+        end
+      end
+
+      context "just past the boundary: a change that takes an open stream to 2^31" do
+        it_satisfies "H2-9113-6.9.2-initial", "answers a change that takes an open stream to 2^31 with FLOW_CONTROL_ERROR" do
+          peer = Peer.new
+          peer.request(1)
+          peer.send(H2::WindowUpdateFrame.new(1_u32, 1_u32))
+          peer.connection.stream_send_window(1).should eq 65_536
+          C.answer(peer, H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::InitialWindowSize, H2::MAX_WINDOW_SIZE.to_u32)]))
+            .should eq "connection FlowControlError"
+          event = peer.list_of_events.last.as(H2::ConnectionTerminated)
+          event.error_code.should eq H2::ErrorCode::FlowControlError
+          String.new(event.additional_data).should eq "SETTINGS_INITIAL_WINDOW_SIZE of 2147483647 takes stream 1's window over 2^31-1"
+        end
+      end
     end
   end
 

@@ -58,12 +58,18 @@ body:
   - type: textarea
     id: expected
     attributes:
-      label: What you expected
-      description: What the standard says, or what PCRE2, zlib or libxml2 returns for the same input.
+      label: What you expected, as a check
+      description: A command or a short spec someone can run, and the result it should give. Say what the standard says, or what PCRE2, zlib or libxml2 returns for the same input.
+      placeholder: |
+        crystal-alpha run repro.cr
+        Expected: prints `["2024", "01"]` (PCRE2 2.45 gives the same)
     validations:
       required: true
   - type: textarea
     id: output
     attributes:
       label: Output or error
+      description: What the same command printed, in full.
       render: shell
+    validations:
+      required: true
