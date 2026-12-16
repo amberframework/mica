@@ -748,10 +748,18 @@ module Mica::HTTP2
       end
     end
 
-    # Returns the id a client's next request takes.
+    # Returns the id a client's next request takes. Raises
+    # `ConnectionStateError` once the largest stream id, 2^31-1, is used:
+    # stream ids are never reused (RFC 9113 section 5.1.1), so the next
+    # request needs a new connection.
     def next_stream_id : Int32
       parity = @role.client? ? 1 : 2
-      @highest_local_stream_id == 0 ? parity : @highest_local_stream_id + 2
+      return parity if @highest_local_stream_id == 0
+      if @highest_local_stream_id > MAX_STREAM_ID.to_i32 - 2
+        raise ConnectionStateError.new("No stream id is left after stream #{@highest_local_stream_id}; " \
+                                       "open a new connection")
+      end
+      @highest_local_stream_id + 2
     end
 
     # Returns the peer's remaining connection-level credit for DATA it

@@ -246,6 +246,95 @@ describe "Mica::HTTP2 abuse limits (RFC 9113 10.5)" do
     end
   end
 
+  describe "ConnectionLimits#connection_window_size (RFC 9113 6.9.1)" do
+    context "at the boundary: 65,535 and 2^31-1" do
+      it_satisfies "H2-9113-6.9-flow-data", "raises the window by nothing at 65,535 and to 2^31-1 at 2^31-1, and takes a full window" do
+        peer = Peer.new(limits: limits(connection_window_size: 65_535), handshake: false)
+        peer.send_bytes(H2::PREFACE)
+        peer.frames.map(&.class).should eq [H2::SettingsFrame]
+        peer.connection.connection_receive_window.should eq 65_535
+
+        peer = Peer.new(limits: limits(connection_window_size: Int32::MAX), handshake: false)
+        peer.send_bytes(H2::PREFACE)
+        peer.frames.select(H2::WindowUpdateFrame).should eq [H2::WindowUpdateFrame.new(0_u32, 2_147_418_112_u32)]
+        peer.connection.connection_receive_window.should eq 2_147_483_647
+
+        # A window of 65,535 takes 65,535 DATA bytes.
+        peer = Peer.new(limits: limits(connection_window_size: 65_535))
+        peer.request(1, end_stream: false)
+        3.times { peer.send(H2::DataFrame.new(1_u32, Bytes.new(16_384))) }
+        peer.send(H2::DataFrame.new(1_u32, Bytes.new(16_383)))
+        peer.connection.connection_receive_window.should eq 0
+        expect_alive(peer)
+      end
+    end
+
+    context "just past the boundary: one byte over a full window, and 65,534" do
+      it_satisfies "H2-9113-6.9-flow-data", "ends the connection at one byte over the window, and refuses a window of 65,534" do
+        peer = Peer.new(limits: limits(connection_window_size: 65_535))
+        peer.request(1, end_stream: false)
+        peer.request(3, end_stream: false)
+        3.times { peer.send(H2::DataFrame.new(1_u32, Bytes.new(16_384))) }
+        peer.send(H2::DataFrame.new(1_u32, Bytes.new(16_383)))
+        peer.frames
+        peer.send(H2::DataFrame.new(3_u32, Bytes.new(1)))
+        expect_connection_error(peer, H2::ErrorCode::FlowControlError, /\ADATA of 1 bytes is over the connection window \(0\)\z/)
+
+        limits(connection_window_size: 65_535).connection_window_size.should eq 65_535
+        limits(connection_window_size: Int32::MAX).connection_window_size.should eq Int32::MAX
+        expect_raises(ArgumentError, "connection_window_size must be at least 65535") do
+          limits(connection_window_size: 65_534)
+        end
+      end
+    end
+  end
+
+  describe "ConnectionLimits#initial_window_size (RFC 9113 6.9.2)" do
+    context "at the boundary: 0, and a full window of 65,535" do
+      it_satisfies "H2-9113-6.9-flow-data", "takes an empty DATA frame at 0 and 65,535 bytes at 65,535" do
+        peer = Peer.new(limits: limits(initial_window_size: 0))
+        peer.request(1, end_stream: false)
+        C.names(peer.send(H2::DataFrame.new(1_u32, Bytes.empty))).should eq ["DataReceived"]
+        peer.connection.stream_receive_window(1).should eq 0
+        C.resets(peer.frames).should be_empty
+
+        peer = Peer.new(limits: limits(initial_window_size: 65_535))
+        peer.request(1, end_stream: false)
+        3.times { peer.send(H2::DataFrame.new(1_u32, Bytes.new(16_384))) }
+        peer.send(H2::DataFrame.new(1_u32, Bytes.new(16_383)))
+        peer.connection.stream_receive_window(1).should eq 0
+        C.resets(peer.frames).should be_empty
+
+        # The largest value is advertised as it is.
+        peer = Peer.new(limits: limits(initial_window_size: Int32::MAX), handshake: false)
+        peer.send_bytes(H2::PREFACE)
+        peer.frames.first.as(H2::SettingsFrame).list_of_settings
+          .should contain(H2::Setting.new(H2::SettingId::InitialWindowSize, 2_147_483_647_u32))
+      end
+    end
+
+    context "just past the boundary: one DATA byte over each window, and -1" do
+      it_satisfies "H2-9113-6.9-flow-data", "resets the stream with FLOW_CONTROL_ERROR at one byte over, and refuses -1" do
+        peer = Peer.new(limits: limits(initial_window_size: 0))
+        peer.request(1, end_stream: false)
+        C.answer(peer, H2::DataFrame.new(1_u32, Bytes.new(1))).should eq "stream 1 FlowControlError"
+        expect_alive(peer)
+
+        peer = Peer.new(limits: limits(initial_window_size: 65_535))
+        peer.request(1, end_stream: false)
+        3.times { peer.send(H2::DataFrame.new(1_u32, Bytes.new(16_384))) }
+        peer.send(H2::DataFrame.new(1_u32, Bytes.new(16_383)))
+        peer.frames
+        C.answer(peer, H2::DataFrame.new(1_u32, Bytes.new(1))).should eq "stream 1 FlowControlError"
+        expect_alive(peer)
+
+        limits(initial_window_size: 0).initial_window_size.should eq 0
+        limits(initial_window_size: Int32::MAX).initial_window_size.should eq Int32::MAX
+        expect_raises(ArgumentError, "initial_window_size must not be negative") { limits(initial_window_size: -1) }
+      end
+    end
+  end
+
   describe "ConnectionLimits#abuse_window" do
     it_satisfies "H2-ATTACK-rapid-reset", "keeps one window until abuse_window of tick time has passed, and starts a new one at it" do
       window_limits = limits(max_control_frames_per_window: 2, abuse_window: 10.seconds)
