@@ -16,12 +16,15 @@
 # - Boolean properties named in PropList.txt, DerivedCoreProperties.txt and
 #   emoji/emoji-data.txt (except Other_* and Hyphen), plus ASCII and
 #   Bidi_Mirrored (from BidiMirroring.txt);
-# - case-insensitive orbits from the C and S lines of CaseFolding.txt.
+# - case-insensitive orbits from the C and S lines of CaseFolding.txt;
+# - one name PCRE2 does not have (`MICA_ONLY_NAMES`): `Assigned`, every code
+#   point whose general category is not Cn, which UTS #18 RL1.2 lists among
+#   the Level 1 properties.
 #
 # When the pinned PCRE2 archive has been unpacked by
 # conformance/regex/pcre2/convert_testdata.rb, the loose-name table is
-# compared with PCRE2's src/pcre2_ucptables_inc.h and any difference stops
-# the script.
+# compared with PCRE2's src/pcre2_ucptables_inc.h and any difference other
+# than `MICA_ONLY_NAMES` stops the script.
 require "json"
 require "digest"
 require "fileutils"
@@ -35,6 +38,8 @@ UCD = File.join(CACHE, "ucd-#{MANIFEST.fetch("version")}")
 OUTPUT = File.join(ROOT, "src", "mica", "regex", "unicode", "tables.cr")
 PCRE2_TABLE = File.join(CACHE, "pcre2-10.49", "src", "pcre2_ucptables_inc.h")
 MAX = 0x110000
+# Loose names Mica reads beyond PCRE2 10.49's (docs/regex.md "Unicode").
+MICA_ONLY_NAMES = %w[assigned].freeze
 
 def fetch_ucd
   FileUtils.mkdir_p(CACHE)
@@ -267,6 +272,8 @@ add_set.call("pxprint", ranges_where do |code_point|
 end)
 add_set.call("pxpunct", ranges_where { |code_point| category[code_point][0] == "P" || (code_point < 128 && category[code_point][0] == "S") })
 add_set.call("pxxdigit", [[0x30, 0x39], [0x41, 0x46], [0x61, 0x66], [0xff10, 0xff19], [0xff21, 0xff26], [0xff41, 0xff46]])
+# UTS #18 RL1.2 Assigned: every code point whose general category is not Cn.
+add_set.call("assigned", ranges_where { |code_point| category[code_point] != "Cn" })
 
 # ---- Loose names, as GenerateUcpTables.py builds them ------------------------
 names = {}
@@ -298,13 +305,14 @@ add_name.call("xps", %w[Space xsp xsp])
 add_name.call("xsp", %w[Space xsp xsp])
 add_name.call("xuc", %w[UniversalName xuc xuc])
 add_name.call("xwd", %w[Word xwd xwd])
+add_name.call("assigned", %w[Boolean assigned assigned])
 
 if File.exist?(PCRE2_TABLE)
   pcre2_names = File.read(PCRE2_TABLE).scan(/^#define STRING_(\S+)0 /).flatten.map { |name| name.sub("_AMPERSAND", "&") }
   missing = pcre2_names - names.keys
-  extra = names.keys - pcre2_names
+  extra = names.keys - pcre2_names - MICA_ONLY_NAMES
   abort("loose names differ from PCRE2: missing #{missing.inspect}, extra #{extra.inspect}") unless missing.empty? && extra.empty?
-  puts "loose names match PCRE2 10.49 (#{pcre2_names.size})"
+  puts "loose names match PCRE2 10.49 (#{pcre2_names.size}), plus #{MICA_ONLY_NAMES.size} of Mica's own"
 else
   puts "PCRE2 table not unpacked; skipped the name cross-check"
 end
@@ -404,7 +412,7 @@ File.open(OUTPUT, "w") do |io|
   io << "    SET_COUNT = #{list_of_sets.size}\n\n"
   set_ids.each do |key, id|
     constant = "SET_" + key.upcase.gsub(/[^A-Z0-9]+/, "_")
-    io << "    #{constant} = #{id}\n" if key =~ /\A(gc|gcg|lamp|any|xan|xsp|xwd|xuc|hspace|vspace|px|bool:(ASCII|White_Space)\z)/
+    io << "    #{constant} = #{id}\n" if key =~ /\A(gc|gcg|lamp|any|xan|xsp|xwd|xuc|hspace|vspace|px|assigned|bool:(ASCII|White_Space)\z)/
   end
   io << "\n    # One bit per code point below U+10000, set for the UCP word set\n"
   io << "    # (`SET_XWD`): bit `c & 63` of word `c >> 6`.\n"
