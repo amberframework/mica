@@ -33,6 +33,22 @@ jobs:
       - name: Test the check
         run: ruby scripts/version_references_test.rb
 
+  rfc-map-citations:
+    # Every source citation in docs/rfc-map.md names a file and a method,
+    # type or constant that still exists (#274). It takes seconds, so it
+    # runs on every pull request, which covers each one that touches src/
+    # or docs/rfc-map.md.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check the rfc-map citations and test the check
+        run: >-
+          docker run --rm --network none --volume "$PWD:/repo:ro" --workdir /repo
+          ruby:3.3.10-slim-bookworm@sha256:5e91410f3dd304de860361dbb7f1eb0347b9675dc4e21036c1d36a309da25b82
+          sh -c 'ruby scripts/check_rfc_map_citations.rb && ruby scripts/check_rfc_map_citations_test.rb'
+
   spec:
     runs-on: ubuntu-24.04
     steps:
