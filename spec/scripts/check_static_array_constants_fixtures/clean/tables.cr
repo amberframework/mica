@@ -51,4 +51,10 @@ module InPlace
     table[0] = 1_u32
     Slice.new(table.to_unsafe, table.size, read_only: true)
   end
+
+  # A real comment marker after a string that holds a `#` still counts.
+  TAGGED = {StaticArray(UInt32, 2048).new(0_u32), "#"} # mica: static array by value
+
+  # A tuple of small StaticArrays stays under the limit.
+  SMALL_PAIR = {StaticArray(UInt32, 100).new(0_u32), StaticArray(UInt32, 100).new(0_u32)}
 end
