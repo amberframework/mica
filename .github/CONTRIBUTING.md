@@ -41,7 +41,7 @@ Every pull request is reviewed by a fresh reviewer who did not write it, whoever
 - Something listed under "What done looks like" on the issue that the change does not do.
 - A claim in the description that the diff contradicts.
 - Work that can get stuck with no recovery: a job, fiber or connection that can stop without reaching success or a visible failure.
-- A change to a public method, setting or default with no upgrade note.
+- A change to a public method, setting or default with no upgrade note. Mica applies this rule now, stricter than Amber's process (where it is advisory for a release): apps take Mica's limits and defaults as they ship, so a silent change to one moves every app's behavior. A public default is any value a caller gets without passing it: a constant, a preset such as `DecodeLimits::REQUEST_BODY`, or a parameter's default. An upgrade note is a sentence naming the old and the new behavior, under **API changes and upgrade notes** in the description or in `CHANGELOG.md`.
 - A missing boundary test: for each new or changed behavior, specs for the smallest valid value, the largest valid value and one step outside each, with the specific error asserted.
 - A deleted, skipped or loosened spec without a reason and a same-layer replacement.
 - An unpinned dependency, or a CI action not pinned to a full commit SHA.
