@@ -63,7 +63,7 @@ jobs:
       - name: Run the 2 GiB boundary specs, one process per example
         # MICA_LARGE_SPECS runs the one-shot 2 GiB boundary cases. The
         # collector seldom returns freed memory to the OS, so in one process
-        # their peaks add up past the runner's 16 GB. Each example runs in its
+        # their peaks add up to most of the runner's 16 GB. Each example runs in its
         # own process, logs its peak resident memory and must stay within
         # half the runner's memory (8,192 MiB). Peaks measured with GNU time
         # on Linux arm64, Crystal 1.21.0, 2026-12-16: each encoder example
