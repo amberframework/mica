@@ -152,4 +152,134 @@ describe Mica::HTTP2::FieldRules do
       Rules.check_trailers(fields({"Bad", "x"})).valid?.should be_false
     end
   end
+
+  describe "boundaries" do
+    describe "content-length of 1 to 18 digits (RFC 9113 8.1.1)" do
+      context "at the boundary: 0 and 18 nines" do
+        it_satisfies "H2-9113-8.1.1-content-length", "takes content-length 0 and 999999999999999999" do
+          Rules.check_request(request_with({"content-length", "0"})).content_length.should eq 0
+          Rules.check_request(request_with({"content-length", "9" * 18})).content_length.should eq 999_999_999_999_999_999_i64
+          Rules.check_response(fields({":status", "200"}, {"content-length", "9" * 18})).content_length.should eq 999_999_999_999_999_999_i64
+          answer_to(request_with({"content-length", "0"})).should eq "ok"
+        end
+      end
+
+      context "just past the boundary: no digits and 19 digits" do
+        it_satisfies "H2-9113-8.1.1-content-length", "refuses an empty content-length and one of 19 digits" do
+          {"", "1" + "0" * 18}.each do |value|
+            Rules.check_request(request_with({"content-length", value})).violation.should eq "Invalid content-length #{value.inspect}"
+            Rules.check_response(fields({":status", "200"}, {"content-length", value})).violation
+              .should eq "Invalid content-length #{value.inspect}"
+            answer_to(request_with({"content-length", value})).should eq "stream 1 ProtocolError"
+          end
+        end
+      end
+    end
+
+    describe ":status of three digits, 100 to 999 (RFC 9113 8.3.2)" do
+      context "at the boundary: 100 and 999" do
+        it_satisfies "H2-9113-8.3.2-status", "takes :status 100 and 999" do
+          {"100", "999"}.each do |status|
+            Rules.check_response(fields({":status", status})).violation.should be_nil
+          end
+          client = C::Peer.new(role: H2::Role::Client, limits: H2::ConnectionLimits::CLIENT)
+          client.connection.send_headers(1, C.request, end_stream: true)
+          events = client.send(client.headers(1, C.response("100"), end_stream: false))
+          C.names(events).should eq ["InformationalResponseReceived"]
+          events = client.send(client.headers(1, C.response("999"), end_stream: true))
+          C.names(events).should eq ["ResponseReceived", "StreamEnded"]
+        end
+      end
+
+      context "just past the boundary: 099 and 1000" do
+        it_satisfies "H2-9113-8.3.2-status", "refuses :status 099 and 1000" do
+          {"099", "1000"}.each do |status|
+            Rules.check_response(fields({":status", status})).violation.should eq ":status #{status.inspect} is not a three-digit code"
+            client = C::Peer.new(role: H2::Role::Client, limits: H2::ConnectionLimits::CLIENT)
+            client.connection.send_headers(1, C.request, end_stream: true)
+            C.answer(client, client.headers(1, C.response(status))).should eq "stream 1 ProtocolError"
+          end
+        end
+      end
+    end
+
+    describe "field name bytes 0x21-0x40 and 0x5b-0x7e (RFC 9113 8.2.1)" do
+      context "at the boundary: 0x21, 0x40, 0x5b and 0x7e, and a leading colon" do
+        it_satisfies "H2-9113-8.2.1-names", "takes names holding the first and last byte of each allowed range" do
+          {0x21, 0x40, 0x5b, 0x7e}.each do |byte|
+            name = String.new(Bytes['x'.ord.to_u8, byte.to_u8])
+            Rules.field_violation(C.header(name, "v")).should be_nil
+            answer_to(request_with({name, "v"})).should eq "ok"
+          end
+          Rules.field_violation(C.header(":path", "/")).should be_nil
+        end
+      end
+
+      context "just past the boundary: 0x20, 0x41, 0x5a and 0x7f, 0xff and an inner colon" do
+        it_satisfies "H2-9113-8.2.1-names", "refuses names holding the byte next to each allowed range" do
+          {0x20, 0x41, 0x5a, 0x7f, 0x80, 0xff, 0x3a}.each do |byte|
+            name = String.new(Bytes['x'.ord.to_u8, byte.to_u8])
+            Rules.field_violation(C.header(name, "v"))
+              .should eq "Field name #{name.inspect} holds byte 0x#{byte.to_s(16).rjust(2, '0')}"
+            answer_to(request_with({name, "v"})).should eq "stream 1 ProtocolError"
+          end
+          Rules.field_violation(C.header("", "v")).should eq "Empty field name"
+        end
+      end
+    end
+
+    describe "field value bytes (RFC 9113 8.2.1)" do
+      context "at the boundary: the bytes next to NUL, LF and CR, and inner whitespace" do
+        it_satisfies "H2-9113-8.2.1-values", "takes 0x01, 0x0b, 0x0c, 0x0e, 0x7f, 0xff and inner SP and HTAB" do
+          {0x01, 0x09, 0x0b, 0x0c, 0x0e, 0x20, 0x7f, 0xff}.each do |byte|
+            value = String.new(Bytes['a'.ord.to_u8, byte.to_u8, 'b'.ord.to_u8])
+            Rules.field_violation(C.header("x", value)).should be_nil
+            answer_to(request_with({"x", value})).should eq "ok"
+          end
+          {"", "a"}.each { |value| Rules.field_violation(C.header("x", value)).should be_nil }
+        end
+      end
+
+      context "just past the boundary: NUL, LF and CR, and SP or HTAB at either end" do
+        it_satisfies "H2-9113-8.2.1-values", "refuses NUL, LF and CR, and a value that starts or ends with SP or HTAB" do
+          {0x00, 0x0a, 0x0d}.each do |byte|
+            value = String.new(Bytes['a'.ord.to_u8, byte.to_u8, 'b'.ord.to_u8])
+            Rules.field_violation(C.header("x", value)).should eq "Field x has a NUL, CR or LF in its value"
+            answer_to(request_with({"x", value})).should eq "stream 1 ProtocolError"
+          end
+          {" a", "a ", "\ta", "a\t", " ", "\t"}.each do |value|
+            Rules.field_violation(C.header("x", value)).should eq "Field x value starts or ends with whitespace"
+            answer_to(request_with({"x", value})).should eq "stream 1 ProtocolError"
+          end
+        end
+      end
+    end
+  end
+
+  describe ".parse_priority" do
+    context "at the boundary: urgency 0 and 7" do
+      it_satisfies "H2-9218-priority", "reports urgency 0 and 7" do
+        {0, 7}.each do |urgency|
+          Rules.parse_priority("u=#{urgency}").should eq({urgency, false})
+          peer = C::Peer.new
+          events = peer.request(1, C.request + [C.header("priority", "u=#{urgency}")])
+          priority = C.of_type(events, H2::PriorityUpdated).first
+          {priority.stream_id, priority.urgency, priority.incremental?}.should eq({1, urgency, false})
+        end
+      end
+    end
+
+    context "just past the boundary: urgency -1 and 8" do
+      it_satisfies "H2-9218-priority", "ignores urgency -1 and 8, keeping the default 3" do
+        {"-1", "8"}.each do |urgency|
+          Rules.parse_priority("u=#{urgency}").should eq({3, false})
+          Rules.parse_priority("u=#{urgency}, i").should eq({3, true})
+          peer = C::Peer.new
+          events = peer.request(1, C.request + [C.header("priority", "u=#{urgency}")])
+          priority = C.of_type(events, H2::PriorityUpdated).first
+          {priority.urgency, priority.incremental?}.should eq({3, false})
+        end
+      end
+    end
+  end
 end
