@@ -242,12 +242,14 @@ describe "Mica::Regex and the collector's heap" do
 
   describe "the one-pass DFA" do
     it "keeps its tables outside the collector's heap" do
-      # GC.stats counts every allocation in the process, so a one-off
-      # allocation elsewhere (a finalizer the collector runs, a first-use
-      # cache) once read 1,184 and 2,560 bytes on Linux CI (#265). Pending
-      # finalizers run first, and the DFA is built three times, each from
-      # a fresh program (a plan keeps the DFA it built): its cells on the
-      # collector's heap show in every attempt, a one-off in at most one.
+      # GC.stats.total_bytes charges thread-local free-list refills a whole
+      # batch at a time, so the attempt whose small allocation trips a
+      # refill reads the batch, not what the DFA asked for: 1,184 and
+      # 2,560 bytes on Linux CI (#265). A refill comes at most once in
+      # several builds, so the DFA is built three times, each after
+      # pending finalizers run and from a fresh program (a plan keeps the
+      # DFA it built): its cells on the collector's heap show in every
+      # attempt, a refill batch in at most one.
       list_of_measurements = Array(Tuple(UInt64, Int64)).new(3) do
         GC.collect
         program = Mica::Regex::Syntax.compile("\\$\\d+", dialect: :crystal, compile_limits: LIMITS)
