@@ -9,18 +9,18 @@ end
 # *block* random bytes, random bytes up to *distance*, then the first
 # *block* bytes again: the repeat starts exactly *distance* bytes after
 # its source, and random bytes have nothing else to match.
-private def repeat_at(distance : Int32, block : Int32) : Bytes
+private def repeat_at(distance : UInt32, block : UInt16) : Bytes
   random = Random.new(11)
-  input = Bytes.new(distance + block)
+  input = Bytes.new(distance.to_i32 + block.to_i32)
   distance.times { |index| input[index] = random.rand(256).to_u8 }
-  input[distance, block].copy_from(input[0, block])
+  input[distance.to_i32, block.to_i32].copy_from(input[0, block.to_i32])
   input
 end
 
 # Text of exactly *size* bytes that compresses well (few literals).
-private def compressible_text(size : Int32) : Bytes
+private def compressible_text(size : UInt32) : Bytes
   chunk = BrotliEncoderInputs.text(65_536)
-  Bytes.new(size) { |index| chunk[index % chunk.size] }
+  Bytes.new(size.to_i32) { |index| chunk[index % chunk.size] }
 end
 
 describe Mica::Brotli do
@@ -99,21 +99,21 @@ describe Mica::Brotli do
     describe "the max backward distance" do
       context "at the boundary: a repeat at exactly (1 << window_bits) - 16" do
         it_satisfies "BROTLI-ENC-roundtrip-windows", "matches a repeat at distance 1,008 under window_bits 10 at every quality" do
-          input = repeat_at(1_008, 900)
+          input = repeat_at(1_008_u32, 900_u16)
           (0..11).each do |quality|
             round_trip(input, quality, 10).size.should be < input.size - 450
           end
         end
 
         it_satisfies "BROTLI-ENC-roundtrip-windows", "matches a repeat at distance 16,777,200 under window_bits 24 at quality 9" do
-          input = repeat_at(16_777_200, 4_096)
+          input = repeat_at(16_777_200_u32, 4_096_u16)
           round_trip(input, 9, 24).size.should be < input.size - 2_048
         end
       end
 
       context "just past the boundary: a repeat one byte farther" do
         it_satisfies "BROTLI-ENC-roundtrip-windows", "leaves a repeat at distance 1,009 under window_bits 10 unmatched at every quality" do
-          input = repeat_at(1_009, 900)
+          input = repeat_at(1_009_u32, 900_u16)
           (0..11).each do |quality|
             encoded = round_trip(input, quality, 10)
             encoded.size.should be >= input.size
@@ -123,7 +123,7 @@ describe Mica::Brotli do
         end
 
         it_satisfies "BROTLI-ENC-roundtrip-windows", "leaves a repeat at distance 16,777,201 under window_bits 24 unmatched at quality 9" do
-          input = repeat_at(16_777_201, 4_096)
+          input = repeat_at(16_777_201_u32, 4_096_u16)
           round_trip(input, 9, 24).size.should be >= input.size
         end
       end
@@ -145,14 +145,14 @@ describe Mica::Brotli do
         end
 
         it_satisfies "BROTLI-ENC-metablocks", "round-trips 2^24 bytes under window_bits 24" do
-          input = compressible_text(16_777_216)
+          input = compressible_text(16_777_216_u32)
           {1, 5, 9}.each { |quality| round_trip(input, quality, 24) }
         end
       end
 
       context "just past the boundary: 2^24 + 1 bytes" do
         it_satisfies "BROTLI-ENC-metablocks", "splits 2^24 + 1 bytes into meta-blocks that round-trip under window_bits 24" do
-          input = compressible_text(16_777_217)
+          input = compressible_text(16_777_217_u32)
           {1, 5, 9}.each { |quality| round_trip(input, quality, 24) }
         end
       end
