@@ -183,4 +183,8 @@ module Offending
   end
 
   GENERIC = Gen(Int32).new
+
+  # One byte group past the limit: 1,024 + 4 bytes in a tuple and a named tuple.
+  TUPLE_PAST = {StaticArray(UInt32, 256).new(0_u32), StaticArray(UInt8, 4).new(0_u8)}
+  NAMED_PAST = {wide: StaticArray(UInt32, 256).new(0_u32), tail: StaticArray(UInt8, 4).new(0_u8)}
 end

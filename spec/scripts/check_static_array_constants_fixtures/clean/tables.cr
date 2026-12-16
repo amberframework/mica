@@ -57,4 +57,8 @@ module InPlace
 
   # A tuple of small StaticArrays stays under the limit.
   SMALL_PAIR = {StaticArray(UInt32, 100).new(0_u32), StaticArray(UInt32, 100).new(0_u32)}
+
+  # Exactly at the limit: 1,024 bytes in a tuple and a named tuple.
+  TUPLE_AT_LIMIT = {StaticArray(UInt32, 128).new(0_u32), StaticArray(UInt32, 128).new(0_u32)}
+  NAMED_AT_LIMIT = {low: StaticArray(UInt32, 128).new(0_u32), high: StaticArray(UInt32, 128).new(0_u32)}
 end
