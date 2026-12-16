@@ -417,8 +417,9 @@ module Mica::HTTP2
     # will check it (sections 8.2.1 and 8.3): a request with
     # `FieldRules.check_request`, a response or informational block with
     # `FieldRules.check_response`, trailers with `FieldRules.check_trailers`.
-    # A block that breaks a rule raises `ArgumentError` naming the rule,
-    # and nothing is queued.
+    # A server's `:status 101` (Switching Protocols) is refused too: HTTP/2
+    # has no protocol upgrade (section 8.6). A block that breaks a rule
+    # raises `ArgumentError` naming the rule, and nothing is queued.
     def send_headers(stream_id : Int32, headers : Array(HPACK::Header), end_stream : Bool = false) : Nil
       check_not_terminated
       list_of_headers = outbound_headers(headers)
@@ -438,6 +439,12 @@ module Mica::HTTP2
       informational = @role.server? && informational_status?(list_of_headers)
       raise ArgumentError.new("An informational response cannot end the stream") if informational && end_stream
       check_outbound(stream_id, "a response", FieldRules.check_response(list_of_headers))
+      # check_response leaves :status first: it is the only pseudo-header
+      # field a response may carry, and pseudo-header fields come first.
+      if informational && list_of_headers.first.value == "101"
+        raise ArgumentError.new("Cannot send a response on stream #{stream_id}: " \
+                                ":status 101 is not allowed in HTTP/2 (RFC 9113 section 8.6)")
+      end
       write_header_block(stream_id, list_of_headers, end_stream)
       stream.final_headers_sent = true unless informational
       local_ended(stream) if end_stream

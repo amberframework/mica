@@ -22,6 +22,14 @@
   lists from untrusted input checks them first or rescues `ArgumentError`.
   Requirement `H2-9113-8.3-outbound`.
 
+- `HTTP2::Connection#send_headers` on a server refuses `:status 101`
+  (Switching Protocols), which RFC 9113 section 8.6 forbids in HTTP/2: it
+  raises `ArgumentError` ("Cannot send a response on stream 1: :status 101
+  is not allowed in HTTP/2 (RFC 9113 section 8.6)") and queues nothing.
+  Other 1xx codes (100, 102, 103) still send. Upgrade: a 101 was sent
+  before and the peer reset the stream; an application that sends 101
+  sends its final response instead. Requirement `H2-9113-8.6-outbound-101`.
+
 ## 0.10.4 (2026-12-13)
 
 A WebSocket server over HTTP/2 can take a message in, and send one, with

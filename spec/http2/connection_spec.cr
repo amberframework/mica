@@ -851,6 +851,16 @@ describe Mica::HTTP2::Connection do
           peer.header_blocks(peer.frames).should eq [C.response("100"), C.response("999") + [C.header("x-a", "b")],
                                                      [C.header("grpc-status", "0")]]
         end
+
+        it_satisfies "H2-9113-8.6-outbound-101", "sends :status 100 and 102, the informational codes on each side of 101" do
+          peer = Peer.new
+          peer.request(1)
+          peer.frames
+          peer.connection.send_headers(1, C.response("100"))
+          peer.connection.send_headers(1, C.response("102"))
+          peer.connection.send_headers(1, C.response, end_stream: true)
+          peer.header_blocks(peer.frames).should eq [C.response("100"), C.response("102"), C.response]
+        end
       end
 
       context "just past the boundary: one field that breaks a rule" do
@@ -863,6 +873,7 @@ describe Mica::HTTP2::Connection do
             [C.header("x-a", "b"), C.header(":status", "200")] => "Cannot send a response on stream 1: Pseudo-header field :status after a regular field",
             C.response + [C.header("x", "a\r\nb")]             => "Cannot send a response on stream 1: Field x has a NUL, CR or LF in its value",
             C.response("099")                                  => "Cannot send a response on stream 1: :status \"099\" is not a three-digit code",
+            C.response("1000")                                 => "Cannot send a response on stream 1: :status \"1000\" is not a three-digit code",
             C.response + [C.header(":path", "/")]              => "Cannot send a response on stream 1: Pseudo-header field :path is not a response field",
           }.each do |list, message|
             expect_raises(ArgumentError, message) { connection.send_headers(1, list) }
@@ -889,6 +900,22 @@ describe Mica::HTTP2::Connection do
           client.connection.outbound_bytes.should eq 0
           client.connection.stream_state(1).should eq H2::StreamState::Idle
           client.connection.next_stream_id.should eq 1
+        end
+
+        it_satisfies "H2-9113-8.6-outbound-101", "refuses a server's :status 101 and queues nothing" do
+          peer = Peer.new
+          peer.request(1)
+          peer.frames
+          connection = peer.connection
+          expect_raises(ArgumentError,
+            "Cannot send a response on stream 1: :status 101 is not allowed in HTTP/2 (RFC 9113 section 8.6)") do
+            connection.send_headers(1, C.response("101"))
+          end
+          connection.outbound_bytes.should eq 0
+          # The stream still waits for its response.
+          connection.stream_state(1).should eq H2::StreamState::HalfClosedRemote
+          connection.send_headers(1, C.response, end_stream: true)
+          peer.header_blocks(peer.frames).should eq [C.response]
         end
       end
     end
