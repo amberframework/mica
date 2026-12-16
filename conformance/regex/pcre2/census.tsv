@@ -1331,57 +1331,57 @@ testinput1:6823	Excluded	recursion or a subroutine call at byte 2; PCRE2 accepts
 testinput1:6831	Accepted	
 testinput1:6834	Accepted	
 testinput1:6841	Accepted	
-testinput1:6852	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:6860	Excluded	an extended character class (?[...]) at byte 1; PCRE2 accepts
-testinput1:6866	Excluded	an extended character class (?[...]) at byte 1; PCRE2 accepts
-testinput1:6874	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:6879	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:6884	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:6890	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:6896	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:6902	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:6908	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:6913	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:6918	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:6923	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:6930	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:6938	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:6946	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:6952	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:6958	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:6968	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:6973	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:6978	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:6983	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:6988	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:6993	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7000	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7005	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7010	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7015	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7020	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7025	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7030	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7038	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7043	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7048	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7054	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7059	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7064	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7070	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7079	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7084	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7089	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7095	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7100	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7105	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7111	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7118	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7127	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7133	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7139	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7145	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput1:7152	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
+testinput1:6852	Accepted	
+testinput1:6860	Accepted	
+testinput1:6866	Accepted	
+testinput1:6874	Accepted	
+testinput1:6879	Accepted	
+testinput1:6884	Accepted	
+testinput1:6890	Accepted	
+testinput1:6896	Accepted	
+testinput1:6902	Accepted	
+testinput1:6908	Accepted	
+testinput1:6913	Accepted	
+testinput1:6918	Accepted	
+testinput1:6923	Accepted	
+testinput1:6930	Accepted	
+testinput1:6938	Accepted	
+testinput1:6946	Accepted	
+testinput1:6952	Accepted	
+testinput1:6958	Accepted	
+testinput1:6968	Accepted	
+testinput1:6973	Accepted	
+testinput1:6978	Accepted	
+testinput1:6983	Accepted	
+testinput1:6988	Accepted	
+testinput1:6993	Accepted	
+testinput1:7000	Accepted	
+testinput1:7005	Accepted	
+testinput1:7010	Accepted	
+testinput1:7015	Accepted	
+testinput1:7020	Accepted	
+testinput1:7025	Accepted	
+testinput1:7030	Accepted	
+testinput1:7038	Accepted	
+testinput1:7043	Accepted	
+testinput1:7048	Accepted	
+testinput1:7054	Accepted	
+testinput1:7059	Accepted	
+testinput1:7064	Accepted	
+testinput1:7070	Accepted	
+testinput1:7079	Accepted	
+testinput1:7084	Accepted	
+testinput1:7089	Accepted	
+testinput1:7095	Accepted	
+testinput1:7100	Accepted	
+testinput1:7105	Accepted	
+testinput1:7111	Accepted	
+testinput1:7118	Accepted	
+testinput1:7127	Accepted	
+testinput1:7133	Accepted	
+testinput1:7139	Accepted	
+testinput1:7145	Accepted	
+testinput1:7152	Accepted	
 testinput1:7157	Accepted	
 testinput1:7166	Accepted	
 testinput1:7175	Accepted	
@@ -3231,9 +3231,9 @@ testinput2:6232	Accepted
 testinput2:6236	Accepted	
 testinput2:6242	Excluded	lookahead at byte 0; PCRE2 accepts
 testinput2:6245	Excluded	a possessive quantifier at byte 2; PCRE2 accepts
-testinput2:6248	Limit	max_program_states
-testinput2:6251	Limit	max_program_states
-testinput2:6253	Limit	max_program_states
+testinput2:6248	Accepted	
+testinput2:6251	Accepted	
+testinput2:6253	Accepted	
 testinput2:6256	Excluded	a conditional group at byte 7; PCRE2 accepts
 testinput2:6258	Excluded	a conditional group at byte 0; PCRE2 accepts
 testinput2:6260	Excluded	a conditional group at byte 0; PCRE2 accepts
@@ -3544,51 +3544,51 @@ testinput2:7420	OutsideDialect	alt_extended_class
 testinput2:7437	OutsideDialect	allow_empty_class
 testinput2:7441	InvalidInBoth	same offset: PCRE2 103 at 4 (unrecognized character follows \); Mica: unrecognized character follows \ (byte 4)
 testinput2:7443	InvalidInBoth	same offset: PCRE2 101 at 3 (\ at end of pattern); Mica: \ at end of pattern (byte 3)
-testinput2:7445	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 6: unrecognized character follows \
-testinput2:7447	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 5: \ at end of pattern
+testinput2:7445	InvalidInBoth	same offset: PCRE2 103 at 6 (unrecognized character follows \); Mica: unrecognized character follows \ (byte 6)
+testinput2:7447	InvalidInBoth	same offset: PCRE2 101 at 5 (\ at end of pattern); Mica: \ at end of pattern (byte 5)
 testinput2:7449	OutsideDialect	bad_escape_is_literal
 testinput2:7454	OutsideDialect	bad_escape_is_literal
 testinput2:7456	OutsideDialect	bad_escape_is_literal
 testinput2:7458	OutsideDialect	bad_escape_is_literal
 testinput2:7460	OutsideDialect	bad_escape_is_literal
 testinput2:7462	OutsideDialect	bad_escape_is_literal
-testinput2:7466	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 4: empty expression in extended character class
-testinput2:7468	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 3: missing terminating ] for character class
-testinput2:7470	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 4: empty expression in extended character class
-testinput2:7472	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 5: missing terminating ] for character class
-testinput2:7474	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 6: terminating ] with no following closing parenthesis in (?[...]
-testinput2:7476	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 6: terminating ] with no following closing parenthesis in (?[...]
-testinput2:7478	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 6: terminating ] with no following closing parenthesis in (?[...]
-testinput2:7480	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 4: missing closing parenthesis
-testinput2:7482	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 5: missing terminating ] for character class
-testinput2:7484	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 6: missing terminating ] for character class
-testinput2:7486	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 11: empty expression in extended character class
-testinput2:7488	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 4: unexpected character in (?[...]) extended character class
-testinput2:7490	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 4: unexpected character in (?[...]) extended character class
-testinput2:7492	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 4: unexpected character in (?[...]) extended character class
-testinput2:7494	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 4: missing closing parenthesis
-testinput2:7496	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 6: missing closing parenthesis
-testinput2:7498	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 6: unmatched closing parenthesis
-testinput2:7500	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 4: unexpected operator in extended character class (no preceding operand)
-testinput2:7502	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 9: unexpected expression in extended character class (no preceding operator)
-testinput2:7504	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 9: unexpected expression in extended character class (no preceding operator)
-testinput2:7506	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 11: unexpected expression in extended character class (no preceding operator)
-testinput2:7508	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 11: unexpected expression in extended character class (no preceding operator)
-testinput2:7510	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 16: unexpected expression in extended character class (no preceding operator)
-testinput2:7512	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 14: unexpected expression in extended character class (no preceding operator)
-testinput2:7514	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 10: unexpected expression in extended character class (no preceding operator)
-testinput2:7516	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 16: unexpected expression in extended character class (no preceding operator)
-testinput2:7518	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 8: unexpected expression in extended character class (no preceding operator)
-testinput2:7520	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 8: unexpected expression in extended character class (no preceding operator)
-testinput2:7522	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 8: unexpected expression in extended character class (no preceding operator)
-testinput2:7524	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 9: unexpected expression in extended character class (no preceding operator)
-testinput2:7526	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 4: unexpected character in (?[...]) extended character class
-testinput2:7528	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 6: unexpected character in (?[...]) extended character class
-testinput2:7532	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput2:7538	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 157: extended character class nesting is too deep
-testinput2:7540	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 160: extended character class nesting is too deep
-testinput2:7542	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 157: extended character class nesting is too deep
-testinput2:7544	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
+testinput2:7466	InvalidInBoth	same offset: PCRE2 214 at 4 (empty expression in extended character class); Mica: empty expression in extended character class (byte 4)
+testinput2:7468	InvalidInBoth	same offset: PCRE2 106 at 3 (missing terminating ] for character class); Mica: missing terminating ] for character class (byte 3)
+testinput2:7470	InvalidInBoth	same offset: PCRE2 214 at 4 (empty expression in extended character class); Mica: empty expression in extended character class (byte 4)
+testinput2:7472	InvalidInBoth	same offset: PCRE2 106 at 5 (missing terminating ] for character class); Mica: missing terminating ] for character class (byte 5)
+testinput2:7474	InvalidInBoth	same offset: PCRE2 215 at 6 (terminating ] with no following closing parenthesis in (?[...]); Mica: terminating ] with no following closing parenthesis in (?[...] (byte 6)
+testinput2:7476	InvalidInBoth	same offset: PCRE2 215 at 6 (terminating ] with no following closing parenthesis in (?[...]); Mica: terminating ] with no following closing parenthesis in (?[...] (byte 6)
+testinput2:7478	InvalidInBoth	same offset: PCRE2 215 at 6 (terminating ] with no following closing parenthesis in (?[...]); Mica: terminating ] with no following closing parenthesis in (?[...] (byte 6)
+testinput2:7480	InvalidInBoth	same offset: PCRE2 114 at 4 (missing closing parenthesis); Mica: missing closing parenthesis (byte 4)
+testinput2:7482	InvalidInBoth	same offset: PCRE2 106 at 5 (missing terminating ] for character class); Mica: missing terminating ] for character class (byte 5)
+testinput2:7484	InvalidInBoth	same offset: PCRE2 106 at 6 (missing terminating ] for character class); Mica: missing terminating ] for character class (byte 6)
+testinput2:7486	InvalidInBoth	same offset: PCRE2 214 at 11 (empty expression in extended character class); Mica: empty expression in extended character class (byte 11)
+testinput2:7488	InvalidInBoth	same offset: PCRE2 216 at 4 (unexpected character in (?[...]) extended character class); Mica: unexpected character in (?[...]) extended character class (byte 4)
+testinput2:7490	InvalidInBoth	same offset: PCRE2 216 at 4 (unexpected character in (?[...]) extended character class); Mica: unexpected character in (?[...]) extended character class (byte 4)
+testinput2:7492	InvalidInBoth	same offset: PCRE2 216 at 4 (unexpected character in (?[...]) extended character class); Mica: unexpected character in (?[...]) extended character class (byte 4)
+testinput2:7494	InvalidInBoth	same offset: PCRE2 114 at 4 (missing closing parenthesis); Mica: missing closing parenthesis (byte 4)
+testinput2:7496	InvalidInBoth	same offset: PCRE2 114 at 6 (missing closing parenthesis); Mica: missing closing parenthesis (byte 6)
+testinput2:7498	InvalidInBoth	same offset: PCRE2 122 at 6 (unmatched closing parenthesis); Mica: unmatched closing parenthesis (byte 6)
+testinput2:7500	InvalidInBoth	same offset: PCRE2 209 at 4 (unexpected operator in extended character class (no preceding operand)); Mica: unexpected operator in extended character class (no preceding operand) (byte 4)
+testinput2:7502	InvalidInBoth	same offset: PCRE2 213 at 9 (unexpected expression in extended character class (no preceding operator)); Mica: unexpected expression in extended character class (no preceding operator) (byte 9)
+testinput2:7504	InvalidInBoth	same offset: PCRE2 213 at 9 (unexpected expression in extended character class (no preceding operator)); Mica: unexpected expression in extended character class (no preceding operator) (byte 9)
+testinput2:7506	InvalidInBoth	same offset: PCRE2 213 at 11 (unexpected expression in extended character class (no preceding operator)); Mica: unexpected expression in extended character class (no preceding operator) (byte 11)
+testinput2:7508	InvalidInBoth	same offset: PCRE2 213 at 11 (unexpected expression in extended character class (no preceding operator)); Mica: unexpected expression in extended character class (no preceding operator) (byte 11)
+testinput2:7510	InvalidInBoth	same offset: PCRE2 213 at 16 (unexpected expression in extended character class (no preceding operator)); Mica: unexpected expression in extended character class (no preceding operator) (byte 16)
+testinput2:7512	InvalidInBoth	same offset: PCRE2 213 at 14 (unexpected expression in extended character class (no preceding operator)); Mica: unexpected expression in extended character class (no preceding operator) (byte 14)
+testinput2:7514	InvalidInBoth	same offset: PCRE2 213 at 10 (unexpected expression in extended character class (no preceding operator)); Mica: unexpected expression in extended character class (no preceding operator) (byte 10)
+testinput2:7516	InvalidInBoth	same offset: PCRE2 213 at 16 (unexpected expression in extended character class (no preceding operator)); Mica: unexpected expression in extended character class (no preceding operator) (byte 16)
+testinput2:7518	InvalidInBoth	same offset: PCRE2 213 at 8 (unexpected expression in extended character class (no preceding operator)); Mica: unexpected expression in extended character class (no preceding operator) (byte 8)
+testinput2:7520	InvalidInBoth	same offset: PCRE2 213 at 8 (unexpected expression in extended character class (no preceding operator)); Mica: unexpected expression in extended character class (no preceding operator) (byte 8)
+testinput2:7522	InvalidInBoth	same offset: PCRE2 213 at 8 (unexpected expression in extended character class (no preceding operator)); Mica: unexpected expression in extended character class (no preceding operator) (byte 8)
+testinput2:7524	InvalidInBoth	same offset: PCRE2 213 at 9 (unexpected expression in extended character class (no preceding operator)); Mica: unexpected expression in extended character class (no preceding operator) (byte 9)
+testinput2:7526	InvalidInBoth	same offset: PCRE2 216 at 4 (unexpected character in (?[...]) extended character class); Mica: unexpected character in (?[...]) extended character class (byte 4)
+testinput2:7528	InvalidInBoth	same offset: PCRE2 216 at 6 (unexpected character in (?[...]) extended character class); Mica: unexpected character in (?[...]) extended character class (byte 6)
+testinput2:7532	Accepted	
+testinput2:7538	InvalidInBoth	same offset: PCRE2 207 at 157 (extended character class nesting is too deep); Mica: extended character class nesting is too deep (byte 157)
+testinput2:7540	InvalidInBoth	same offset: PCRE2 207 at 160 (extended character class nesting is too deep); Mica: extended character class nesting is too deep (byte 160)
+testinput2:7542	InvalidInBoth	same offset: PCRE2 207 at 157 (extended character class nesting is too deep); Mica: extended character class nesting is too deep (byte 157)
+testinput2:7544	Excluded	lookbehind at byte 12; PCRE2 accepts
 testinput2:7553	InvalidInBoth	same offset: PCRE2 150 at 14 (invalid range in character class); Mica: invalid range in character class (byte 14)
 testinput2:7555	InvalidInBoth	same offset: PCRE2 150 at 7 (invalid range in character class); Mica: invalid range in character class (byte 7)
 testinput2:7557	InvalidInBoth	same offset: PCRE2 150 at 13 (invalid range in character class); Mica: invalid range in character class (byte 13)
@@ -4371,22 +4371,22 @@ testinput4:2963	Accepted
 testinput4:2972	Accepted	
 testinput4:2981	Accepted	
 testinput4:2990	Accepted	
-testinput4:3003	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput4:3009	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput4:3015	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput4:3023	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput4:3029	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput4:3035	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput4:3042	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput4:3050	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput4:3059	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput4:3066	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput4:3073	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput4:3081	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput4:3089	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput4:3096	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput4:3103	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput4:3110	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
+testinput4:3003	Accepted	
+testinput4:3009	Accepted	
+testinput4:3015	Accepted	
+testinput4:3023	Accepted	
+testinput4:3029	Accepted	
+testinput4:3035	Accepted	
+testinput4:3042	Accepted	
+testinput4:3050	Accepted	
+testinput4:3059	Accepted	
+testinput4:3066	Accepted	
+testinput4:3073	Accepted	
+testinput4:3081	Accepted	
+testinput4:3089	Accepted	
+testinput4:3096	Accepted	
+testinput4:3103	Accepted	
+testinput4:3110	Accepted	
 testinput5:18	Accepted	
 testinput5:21	Accepted	
 testinput5:29	Accepted	
@@ -6169,7 +6169,7 @@ testinput6:5202	OutsideDialect	alt_extended_class
 testinput6:5215	OutsideDialect	alt_extended_class
 testinput6:5221	OutsideDialect	alt_extended_class
 testinput6:5228	OutsideDialect	alt_extended_class
-testinput6:5242	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
+testinput6:5242	Accepted	
 testinput6:5251	Excluded	recursion or a subroutine call at byte 1; PCRE2 accepts
 testinput6:5255	Accepted	
 testinput6:5262	Accepted	
@@ -6719,8 +6719,8 @@ testinput7:2702	OutsideDialect	alt_extended_class
 testinput7:2708	OutsideDialect	alt_extended_class
 testinput7:2714	OutsideDialect	alt_extended_class
 testinput7:2720	OutsideDialect	alt_extended_class
-testinput7:2725	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
-testinput7:2736	Excluded	an extended character class (?[...]) at byte 0; PCRE2 accepts
+testinput7:2725	Accepted	
+testinput7:2736	Accepted	
 testinput8:12	Accepted	
 testinput8:14	Accepted	
 testinput8:16	Accepted	
@@ -7103,9 +7103,9 @@ testinput11:452	OutsideDialect	alt_extended_class
 testinput11:458	OutsideDialect	alt_extended_class
 testinput11:465	OutsideDialect	alt_extended_class
 testinput11:471	OutsideDialect	alt_extended_class
-testinput11:483	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 15: character code point value in \x{} or \o{} is too large
-testinput11:490	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 15: character code point value in \x{} or \o{} is too large
-testinput11:496	Excluded	an extended character class (?[...]) at byte 0; PCRE2 rejects at 15: character code point value in \x{} or \o{} is too large
+testinput11:483	InvalidInBoth	same offset: PCRE2 134 at 15 (character code point value in \x{} or \o{} is too large); Mica: character code point value in \x{} or \o{} is too large (byte 15)
+testinput11:490	InvalidInBoth	same offset: PCRE2 134 at 15 (character code point value in \x{} or \o{} is too large); Mica: character code point value in \x{} or \o{} is too large (byte 15)
+testinput11:496	InvalidInBoth	same offset: PCRE2 134 at 15 (character code point value in \x{} or \o{} is too large); Mica: character code point value in \x{} or \o{} is too large (byte 15)
 testinput12:5	OutsideDialect	no_utf_check
 testinput12:7	Accepted	
 testinput12:12	Accepted	

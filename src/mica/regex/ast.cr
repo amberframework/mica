@@ -120,6 +120,43 @@ module Mica::Regex
       end
     end
 
+    # One step of an extended class `(?[...])`, in postfix order.
+    enum SetOperation
+      # Push the set of the step's class.
+      Operand
+      # `!`: the complement of the top set.
+      Complement
+      # `&`: the code points in both of the top two sets.
+      Intersection
+      # `+` or `|`: the code points in either of the top two sets.
+      Union
+      # `-`: the code points in the first of the top two sets and not the
+      # second.
+      Difference
+      # `^`: the code points in exactly one of the top two sets.
+      SymmetricDifference
+    end
+
+    # A step of an extended class: *set_operation*, and for
+    # `SetOperation::Operand` the *operand* class it reads (nil otherwise).
+    record SetStep, set_operation : SetOperation, operand : CharClass? = nil
+
+    # PCRE2's Perl extended class `(?[...])`: classes combined with `&`,
+    # `+`, `|`, `-`, `^` and `!` (UTS #18 RL1.3). *list_of_steps* holds
+    # the expression in postfix order, precedence and parentheses already
+    # applied; each operand is a class lowered on its own (folded by its
+    # own options) before the operators combine the sets.
+    class ExtendedClass < Node
+      getter list_of_steps : Array(SetStep)
+      # The set the expression lowers to, filled in by `Syntax` before the
+      # size preflight, as for `CharClass`.
+      property lowered_set : CodePointSet? = nil
+
+      def initialize(offset : Int32, @list_of_steps : Array(SetStep))
+        super(offset)
+      end
+    end
+
     # `.` and `\N`: any character, or any character but a newline.
     class AnyCharacter < Node
       getter? matches_newline : Bool
