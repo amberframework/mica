@@ -59,11 +59,83 @@ jobs:
       - name: Fetch the Brotli test files (pinned commit, sha256 verified)
         run: ruby conformance/brotli/fetch_testdata.rb
       - name: Run specs
-        # MICA_LARGE_SPECS runs the one-shot 2 GiB boundary cases (about 6 GB
-        # of RAM; the runner has 16 GB).
+        run: crystal spec
+      - name: Run the 2 GiB boundary specs, one process per example
+        # MICA_LARGE_SPECS runs the one-shot 2 GiB boundary cases. The
+        # collector seldom returns freed memory to the OS, so in one process
+        # their peaks add up to most of the runner's 16 GB. Each example runs in its
+        # own process, logs its peak resident memory and must stay within
+        # half the runner's memory (8,192 MiB). Peaks measured with GNU time
+        # on Linux arm64, Crystal 1.21.0, 2026-12-16: each encoder example
+        # 7,190 MiB, the one-shot decode examples 2,821 to 4,934 MiB, the XML
+        # heap examples 2,095 MiB, the encoding cap 2,060 MiB, the gzip ISIZE
+        # examples 17 MiB. In one process the encoder file alone passed
+        # 8 GiB, and the whole suite reached 14,422 MiB (macOS arm64).
         env:
           MICA_LARGE_SPECS: "1"
-        run: crystal spec
+        run: |
+          # Keep going past a failing example, so every peak is logged.
+          set +e -uo pipefail
+          # Each spec file that reads the switch, and how many examples its
+          # MICA_LARGE_SPECS branch holds.
+          large_examples="spec/deflate/encoder_spec.cr 2
+          spec/deflate/gzip_spec.cr 6
+          spec/deflate/one_shot_limit_spec.cr 7
+          spec/encoding/converter_limit_boundaries_spec.cr 2
+          spec/xml/limit_boundaries_spec.cr 2"
+          gated="$(grep -rl 'MICA_LARGE_SPECS' spec --include='*_spec.cr' | LC_ALL=C sort)"
+          if [ "$gated" != "$(echo "$large_examples" | cut -d' ' -f1)" ]; then
+            echo "::error::The spec files that read MICA_LARGE_SPECS changed; update this step's list to:"
+            echo "$gated"
+            exit 1
+          fi
+          # Half the runner's 16 GB, in KiB as GNU time reports it.
+          budget_kib=8388608
+          status=0
+          mkdir -p "$RUNNER_TEMP/large-specs"
+          while read -r file expected_count; do
+            binary="$RUNNER_TEMP/large-specs/$(basename "$file" .cr)"
+            if ! crystal build "$file" -o "$binary"; then
+              echo "::error file=$file::the spec file does not build"
+              status=1
+              continue
+            fi
+            # The line of each example inside the file's MICA_LARGE_SPECS branch.
+            lines="$(awk '/if ENV\["MICA_LARGE_SPECS"\]/ {inside = 1} inside && /^ *else$/ {inside = 0} inside && /^ *(it|it_satisfies) / {print NR}' "$file")"
+            found_count=$(echo "$lines" | grep -c .)
+            if [ "$found_count" -ne "$expected_count" ]; then
+              echo "::error file=$file::found $found_count examples inside the MICA_LARGE_SPECS branch, expected $expected_count; update this step's count or the line finder"
+              status=1
+            fi
+            for line in $lines; do
+              echo "::group::$file:$line"
+              rm -f "$binary.time" "$binary.log"
+              /usr/bin/time -v -o "$binary.time" "$binary" --no-color --location "$file:$line" | tee "$binary.log"
+              spec_status=${PIPESTATUS[0]}
+              echo "::endgroup::"
+              peak_kib="$(awk -F': ' '/Maximum resident set size/ {print $2}' "$binary.time" 2>/dev/null)"
+              echo "$file:$line: exit $spec_status, peak resident memory ${peak_kib:-unknown} KiB, $(grep 'Elapsed (wall clock)' "$binary.time" 2>/dev/null | sed 's/^[[:space:]]*//')"
+              if [ "$spec_status" -ne 0 ]; then
+                case "$spec_status" in
+                  127) reason="exit 127: /usr/bin/time or the spec binary was not found" ;;
+                  137) reason="exit 137: killed by signal 9 (out of memory?)" ;;
+                  *) reason="exit $spec_status: the example failed" ;;
+                esac
+                echo "::error file=$file,line=$line::$reason"
+                status=1
+              elif ! grep -q '^1 examples, 0 failures, 0 errors, 0 pending$' "$binary.log"; then
+                echo "::error file=$file,line=$line::expected exactly one example to run at this line"
+                status=1
+              elif ! [[ "$peak_kib" =~ ^[0-9]+$ ]]; then
+                echo "::error file=$file,line=$line::GNU time reported no peak resident memory"
+                status=1
+              elif [ "$peak_kib" -gt "$budget_kib" ]; then
+                echo "::error file=$file,line=$line::peak resident memory $((peak_kib / 1024)) MiB is above the budget of $((budget_kib / 1024)) MiB, half the runner's memory"
+                status=1
+              fi
+            done
+          done <<< "$large_examples"
+          exit "$status"
 
   spec-floor:
     # The lowest Crystal that shard.yml declares, and 1.20.0, the first
