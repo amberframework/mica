@@ -104,3 +104,118 @@ describe "Mica linear-time guards" do
     (Time.instant - started).should be < 1.second
   end
 end
+
+private def element_with_attributes(count : Int32) : String
+  "<a " + (1..count).map { |index| %(a#{index}="1") }.join(' ') + "/>"
+end
+
+private def limit_error(xml : String, options : Mica::XML::ParserOptions, message : String) : Mica::LimitExceededError
+  error = expect_raises(Mica::LimitExceededError, message) { Mica::XML.parse(xml, options) }
+  error.class.should eq(Mica::LimitExceededError)
+  error
+end
+
+private def content_model(depth : Int32) : String
+  "<!DOCTYPE r [<!ELEMENT r " + "(" * depth + "a" + ")" * depth + ">]><r/>"
+end
+
+describe "max_attributes boundaries (XML 1.0 3.1)" do
+  context "at the boundary: 0 attributes under 0, and 10 under 10, written or defaulted" do
+    it_satisfies "MICA-LIMITS", "accepts an element with exactly max_attributes attributes" do
+      Mica::XML.parse("<a/>", Mica::XML::ParserOptions.new(max_attributes: 0)).xpath_float("count(/a/@*)").should eq(0)
+      ten = Mica::XML::ParserOptions.new(max_attributes: 10)
+      Mica::XML.parse(element_with_attributes(10), ten).xpath_float("count(/a/@*)").should eq(10)
+      nine_and_a_default = %(<!DOCTYPE a [<!ATTLIST a d CDATA "x">]>) + element_with_attributes(9)
+      Mica::XML.parse(nine_and_a_default, ten).xpath_float("count(/a/@*)").should eq(10)
+    end
+  end
+
+  context "just past the boundary: -1, one attribute under 0, and 11 under 10" do
+    it_satisfies "MICA-LIMITS", "refuses a negative limit and the attribute, written or defaulted, past the limit" do
+      expect_raises(ArgumentError, "max_attributes must not be negative") do
+        Mica::XML::ParserOptions.new(max_attributes: -1)
+      end
+      limit_error(%(<a b="1"/>), Mica::XML::ParserOptions.new(max_attributes: 0),
+        "Element has more than max_attributes (0) attributes").byte_offset.should eq(3)
+      ten = Mica::XML::ParserOptions.new(max_attributes: 10)
+      eleven = element_with_attributes(11)
+      limit_error(eleven, ten, "Element has more than max_attributes (10) attributes")
+        .byte_offset.should eq(eleven.index!("a11"))
+      ten_and_a_default = %(<!DOCTYPE a [<!ATTLIST a d CDATA "x">]>) + element_with_attributes(10)
+      limit_error(ten_and_a_default, ten, "Element has more than max_attributes (10) attributes")
+    end
+  end
+end
+
+describe "max_default_attributes boundaries (XML 1.0 3.3.2)" do
+  context "at the boundary: 0 defaults under 0, and 10 under 10" do
+    it_satisfies({"MICA-LIMITS", "XML10-3.3.2-defaults"}, "accepts exactly max_default_attributes defaults in one document") do
+      unused = %(<!DOCTYPE r [<!ATTLIST e d CDATA "x">]><r/>)
+      Mica::XML.parse(unused, Mica::XML::ParserOptions.new(max_default_attributes: 0)).root.should_not be_nil
+      ten = %(<!DOCTYPE r [<!ATTLIST e d CDATA "x">]><r>#{"<e/>" * 10}</r>)
+      Mica::XML.parse(ten, Mica::XML::ParserOptions.new(max_default_attributes: 10)).xpath_float("count(//e[@d])").should eq(10)
+    end
+  end
+
+  context "just past the boundary: -1, one default under 0, and 11 under 10" do
+    it_satisfies({"MICA-LIMITS", "XML10-3.3.2-defaults"}, "refuses a negative limit and the default past the limit") do
+      expect_raises(ArgumentError, "max_default_attributes must not be negative") do
+        Mica::XML::ParserOptions.new(max_default_attributes: -1)
+      end
+      limit_error(%(<!DOCTYPE r [<!ATTLIST r d CDATA "x">]><r/>), Mica::XML::ParserOptions.new(max_default_attributes: 0),
+        "DTD default attributes exceed max_default_attributes (0)")
+      eleven = %(<!DOCTYPE r [<!ATTLIST e d CDATA "x">]><r>#{"<e/>" * 11}</r>)
+      error = limit_error(eleven, Mica::XML::ParserOptions.new(max_default_attributes: 10),
+        "DTD default attributes exceed max_default_attributes (10)")
+      # Raised at the eleventh <e/>.
+      error.byte_offset.should be > eleven.index!("<e/>" * 10)
+    end
+  end
+end
+
+describe "max_default_attribute_bytes boundaries (XML 1.0 3.3.2)" do
+  context "at the boundary: an empty default under 0, and 10 ten-byte defaults under 100" do
+    it_satisfies({"MICA-LIMITS", "XML10-3.3.2-defaults"}, "accepts default values that total exactly max_default_attribute_bytes") do
+      empty = %(<!DOCTYPE r [<!ATTLIST e d CDATA "">]><r><e/></r>)
+      Mica::XML.parse(empty, Mica::XML::ParserOptions.new(max_default_attribute_bytes: 0_i64)).xpath_float("count(//e[@d])").should eq(1)
+      hundred = %(<!DOCTYPE r [<!ATTLIST e d CDATA "#{"x" * 10}">]><r>#{"<e/>" * 10}</r>)
+      document = Mica::XML.parse(hundred, Mica::XML::ParserOptions.new(max_default_attribute_bytes: 100_i64))
+      document.xpath_float("count(//e[@d])").should eq(10)
+    end
+  end
+
+  context "just past the boundary: -1, a 1-byte default under 0, and 100 bytes under 99" do
+    it_satisfies({"MICA-LIMITS", "XML10-3.3.2-defaults"}, "refuses a negative limit and the default that passes the byte total") do
+      expect_raises(ArgumentError, "max_default_attribute_bytes must not be negative") do
+        Mica::XML::ParserOptions.new(max_default_attribute_bytes: -1_i64)
+      end
+      limit_error(%(<!DOCTYPE r [<!ATTLIST e d CDATA "x">]><r><e/></r>), Mica::XML::ParserOptions.new(max_default_attribute_bytes: 0_i64),
+        "DTD default attributes exceed max_default_attribute_bytes (0)")
+      hundred = %(<!DOCTYPE r [<!ATTLIST e d CDATA "#{"x" * 10}">]><r>#{"<e/>" * 10}</r>)
+      error = limit_error(hundred, Mica::XML::ParserOptions.new(max_default_attribute_bytes: 99_i64),
+        "DTD default attributes exceed max_default_attribute_bytes (99)")
+      # Raised at the tenth <e/>.
+      error.byte_offset.should be > hundred.index!("<e/>" * 9)
+    end
+  end
+end
+
+describe "content-model nesting boundaries (XML 1.0 3.2.1, MAX_CONTENT_MODEL_DEPTH)" do
+  context "at the boundary: one group and 256 nested groups" do
+    it_satisfies "MICA-LIMITS", "accepts content models nested 1 and 256 groups deep" do
+      Mica::XML.parse(content_model(1)).root.should_not be_nil
+      Mica::XML.parse(content_model(256)).root.should_not be_nil
+    end
+  end
+
+  context "just past the boundary: an empty group and 257 nested groups" do
+    it_satisfies "MICA-LIMITS", "rejects an empty group as a syntax error and the 257th group as a limit" do
+      empty = expect_raises(Mica::ParseError, "Expected a name") { Mica::XML.parse("<!DOCTYPE r [<!ELEMENT r ()>]><r/>") }
+      empty.class.should eq(Mica::ParseError)
+      xml = content_model(257)
+      error = limit_error(xml, Mica::XML::ParserOptions.default, "Content model nested deeper than 256")
+      # At the byte after the 257th '('.
+      error.byte_offset.should eq("<!DOCTYPE r [<!ELEMENT r ".bytesize + 257)
+    end
+  end
+end

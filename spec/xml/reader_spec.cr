@@ -386,3 +386,71 @@ describe Mica::XML::Reader do
     end
   end
 end
+
+private def expanded_text(xml : String) : String
+  Mica::XML.parse(xml).xpath_string("string(/a)")
+end
+
+private def expanded_attribute(xml : String) : String
+  Mica::XML.parse(xml).xpath_string("string(/a/@b)")
+end
+
+private def illegal_reference_error(xml : String, byte_offset : Int64) : Nil
+  error = expect_raises(Mica::ParseError, "Character reference to an illegal character") { Mica::XML.parse(xml) }
+  error.class.should eq(Mica::ParseError)
+  error.byte_offset.should eq(byte_offset)
+end
+
+private def declared_encoding_error(encoding : String, error_class : Mica::ParseError.class, message : String) : Nil
+  error = expect_raises(error_class, message) { Mica::XML.parse(%(<?xml version="1.0" encoding="#{encoding}"?><a/>)) }
+  error.class.should eq(error_class)
+end
+
+describe "Mica::XML::Reader character reference boundaries (XML 1.0 4.1, WFC: Legal Character)" do
+  context "at the boundary: the first and last character of each Char range" do
+    it_satisfies({"XML10-4.1-char-refs", "XML11-4.1-char-refs"}, "expands &#9; (1.0) and &#1; (1.1), and &#xD7FF;, &#xE000;, &#xFFFD; and &#x10FFFF;, in text and attributes") do
+      expanded_text("<a>&#9;</a>").should eq("\t")
+      expanded_text("<?xml version='1.1'?><a>&#1;</a>").should eq("\u0001")
+      {"D7FF" => '퟿', "E000" => '', "FFFD" => '�', "10FFFF" => '\u{10FFFF}'}.each do |hex, char|
+        expanded_text("<a>&#x#{hex};</a>").should eq(char.to_s)
+        expanded_attribute("<a b='&#x#{hex};'/>").should eq(char.to_s)
+        expanded_text("<a>&##{hex.to_i(16)};</a>").should eq(char.to_s)
+      end
+    end
+  end
+
+  context "just past the boundary: one code point outside each Char range" do
+    it_satisfies({"XML10-4.1-char-refs", "XML11-4.1-char-refs"}, "rejects &#8; (1.0) and &#0; (1.1) at the end of the reference") do
+      illegal_reference_error("<a>&#8;</a>", 7_i64)
+      illegal_reference_error("<?xml version='1.1'?><a>&#0;</a>", 28_i64)
+    end
+
+    it_satisfies "XML10-4.1-char-refs", "rejects &#x110000;, &#xD800;, &#xDFFF;, &#xFFFE; and a 20-digit reference past Int32, in text and attributes" do
+      {"x110000", "xD800", "xDFFF", "xFFFE", "99999999999999999999"}.each do |body|
+        text = "<a>&##{body};</a>"
+        illegal_reference_error(text, (text.bytesize - 4).to_i64)
+        attribute = "<a b='&##{body};'/>"
+        illegal_reference_error(attribute, (attribute.bytesize - 3).to_i64)
+      end
+    end
+  end
+end
+
+describe "Mica::XML::Reader EncName boundaries (XML 1.0 4.3.3, production [81])" do
+  context "at the boundary: the shortest name and names using every allowed class" do
+    it_satisfies "XML10-4.3.3-encoding-declaration", "reads a one-letter name and x.y_z-9 as well-formed names Mica does not decode, and accepts UTF-8 and iso-8859-1" do
+      declared_encoding_error("A", Mica::EncodingError, "Unsupported encoding 'A'")
+      declared_encoding_error("x.y_z-9", Mica::EncodingError, "Unsupported encoding 'x.y_z-9'")
+      Mica::XML.parse(%(<?xml version="1.0" encoding="UTF-8"?><a/>)).encoding.should eq("UTF-8")
+      Mica::XML.parse(%(<?xml version="1.0" encoding="iso-8859-1"?><a/>)).encoding.should eq("ISO-8859-1")
+    end
+  end
+
+  context "just past the boundary: an empty name, a leading digit and a byte outside the classes" do
+    it_satisfies "XML10-4.3.3-encoding-declaration", "rejects '', '9a', 'UTF 8', 'UTF-8!' and 'UTF+8' as ParseErrors, not EncodingErrors" do
+      {"", "9a", "UTF 8", "UTF-8!", "UTF+8"}.each do |name|
+        declared_encoding_error(name, Mica::ParseError, "Invalid encoding name '#{name}'")
+      end
+    end
+  end
+end
