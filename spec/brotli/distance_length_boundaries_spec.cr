@@ -37,7 +37,7 @@ end
 
 # The length code for *length* in *codes*: its index, extra bit count and
 # extra bits value.
-private def length_code(codes : Tuple, length : Int32) : {Int32, Int32, Int32}
+private def length_code(codes : Tuple, length : UInt32) : {Int32, Int32, UInt32}
   codes.each_with_index do |(base, extra_bits), index|
     return {index, extra_bits, length - base} if base <= length < base + (1 << extra_bits)
   end
@@ -46,7 +46,7 @@ end
 
 # The distance code (NPOSTFIX 0, NDIRECT 0) for *distance*: the code, its
 # extra bit count and extra bits value (RFC 7932, section 4).
-private def distance_code(distance : Int32) : {Int32, Int32, Int32}
+private def distance_code(distance : UInt32) : {Int32, Int32, UInt32}
   (16...64).each do |code|
     offset_code = code - 16
     extra_bits = 1 + (offset_code >> 1)
@@ -58,7 +58,7 @@ end
 
 # The *index*-th literal of the test pattern: 'a' to 'd', not periodic at
 # the distances tested.
-private def pattern_literal(index : Int32) : UInt8
+private def pattern_literal(index : UInt32) : UInt8
   ('a'.ord + (index * 7 // 3) % 4).to_u8
 end
 
@@ -72,21 +72,21 @@ end
 # followed by a last metadata meta-block of 64 bytes. The decoder takes its
 # fast path only while enough input remains, so the second form runs the
 # command through the fast path and the first through the careful one.
-private def one_command(*, window_bits : Int32 = 16, literals : Int32, copy_length : Int32, distance : Int32,
-                        length : Int32? = nil) : {Bytes, Bytes}
+private def one_command(*, window_bits : UInt8 = 16, literals : UInt32, copy_length : UInt32, distance : UInt32,
+                        length : UInt32? = nil) : {Bytes, Bytes}
   {false, true}.map do |padded|
     one_command_stream(window_bits, literals, copy_length, distance, length || literals + copy_length, padded)
   end
 end
 
-private def one_command_stream(window_bits : Int32, literals : Int32, copy_length : Int32, distance : Int32,
-                               length : Int32, padded : Bool) : Bytes
+private def one_command_stream(window_bits : UInt8, literals : UInt32, copy_length : UInt32, distance : UInt32,
+                               length : UInt32, padded : Bool) : Bytes
   insert_code, insert_bits, insert_extra = length_code(INSERT_CODES, literals)
   copy_code, copy_bits, copy_extra = length_code(COPY_CODES, copy_length)
   code, distance_bits, distance_extra = distance_code(distance)
   writer = BrotliStreams::BitWriter.new
-  BrotliStreams.window(writer, window_bits)
-  BrotliStreams.metablock_header(writer, length, last: !padded)
+  BrotliStreams.window(writer, window_bits.to_i32)
+  BrotliStreams.metablock_header(writer, length.to_i32, last: !padded)
   3.times { writer.bits(0, 1) } # NBLTYPESL, NBLTYPESI, NBLTYPESD = 1
   writer.bits(0, 2).bits(0, 4)  # NPOSTFIX 0, NDIRECT 0
   writer.bits(0, 2)             # context mode LSB6
@@ -113,18 +113,18 @@ private def one_command_stream(window_bits : Int32, literals : Int32, copy_lengt
 end
 
 # What `one_command` decodes to when the copy is a back reference.
-private def expected_copy(literals : Int32, copy_length : Int32, distance : Int32) : Bytes
-  output = Bytes.new(literals + copy_length)
+private def expected_copy(literals : UInt32, copy_length : UInt32, distance : UInt32) : Bytes
+  output = Bytes.new((literals + copy_length).to_i32)
   literals.times { |index| output[index] = pattern_literal(index) }
   copy_length.times { |index| output[literals + index] = output[literals + index - distance] }
   output
 end
 
-# A dictionary word of the RFC's tables (Appendix A): DOFFSET and NDBITS
-# for the word lengths these specs use.
-private def dictionary_word(length : Int32, index : Int32) : Bytes
-  offset = {4 => 0, 24 => 122_016}[length]
-  Mica::Brotli::Dictionary::DATA[offset + index * length, length]
+# A dictionary word of the RFC's tables (Appendix A), by DOFFSET for
+# the word lengths these specs use (4 and 24).
+private def dictionary_word(length : UInt8, index : UInt16) : Bytes
+  offset = length == 24 ? 122_016 : 0
+  Mica::Brotli::Dictionary::DATA[offset + index.to_i32 * length, length.to_i32]
 end
 
 # Uppercases the first character of *word* by RFC 7932's rule (section
@@ -187,7 +187,7 @@ describe "Mica::Brotli distance and length boundaries" do
         decode(one_command(literals: 0, copy_length: 24, distance: 3_872, length: 27)).should eq(expected.to_slice)
         # The last 4-byte word (index 1,023) with transform 120.
         last_four = uppercase_first(dictionary_word(4, 1_023))
-        decode(one_command(literals: 0, copy_length: 4, distance: (120 << 10) + 1_023 + 1, length: 7))
+        decode(one_command(literals: 0, copy_length: 4, distance: (120_u32 << 10) + 1_023 + 1, length: 7))
           .should eq(" #{String.new(last_four)}='".to_slice)
       end
     end
@@ -201,7 +201,7 @@ describe "Mica::Brotli distance and length boundaries" do
       end
 
       it_satisfies "BROTLI-7932-8-dictionary", "refuses transform 121 of a 4-byte word" do
-        expect_malformed(one_command(literals: 0, copy_length: 4, distance: (121 << 10) + 1, length: 8),
+        expect_malformed(one_command(literals: 0, copy_length: 4, distance: (121_u32 << 10) + 1, length: 8),
           "Dictionary transform 121 does not exist")
       end
     end
