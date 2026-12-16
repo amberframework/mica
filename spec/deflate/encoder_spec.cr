@@ -409,11 +409,14 @@ describe "Mica::Deflate encoders, one-shot output ceiling (RFC 1951 2)" do
       it_satisfies "DEFLATE-ENC-1951-3.2.4-stored", "encodes 2,147,319,801 bytes at level 0 in one call" do
         with_zero_input(LARGEST_STORED_INPUT) do |input|
           output = Mica::Deflate.encode(input, level: 0)
-          output.size.should eq(Int32::MAX - 16)
-          output[0, 5].should eq(Bytes[0x00, 0xFF, 0xFF, 0x00, 0x00])
-          # The last block holds the remaining 65,526 bytes and sets BFINAL.
-          output[output.size - 65_526 - 5, 5].should eq(Bytes[0x01, 0xF6, 0xFF, 0x09, 0x00])
-          GC.free(output.to_unsafe.as(Void*))
+          begin
+            output.size.should eq(Int32::MAX - 16)
+            output[0, 5].should eq(Bytes[0x00, 0xFF, 0xFF, 0x00, 0x00])
+            # The last block holds the remaining 65,526 bytes and sets BFINAL.
+            output[output.size - 65_526 - 5, 5].should eq(Bytes[0x01, 0xF6, 0xFF, 0x09, 0x00])
+          ensure
+            GC.free(output.to_unsafe.as(Void*))
+          end
         end
       end
     end

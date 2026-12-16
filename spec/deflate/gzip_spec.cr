@@ -1,4 +1,3 @@
-require "digest/crc32"
 require "./support/bit_writer"
 
 # Conformance specs for gzip streams (RFC 1952) in Mica::Gzip: the member
@@ -127,14 +126,35 @@ private class ZeroMemberIO < IO
   end
 end
 
-# The CRC-32 of *count* zero bytes (*count* below 2^32), from the
-# standard library's CRC-32 by halving, so it reads no 4 GiB buffer.
+# The CRC-32 (RFC 1952 section 8) of *count* zero bytes, without reading
+# them: zero bytes multiply the CRC register by x^(8 * count) modulo the
+# polynomial, which square-and-multiply gives in about 64 steps (zlib's
+# `x2nmodp`, in the reflected bit order of 0xEDB88320). Written here so
+# the spec depends on neither Mica's CRC-32 nor a zlib binding.
 private def zeros_crc32(count : UInt64) : UInt32
-  return 0_u32 if count == 0
-  return Digest::CRC32.update(Bytes[0], zeros_crc32(count - 1)) if count.odd?
-  half = count // 2
-  half_crc = zeros_crc32(half)
-  Digest::CRC32.combine(half_crc, half_crc, half.to_i32)
+  # x^(2^k) for k = 3 onward: x^8 is 1 << (31 - 8) in reflected order.
+  power = 1_u32 << 23
+  register = 1_u32 << 31 # x^0
+  remaining = count
+  while remaining > 0
+    register = crc32_multiply(power, register) if remaining.odd?
+    power = crc32_multiply(power, power)
+    remaining >>= 1
+  end
+  ~crc32_multiply(register, 0xFFFF_FFFF_u32)
+end
+
+# The product of *left* and *right* modulo the CRC-32 polynomial, both
+# in reflected bit order (zlib's `multmodp`).
+private def crc32_multiply(left : UInt32, right : UInt32) : UInt32
+  product = 0_u32
+  mask = 1_u32 << 31
+  while mask != 0
+    product ^= right if left & mask != 0
+    mask >>= 1
+    right = right & 1 == 1 ? (right >> 1) ^ 0xEDB8_8320_u32 : right >> 1
+  end
+  product
 end
 
 # Reads a `ZeroMemberIO` member through `Gzip::Reader` to its end and
@@ -370,8 +390,9 @@ describe Mica::Gzip do
   # each costs time (about 4 GiB of copying and CRC-32), not memory, and
   # runs with MICA_LARGE_SPECS=1, as CI's `spec` job sets.
   describe "ISIZE of a member past 4 GiB (RFC 1952 2.3.1)" do
-    it_satisfies "DEFLATE-1952-2.3-isize", "builds members that decode, with zeros_crc32 equal to the decoder's CRC-32" do
-      {0_u64, 1_u64, 65_535_u64, 65_536_u64, 200_001_u64}.each do |size|
+    it_satisfies "DEFLATE-1952-2.3-isize", "builds members that decode, with zeros_crc32 equal to the bitwise reference CRC-32" do
+      {0_u64, 1_u64, 2_u64, 3_u64, 1_000_u64, 65_535_u64, 65_536_u64, 200_001_u64}.each do |size|
+        zeros_crc32(size).should eq(DeflateConformance.reference_crc32(Bytes.new(size)))
         input = ZeroMemberIO.new(size, zeros_crc32(size), size.to_u32).getb_to_end
         Mica::Gzip.decode(input, limits: DeflateConformance::LIMITS, timeout: nil).should eq(Bytes.new(size))
       end
@@ -383,8 +404,8 @@ describe Mica::Gzip do
     if ENV["MICA_LARGE_SPECS"]? == "1"
       below_wrap = UInt32::MAX.to_u64 # 2^32 - 1
       crc_below_wrap = zeros_crc32(below_wrap)
-      crc_at_wrap = Digest::CRC32.update(Bytes[0], crc_below_wrap)
-      crc_past_wrap = Digest::CRC32.update(Bytes[0], crc_at_wrap)
+      crc_at_wrap = zeros_crc32(below_wrap + 1)
+      crc_past_wrap = zeros_crc32(below_wrap + 2)
 
       context "at the boundary: members of 2^32 - 1, 2^32 and 2^32 + 1 bytes" do
         it_satisfies "DEFLATE-1952-2.3-isize", "accepts 4,294,967,295 bytes with ISIZE 0xFFFFFFFF" do
