@@ -206,8 +206,8 @@ describe Mica::HTTP2::FieldRules do
     describe "field name bytes 0x21-0x40 and 0x5b-0x7e (RFC 9113 8.2.1)" do
       context "at the boundary: 0x21, 0x40, 0x5b and 0x7e, and a leading colon" do
         it_satisfies "H2-9113-8.2.1-names", "takes names holding the first and last byte of each allowed range" do
-          {0x21, 0x40, 0x5b, 0x7e}.each do |byte|
-            name = String.new(Bytes['x'.ord.to_u8, byte.to_u8])
+          {0x21_u8, 0x40_u8, 0x5b_u8, 0x7e_u8}.each do |byte|
+            name = String.new(Bytes['x'.ord.to_u8, byte])
             Rules.field_violation(C.header(name, "v")).should be_nil
             answer_to(request_with({name, "v"})).should eq "ok"
           end
@@ -217,8 +217,8 @@ describe Mica::HTTP2::FieldRules do
 
       context "just past the boundary: 0x20, 0x41, 0x5a and 0x7f, 0xff and an inner colon" do
         it_satisfies "H2-9113-8.2.1-names", "refuses names holding the byte next to each allowed range" do
-          {0x20, 0x41, 0x5a, 0x7f, 0x80, 0xff, 0x3a}.each do |byte|
-            name = String.new(Bytes['x'.ord.to_u8, byte.to_u8])
+          {0x20_u8, 0x41_u8, 0x5a_u8, 0x7f_u8, 0x80_u8, 0xff_u8, 0x3a_u8}.each do |byte|
+            name = String.new(Bytes['x'.ord.to_u8, byte])
             Rules.field_violation(C.header(name, "v"))
               .should eq "Field name #{name.inspect} holds byte 0x#{byte.to_s(16).rjust(2, '0')}"
             answer_to(request_with({name, "v"})).should eq "stream 1 ProtocolError"
@@ -231,8 +231,8 @@ describe Mica::HTTP2::FieldRules do
     describe "field value bytes (RFC 9113 8.2.1)" do
       context "at the boundary: the bytes next to NUL, LF and CR, and inner whitespace" do
         it_satisfies "H2-9113-8.2.1-values", "takes 0x01, 0x0b, 0x0c, 0x0e, 0x7f, 0xff and inner SP and HTAB" do
-          {0x01, 0x09, 0x0b, 0x0c, 0x0e, 0x20, 0x7f, 0xff}.each do |byte|
-            value = String.new(Bytes['a'.ord.to_u8, byte.to_u8, 'b'.ord.to_u8])
+          {0x01_u8, 0x09_u8, 0x0b_u8, 0x0c_u8, 0x0e_u8, 0x20_u8, 0x7f_u8, 0xff_u8}.each do |byte|
+            value = String.new(Bytes['a'.ord.to_u8, byte, 'b'.ord.to_u8])
             Rules.field_violation(C.header("x", value)).should be_nil
             answer_to(request_with({"x", value})).should eq "ok"
           end
@@ -242,8 +242,8 @@ describe Mica::HTTP2::FieldRules do
 
       context "just past the boundary: NUL, LF and CR, and SP or HTAB at either end" do
         it_satisfies "H2-9113-8.2.1-values", "refuses NUL, LF and CR, and a value that starts or ends with SP or HTAB" do
-          {0x00, 0x0a, 0x0d}.each do |byte|
-            value = String.new(Bytes['a'.ord.to_u8, byte.to_u8, 'b'.ord.to_u8])
+          {0x00_u8, 0x0a_u8, 0x0d_u8}.each do |byte|
+            value = String.new(Bytes['a'.ord.to_u8, byte, 'b'.ord.to_u8])
             Rules.field_violation(C.header("x", value)).should eq "Field x has a NUL, CR or LF in its value"
             answer_to(request_with({"x", value})).should eq "stream 1 ProtocolError"
           end
