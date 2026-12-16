@@ -10,6 +10,18 @@
   `ConnectionStateError` (which it already does for
   SETTINGS_MAX_CONCURRENT_STREAMS) and opens a new connection.
 
+- `HTTP2::Connection#send_headers` and `#send_trailers` check the block
+  they send with the same `HTTP2::FieldRules` check the peer applies (a
+  client's request, a server's informational or final response, or
+  trailers; RFC 9113 sections 8.2.1 and 8.3). A block that breaks a rule,
+  such as a pseudo-header field in trailers, an undefined pseudo-header,
+  a pseudo-header after a regular field, or CR, LF or NUL in a value, raises
+  `ArgumentError` ("Cannot send trailers on stream 1: Pseudo-header field
+  :status in trailers") and queues nothing. Upgrade: such a block was sent
+  before and the peer reset the stream; an application that builds header
+  lists from untrusted input checks them first or rescues `ArgumentError`.
+  Requirement `H2-9113-8.3-outbound`.
+
 ## 0.10.4 (2026-12-13)
 
 A WebSocket server over HTTP/2 can take a message in, and send one, with

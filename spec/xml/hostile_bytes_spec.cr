@@ -167,3 +167,51 @@ describe "Mica::XML hostile bytes matrix" do
     end
   end
 end
+
+# The edges of the Char production (XML 1.0 2.2) and of XML 1.1's
+# RestrictedChar (XML 1.1 2.2), one character at a time in element text.
+private def text_of(source : String | Bytes) : String
+  Mica::XML.parse(source).xpath_string("string(/a)")
+end
+
+private def char_error(source : String | Bytes, error_class : Mica::ParseError.class, message : String, byte_offset : Int64) : Nil
+  error = expect_raises(error_class, message) { Mica::XML.parse(source) }
+  error.class.should eq(error_class)
+  error.byte_offset.should eq(byte_offset)
+end
+
+describe "Char and RestrictedChar boundaries (XML 1.0 2.2, XML 1.1 2.2)" do
+  context "at the boundary: the first and last character of each Char range" do
+    it_satisfies({"XML10-2.2-Char", "XML11-2.2-restricted-chars"}, "accepts TAB and #x20, #xD7FF and #xE000, #xFFFD and #x10FFFF, and #x7E and #xA0 in 1.1") do
+      text_of("<a>\t</a>").should eq("\t")
+      text_of("<a> </a>").should eq(" ")
+      text_of("<a>퟿</a>").should eq("퟿")
+      text_of("<a></a>").should eq("")
+      text_of("<a>�</a>").should eq("�")
+      text_of("<a>\u{10FFFF}</a>").should eq("\u{10FFFF}")
+      text_of("<?xml version='1.1'?><a>~</a>").should eq("~")
+      text_of("<?xml version='1.1'?><a> </a>").should eq(" ")
+    end
+  end
+
+  context "just past the boundary: one character outside each Char range" do
+    it_satisfies({"XML10-2.2-Char", "XML11-2.2-restricted-chars"}, "rejects #x1F, #x8 and #xFFFE, and #x7F and #x9F in 1.1, as ParseErrors at the character") do
+      char_error("<a>\u001F</a>", Mica::ParseError, "Character U+001F is not allowed in XML", 3_i64)
+      char_error("<a>\u0008</a>", Mica::ParseError, "Character U+0008 is not allowed in XML", 3_i64)
+      char_error("<a>￾</a>", Mica::ParseError, "Character U+FFFE is not allowed in XML", 3_i64)
+      char_error("<?xml version='1.1'?><a>\u007F</a>", Mica::ParseError,
+        "Character U+007F must be written as a character reference in XML 1.1", 24_i64)
+      char_error("<?xml version='1.1'?><a>\u009F</a>", Mica::ParseError,
+        "Character U+009F must be written as a character reference in XML 1.1", 24_i64)
+    end
+
+    it_satisfies({"XML10-2.2-Char", "XML10-4.3.3-encoding-errors"}, "rejects the surrogates #xD800 and #xDFFF and #x110000 as EncodingErrors at their first byte") do
+      char_error(Bytes[0x3C, 0x61, 0x3E, 0xED, 0xA0, 0x80, 0x3C, 0x2F, 0x61, 0x3E], Mica::EncodingError,
+        "Invalid UTF-8: UTF-8 encoding of a UTF-16 surrogate at byte 0xED", 3_i64)
+      char_error(Bytes[0x3C, 0x61, 0x3E, 0xED, 0xBF, 0xBF, 0x3C, 0x2F, 0x61, 0x3E], Mica::EncodingError,
+        "Invalid UTF-8: UTF-8 encoding of a UTF-16 surrogate at byte 0xED", 3_i64)
+      char_error(Bytes[0x3C, 0x61, 0x3E, 0xF4, 0x90, 0x80, 0x80, 0x3C, 0x2F, 0x61, 0x3E], Mica::EncodingError,
+        "Invalid UTF-8: UTF-8 sequence above U+10FFFF at byte 0xF4", 3_i64)
+    end
+  end
+end

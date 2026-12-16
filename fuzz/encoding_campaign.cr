@@ -95,7 +95,7 @@ iterations.times do |iteration|
         mismatches += 1
         failures << "#{seed}:#{iteration} #{codec} #{mode} #{direction} chunked output differs"
       end
-      bound = direction == :decode ? codec.max_decoded_size(input.size) : codec.max_encoded_size(input.size, mode)
+      bound = direction == :decode ? codec.max_decoded_size(input.size.to_u32) : codec.max_encoded_size(input.size.to_u32, mode)
       if whole.size > bound
         overruns += 1
         failures << "#{seed}:#{iteration} #{codec} #{mode} #{direction} wrote #{whole.size} > bound #{bound}"

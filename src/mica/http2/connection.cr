@@ -413,7 +413,12 @@ module Mica::HTTP2
     # *end_stream* is a trailer block.
     #
     # Field names are sent lowercase and connection-specific fields
-    # (section 8.2.2) are left out.
+    # (section 8.2.2) are left out. The block is then checked as the peer
+    # will check it (sections 8.2.1 and 8.3): a request with
+    # `FieldRules.check_request`, a response or informational block with
+    # `FieldRules.check_response`, trailers with `FieldRules.check_trailers`.
+    # A block that breaks a rule raises `ArgumentError` naming the rule,
+    # and nothing is queued.
     def send_headers(stream_id : Int32, headers : Array(HPACK::Header), end_stream : Bool = false) : Nil
       check_not_terminated
       list_of_headers = outbound_headers(headers)
@@ -425,12 +430,14 @@ module Mica::HTTP2
       raise StreamClosedError.new("Stream #{stream_id} is closed for sending") unless stream.local_open?
       if stream.final_headers_sent?
         raise ConnectionStateError.new("Stream #{stream_id} already sent its headers; trailers need end_stream") unless end_stream
+        check_outbound(stream_id, "trailers", FieldRules.check_trailers(list_of_headers))
         write_header_block(stream_id, list_of_headers, true)
         local_ended(stream)
         return
       end
       informational = @role.server? && informational_status?(list_of_headers)
       raise ArgumentError.new("An informational response cannot end the stream") if informational && end_stream
+      check_outbound(stream_id, "a response", FieldRules.check_response(list_of_headers))
       write_header_block(stream_id, list_of_headers, end_stream)
       stream.final_headers_sent = true unless informational
       local_ended(stream) if end_stream
@@ -583,12 +590,17 @@ module Mica::HTTP2
       send_data(stream_id, Bytes.empty, end_stream: true)
     end
 
-    # Sends a trailer block, which ends our side of the stream.
+    # Sends a trailer block, which ends our side of the stream. A block
+    # that breaks `FieldRules.check_trailers` (a pseudo-header field, or a
+    # field RFC 9113 section 8.2 forbids) raises `ArgumentError` naming the
+    # rule, and nothing is queued.
     def send_trailers(stream_id : Int32, headers : Array(HPACK::Header)) : Nil
       check_not_terminated
       stream = sendable_stream(stream_id)
       raise ConnectionStateError.new("Stream #{stream_id} has sent no headers yet") unless stream.final_headers_sent?
-      write_header_block(stream_id, outbound_headers(headers), true)
+      list_of_headers = outbound_headers(headers)
+      check_outbound(stream_id, "trailers", FieldRules.check_trailers(list_of_headers))
+      write_header_block(stream_id, list_of_headers, true)
       local_ended(stream)
     end
 
@@ -1287,6 +1299,8 @@ module Mica::HTTP2
       if !@peer_enable_connect_protocol && list_of_headers.any? { |header| header.name == FieldRules::PROTOCOL_PSEUDO_NAME }
         raise ConnectionStateError.new("The server has not sent SETTINGS_ENABLE_CONNECT_PROTOCOL 1; :protocol cannot be sent")
       end
+      check_outbound(stream_id, "a request",
+        FieldRules.check_request(list_of_headers, allows_extended_connect: @peer_enable_connect_protocol))
       @highest_local_stream_id = stream_id
       @streams_opened_in_window += 1
       stream = Stream.new(stream_id, end_stream ? StreamState::HalfClosedLocal : StreamState::Open,
@@ -1648,6 +1662,15 @@ module Mica::HTTP2
     private def informational_status?(list_of_headers : Array(HPACK::Header)) : Bool
       status = list_of_headers.find { |header| header.name == ":status" }
       !status.nil? && status.value.starts_with?('1')
+    end
+
+    # Raises `ArgumentError` naming the rule *result* reports broken, so a
+    # malformed block we would send (RFC 9113 sections 8.2.1 and 8.3) fails
+    # here, before anything is queued, instead of at the peer.
+    private def check_outbound(stream_id : Int32, kind : String, result : FieldRules::Result) : Nil
+      if violation = result.violation
+        raise ArgumentError.new("Cannot send #{kind} on stream #{stream_id}: #{violation}")
+      end
     end
 
     # Returns *list_of_headers* with lowercase names and without the

@@ -183,13 +183,13 @@ describe "Mica::Encoding UTF-16 fast paths" do
       big_endian = codec.utf16_be? || codec.ucs2_be?
       ROUNDS.times do
         input = random_utf16_bytes(random, big_endian)
-        bound = codec.max_decoded_size(input.size).to_i32 + Mica::Encoding::MIN_OUTPUT_BYTES
+        bound = codec.max_decoded_size(input.size.to_u32).to_i32 + Mica::Encoding::MIN_OUTPUT_BYTES
         result = codec.decoder(ErrorMode::Replacement).convert(input, Bytes.new(bound), last: true)
         result.status.should eq(Mica::Encoding::Status::InputEmpty)
         result.read.should eq(input.size)
 
         text = random_utf8_bytes(random)
-        bound = codec.max_encoded_size(text.size, ErrorMode::Replacement).to_i32 + Mica::Encoding::MIN_OUTPUT_BYTES
+        bound = codec.max_encoded_size(text.size.to_u32, ErrorMode::Replacement).to_i32 + Mica::Encoding::MIN_OUTPUT_BYTES
         result = codec.encoder(ErrorMode::Replacement).convert(text, Bytes.new(bound), last: true)
         result.status.should eq(Mica::Encoding::Status::InputEmpty)
         result.read.should eq(text.size)

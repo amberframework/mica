@@ -164,4 +164,27 @@ module Offending
 
     BOX = Box.new
   end
+
+  # The marker inside a string literal on the reported line is not a comment.
+  QUOTED = (label = "# mica: static array by value"; StaticArray(UInt32, 2048).new(0_u32))
+
+  # Nor on the last line of a multi-line string just above.
+  NOTE = "the next table is not marked:
+  # mica: static array by value"
+  AFTER_STRING = StaticArray(UInt32, 2048).new(0_u32)
+
+  # A tuple and a named tuple of StaticArrays.
+  PAIRS = {StaticArray(UInt32, 300).new(0_u32), StaticArray(UInt32, 300).new(0_u32)}
+  NAMED = {low: StaticArray(UInt32, 300).new(0_u32), high: StaticArray(UInt32, 300).new(0_u32)}
+
+  # A generic struct with its own StaticArray field.
+  struct Gen(T)
+    @data = StaticArray(UInt32, 512).new(0_u32)
+  end
+
+  GENERIC = Gen(Int32).new
+
+  # One byte group past the limit: 1,024 + 4 bytes in a tuple and a named tuple.
+  TUPLE_PAST = {StaticArray(UInt32, 256).new(0_u32), StaticArray(UInt8, 4).new(0_u8)}
+  NAMED_PAST = {wide: StaticArray(UInt32, 256).new(0_u32), tail: StaticArray(UInt8, 4).new(0_u8)}
 end

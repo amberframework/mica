@@ -834,6 +834,65 @@ describe Mica::HTTP2::Connection do
       connection.reset_stream(1) # already closed: nothing to do
     end
 
+    describe "outbound header blocks (RFC 9113 8.2.1, 8.3)" do
+      context "at the boundary: blocks that keep every rule" do
+        it_satisfies "H2-9113-8.3-outbound", "sends a valid request, informational and final response, and trailers" do
+          client = Peer.new(role: H2::Role::Client, limits: H2::ConnectionLimits::CLIENT)
+          client.connection.send_headers(1, C.request + [C.header("x-tab", "a\tb")])
+          client.connection.send_trailers(1, [C.header("grpc-status", "0")])
+          client.header_blocks(client.frames).should eq [C.request + [C.header("x-tab", "a\tb")], [C.header("grpc-status", "0")]]
+
+          peer = Peer.new
+          peer.request(1)
+          peer.frames
+          peer.connection.send_headers(1, C.response("100"))
+          peer.connection.send_headers(1, C.response("999") + [C.header("x-a", "b")])
+          peer.connection.send_trailers(1, [C.header("grpc-status", "0")])
+          peer.header_blocks(peer.frames).should eq [C.response("100"), C.response("999") + [C.header("x-a", "b")],
+                                                     [C.header("grpc-status", "0")]]
+        end
+      end
+
+      context "just past the boundary: one field that breaks a rule" do
+        it_satisfies "H2-9113-8.3-outbound", "raises ArgumentError naming the rule and queues nothing" do
+          peer = Peer.new
+          peer.request(1)
+          peer.frames
+          connection = peer.connection
+          {
+            [C.header("x-a", "b"), C.header(":status", "200")] => "Cannot send a response on stream 1: Pseudo-header field :status after a regular field",
+            C.response + [C.header("x", "a\r\nb")]             => "Cannot send a response on stream 1: Field x has a NUL, CR or LF in its value",
+            C.response("099")                                  => "Cannot send a response on stream 1: :status \"099\" is not a three-digit code",
+            C.response + [C.header(":path", "/")]              => "Cannot send a response on stream 1: Pseudo-header field :path is not a response field",
+          }.each do |list, message|
+            expect_raises(ArgumentError, message) { connection.send_headers(1, list) }
+            connection.outbound_bytes.should eq 0
+          end
+          connection.send_headers(1, C.response)
+          peer.frames
+          expect_raises(ArgumentError, "Cannot send trailers on stream 1: Pseudo-header field :status in trailers") do
+            connection.send_trailers(1, [C.header(":status", "200")])
+          end
+          expect_raises(ArgumentError, "Cannot send trailers on stream 1: Pseudo-header field :status in trailers") do
+            connection.send_headers(1, [C.header(":status", "200")], end_stream: true)
+          end
+          connection.outbound_bytes.should eq 0
+          # The stream is still open: valid trailers go out.
+          connection.send_trailers(1, [C.header("grpc-status", "0")])
+          peer.header_blocks(peer.frames).should eq [[C.header("grpc-status", "0")]]
+
+          client = Peer.new(role: H2::Role::Client, limits: H2::ConnectionLimits::CLIENT)
+          client.frames
+          expect_raises(ArgumentError, "Cannot send a request on stream 1: Pseudo-header field :foo is not a request field") do
+            client.connection.send_headers(1, C.request + [C.header(":foo", "bar")])
+          end
+          client.connection.outbound_bytes.should eq 0
+          client.connection.stream_state(1).should eq H2::StreamState::Idle
+          client.connection.next_stream_id.should eq 1
+        end
+      end
+    end
+
     it_satisfies "H2-API-client", "as a client opens streams, reads responses and checks their content-length" do
       client = Peer.new(role: H2::Role::Client, limits: H2::ConnectionLimits::CLIENT)
       connection = client.connection

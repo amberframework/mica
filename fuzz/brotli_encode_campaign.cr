@@ -5,6 +5,7 @@
 #
 #   crystal-alpha build --release --link-flags DIR/libbrotli.a fuzz/brotli_encode_campaign.cr -o brotli_encode_campaign
 #   brotli_encode_campaign SEED CASES
+#   brotli_encode_campaign edges
 #
 # Each case draws a quality (0 to 11), a window (10 to 24), an input
 # family (text, JSON, HTML, random, runs, binary records, repeats,
@@ -12,6 +13,11 @@
 # case in eight goes through Mica::Brotli::Writer with random write sizes
 # and flushes. A failing case prints its seed and parameters and writes
 # its input to brotli-encode-failure-SEED-CASE.bin.
+#
+# `edges` runs the fixed meta-block length edges instead (RFC 7932 9.2,
+# MLEN at most 2^24): text of 16,777,216 and 16,777,217 bytes at
+# window_bits 24 and qualities 1, 5 and 9, one-shot, each decoded by
+# libbrotlidec and by Mica.
 require "../src/mica/brotli"
 
 lib LibRef
@@ -103,6 +109,27 @@ def encode_streaming(input : Bytes, quality : Int32, window_bits : Int32, random
   writer.close
   io.to_slice
 end
+
+# Runs the fixed meta-block length edges and exits: 0 when every stream
+# decodes to its input in both decoders.
+def run_edges : NoReturn
+  failures = 0
+  random = Random.new(2_024)
+  {16_777_216, 16_777_217}.each do |size|
+    input = generate(0, size, random)
+    {1, 5, 9}.each do |quality|
+      encoded = Mica::Brotli.encode(input, quality: quality, window_bits: 24)
+      reference_ok = reference_decode(encoded, input.size) == input
+      mica_ok = mica_decode(encoded) == input
+      failures += 1 unless reference_ok && mica_ok
+      puts "edge size=#{size} window_bits=24 quality=#{quality} encoded=#{encoded.size} libbrotlidec=#{reference_ok} mica=#{mica_ok}"
+    end
+  end
+  puts "edges failures=#{failures}"
+  exit(failures == 0 ? 0 : 1)
+end
+
+run_edges if ARGV[0]? == "edges"
 
 seed = (ARGV[0]? || "1").to_u64
 cases = (ARGV[1]? || "1000").to_i
