@@ -120,10 +120,8 @@ module Mica::Regex
       end
     end
 
-    # One step of an extended class `(?[...])`, in postfix order.
+    # An operator of an extended class `(?[...])`.
     enum SetOperation
-      # Push the set of the step's class.
-      Operand
       # `!`: the complement of the top set.
       Complement
       # `&`: the code points in both of the top two sets.
@@ -137,9 +135,16 @@ module Mica::Regex
       SymmetricDifference
     end
 
-    # A step of an extended class: *set_operation*, and for
-    # `SetOperation::Operand` the *operand* class it reads (nil otherwise).
-    record SetStep, set_operation : SetOperation, operand : CharClass? = nil
+    # An operand step of an extended class: push the set of *char_class*.
+    record SetOperand, char_class : CharClass
+
+    # An operator step of an extended class: apply *set_operation* to the
+    # top set (`Complement`) or the top two sets (the others).
+    record SetOperator, set_operation : SetOperation
+
+    # One step of an extended class, in postfix order: an operand or an
+    # operator, each with exactly the data it needs.
+    alias SetStep = SetOperand | SetOperator
 
     # PCRE2's Perl extended class `(?[...])`: classes combined with `&`,
     # `+`, `|`, `-`, `^` and `!` (UTS #18 RL1.3). *list_of_steps* holds

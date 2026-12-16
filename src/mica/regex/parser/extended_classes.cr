@@ -2,7 +2,7 @@ module Mica::Regex
   class Parser
     # The deepest nesting of `(...)` and `[...]` in an extended class,
     # counting the class itself (PCRE2's ECLASS_NEST_LIMIT).
-    MAX_EXTENDED_CLASS_DEPTH = 15
+    MAX_EXTENDED_CLASS_DEPTH = 15_u8
 
     # What the item before the parser's position in an extended class was
     # (PCRE2's class_op_state).
@@ -28,9 +28,14 @@ module Mica::Regex
       list_of_steps = [] of Ast::SetStep
       @ledger.charge_array(0, sizeof(Ast::SetOperation), "an extended class", start)
       list_of_operators = [] of Ast::SetOperation
-      # The operator stack's height at each open `(`.
-      @ledger.charge_array(0, sizeof(Int32), "an extended class", start)
-      list_of_group_bases = [] of Int32
+      # The operator stack's height at each open `(`. Every operator takes
+      # at least one pattern byte, so a height is at most `max_pattern_bytes`
+      # (a positive `Int32`), which `UInt32` holds.
+      @ledger.charge_array(0, sizeof(UInt32), "an extended class", start)
+      list_of_group_bases = [] of UInt32
+      # The open `(` groups and nested classes around the parser, the class
+      # itself counted: at most `MAX_EXTENDED_CLASS_DEPTH`.
+      depth = 1_u8
       state = SetOperandState::Empty
       inside_quote = false
       c = read_char
@@ -71,18 +76,19 @@ module Mica::Regex
           if state.operand?
             syntax_error("unexpected expression in extended character class (no preceding operator)", @pos)
           end
-          if list_of_group_bases.size + 1 >= MAX_EXTENDED_CLASS_DEPTH
+          if depth >= MAX_EXTENDED_CLASS_DEPTH
             syntax_error("extended character class nesting is too deep", @pos - 1)
           end
           if c == '['.ord
             operand = read_class_body(@pos - 1, true)
             @ledger.charge_append(sizeof(Ast::SetStep), "an extended class step", start)
-            list_of_steps << Ast::SetStep.new(Ast::SetOperation::Operand, operand)
+            list_of_steps << Ast::SetOperand.new(operand)
             state = SetOperandState::Operand
           else
             syntax_error("missing closing parenthesis", @pos) if @pos >= @bytes.size
-            @ledger.charge_append(sizeof(Int32), "an extended class group", start)
-            list_of_group_bases << list_of_operators.size
+            @ledger.charge_append(sizeof(UInt32), "an extended class group", start)
+            list_of_group_bases << list_of_operators.size.to_u32
+            depth += 1
             state = SetOperandState::Empty
             # The character after `(` is read here and handled at the top
             # of the loop, as PCRE2 does.
@@ -102,7 +108,11 @@ module Mica::Regex
           if state.empty?
             syntax_error("empty expression in extended character class", @pos)
           end
-          base = c == ')'.ord ? list_of_group_bases.pop : 0
+          base = 0_u32
+          if c == ')'.ord
+            base = list_of_group_bases.pop
+            depth -= 1
+          end
           while list_of_operators.size > base
             add_set_step(list_of_steps, list_of_operators.pop, start)
           end
@@ -118,7 +128,7 @@ module Mica::Regex
           unless state.operand?
             syntax_error("unexpected operator in extended character class (no preceding operand)", @pos)
           end
-          base = list_of_group_bases.last? || 0
+          base = list_of_group_bases.last? || 0_u32
           while list_of_operators.size > base && set_precedence(list_of_operators.last) >= set_precedence(operation)
             add_set_step(list_of_steps, list_of_operators.pop, start)
           end
@@ -201,13 +211,13 @@ module Mica::Regex
       @ledger.charge_array(1, sizeof(Ast::ClassItem), "an extended class operand", offset)
       operand = Ast::CharClass.new(offset, [operand_item], false, @options)
       @ledger.charge_append(sizeof(Ast::SetStep), "an extended class step", offset)
-      list_of_steps << Ast::SetStep.new(Ast::SetOperation::Operand, operand)
+      list_of_steps << Ast::SetOperand.new(operand)
     end
 
     # Appends the operator step *operation*, charged.
     private def add_set_step(list_of_steps : Array(Ast::SetStep), operation : Ast::SetOperation, offset : Int32) : Nil
       @ledger.charge_append(sizeof(Ast::SetStep), "an extended class step", offset)
-      list_of_steps << Ast::SetStep.new(operation)
+      list_of_steps << Ast::SetOperator.new(operation)
     end
   end
 end

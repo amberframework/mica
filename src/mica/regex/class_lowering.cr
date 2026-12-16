@@ -295,13 +295,11 @@ module Mica::Regex
       list_of_sets = Array(CodePointSet).new(list_of_steps.size)
       list_of_steps.each do |step|
         context.charge_work(1)
-        operation = step.set_operation
-        if operation.operand?
-          operand = step.operand || raise SyntaxError.new("internal error: an extended class operand without a class",
-            Core::Position.new(offset.to_i64))
-          list_of_sets << lower(operand, dialect, limits, ledger, meter)
+        if step.is_a?(Ast::SetOperand)
+          list_of_sets << lower(step.char_class, dialect, limits, ledger, meter)
           next
         end
+        operation = step.set_operation
         right = list_of_sets.pop? || raise_unbalanced(offset)
         set = if operation.complement?
                 complement(right, context)

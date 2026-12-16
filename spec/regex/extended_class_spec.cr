@@ -155,10 +155,14 @@ describe "(?[...]) extended classes" do
   describe "nesting" do
     context "at the boundary: 15 levels, the class and 14 inside it" do
       it_satisfies "REGEX-R1-extended-classes", "accepts 14 parentheses, or 13 and a nested class" do
-        Mica::Regex::Parser::MAX_EXTENDED_CLASS_DEPTH.should eq(15)
+        Mica::Regex::Parser::MAX_EXTENDED_CLASS_DEPTH.should eq(15_u8)
         members(nested(14, "\\d"), ['1', 'a']).should eq("1")
         members(nested(13, "[a]"), ['1', 'a']).should eq("a")
         members(nested(0, "[a]"), ['1', 'a']).should eq("a")
+        # A closed group gives its level back: 15 groups side by side, and
+        # 13 levels again after them.
+        members("(?[" + Array.new(15, "(\\d)").join(" + ") + "])", ['1', 'a']).should eq("1")
+        members("(?[ (\\d) + " + nested(13, "[a]")[3..-3] + " ])", ['1', 'a']).should eq("1a")
       end
     end
 
