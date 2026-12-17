@@ -417,8 +417,9 @@ module Mica::HTTP2
     # will check it (sections 8.2.1 and 8.3): a request with
     # `FieldRules.check_request`, a response or informational block with
     # `FieldRules.check_response`, trailers with `FieldRules.check_trailers`.
-    # A block that breaks a rule raises `ArgumentError` naming the rule,
-    # and nothing is queued.
+    # A server's `:status 101` (Switching Protocols) is refused too: HTTP/2
+    # has no protocol upgrade (section 8.6). A block that breaks a rule
+    # raises `ArgumentError` naming the rule, and nothing is queued.
     def send_headers(stream_id : Int32, headers : Array(HPACK::Header), end_stream : Bool = false) : Nil
       check_not_terminated
       list_of_headers = outbound_headers(headers)
@@ -440,10 +441,15 @@ module Mica::HTTP2
       raise ArgumentError.new("An informational response cannot end the stream") if informational && end_stream
       result = FieldRules.check_response(list_of_headers)
       check_outbound(stream_id, "a response", result)
+      # check_response leaves :status first: it is the only pseudo-header
+      # field a response may carry, and pseudo-header fields come first.
+      status = list_of_headers.first.value
+      if informational && status == "101"
+        raise ArgumentError.new("Cannot send a response on stream #{stream_id}: " \
+                                ":status 101 is not allowed in HTTP/2 (RFC 9113 section 8.6)")
+      end
       unless informational
-        # check_response leaves :status first: it is the only pseudo-header
-        # field a response may carry, and pseudo-header fields come first.
-        unchecked = list_of_headers.first.value == "304" || stream.request_method == "HEAD"
+        unchecked = status == "304" || stream.request_method == "HEAD"
         declared = unchecked ? nil : sent_content_length_of(result)
         raise_unless_content_length_sent(stream_id, declared, 0_u64) if end_stream
         stream.sent_content_length = declared

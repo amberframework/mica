@@ -63,6 +63,7 @@ H2-9113-8.5-connect	RFC 9113 8.5	CONNECT carries :method and :authority and neit
 H2-9218-priority	RFC 9218 4	A request's priority field is reported as urgency (0-7, default 3) and incremental, ignoring unknown members
 H2-API-send	contract	send_headers sends informational, final and trailer blocks (lowercase names, no connection-specific fields), long blocks split into CONTINUATION; misuse raises ConnectionStateError
 H2-9113-8.3-outbound	RFC 9113 8.3, 8.2.1	send_headers and send_trailers check the block they send as the peer will (request, response or informational, trailers) and raise ArgumentError naming the broken rule, queuing nothing
+H2-9113-8.6-outbound-101	RFC 9113 8.6	A server's send_headers refuses :status 101 (Switching Protocols) with ArgumentError naming RFC 9113 section 8.6, queuing nothing; other 1xx codes still send
 H2-API-client	contract	A client connection queues the preface, opens odd streams in order within the server's SETTINGS_MAX_CONCURRENT_STREAMS, and reads responses with their checks
 H2-ATTACK-rapid-reset	plan 2.4, CVE-2023-44487	Peer resets past max_resets_per_window, or past reset_ratio_floor and half the streams opened in the window, end the connection with ENHANCE_YOUR_CALM; windows follow tick or the frame count
 H2-ATTACK-made-you-reset	plan 2.4, CVE-2025-8671	Resets the core sends for protocol errors count in the same window as the peer's
