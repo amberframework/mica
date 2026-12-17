@@ -209,13 +209,15 @@ describe Mica::HTTP2::Stream do
     used.final_headers_sent = true
     used.content_length_unchecked = true
     used.request_method = "HEAD"
+    used.sent_content_length = 9_u64
+    used.sent_content_bytes = 4_u64
     used.reopen(3, H2::StreamState::Open, 30_i64, 40_i64)
     fresh = H2::Stream.new(3, H2::StreamState::Open, 30_i64, 40_i64)
     # Every instance variable, so a field added to Stream without a reset
     # in #reopen, or without a line above, fails here.
     field_values(used).keys.sort.should eq %w[id state send_window receive_window unacknowledged_bytes pending_credit
       expected_content_length received_content_bytes final_headers_received final_headers_sent
-      content_length_unchecked request_method].sort
+      content_length_unchecked request_method sent_content_length sent_content_bytes].sort
     field_values(used).should eq field_values(fresh)
   end
 end

@@ -98,7 +98,7 @@ jobs:
           spec/deflate/gzip_spec.cr 6
           spec/deflate/one_shot_limit_spec.cr 7
           spec/encoding/converter_limit_boundaries_spec.cr 2
-          spec/xml/limit_boundaries_spec.cr 2"
+          spec/xml/limit_boundaries_spec.cr 4"
           gated="$(grep -rl 'MICA_LARGE_SPECS' spec --include='*_spec.cr' | LC_ALL=C sort)"
           if [ "$gated" != "$(echo "$large_examples" | cut -d' ' -f1)" ]; then
             echo "::error::The spec files that read MICA_LARGE_SPECS changed; update this step's list to:"
@@ -108,10 +108,29 @@ jobs:
           # Half the runner's 16 GB, in KiB as GNU time reports it.
           budget_kib=8388608
           status=0
-          mkdir -p "$RUNNER_TEMP/large-specs"
+          # Every pinned count is a number, and together they are the number
+          # of examples that must run, summed here from the whole list before
+          # anything runs.
+          expected_total=0
           while read -r file expected_count; do
+            if ! [[ "$expected_count" =~ ^[0-9]+$ ]]; then
+              echo "::error::the pinned example count for '$file' is '$expected_count', not a number; update this step's list"
+              status=1
+            else
+              expected_total=$((expected_total + expected_count))
+            fi
+          done <<< "$large_examples"
+          if [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+          ran_total=0
+          mkdir -p "$RUNNER_TEMP/large-specs"
+          # The list comes in on file descriptor 3, and the build and every
+          # spec run read /dev/null, so a child that reads standard input
+          # cannot eat the rest of the list.
+          while read -r file expected_count <&3; do
             binary="$RUNNER_TEMP/large-specs/$(basename "$file" .cr)"
-            if ! crystal build "$file" -o "$binary"; then
+            if ! crystal build "$file" -o "$binary" </dev/null; then
               echo "::error file=$file::the spec file does not build"
               status=1
               continue
@@ -126,9 +145,11 @@ jobs:
             for line in $lines; do
               echo "::group::$file:$line"
               rm -f "$binary.time" "$binary.log"
-              /usr/bin/time -v -o "$binary.time" "$binary" --no-color --location "$file:$line" | tee "$binary.log"
+              /usr/bin/time -v -o "$binary.time" "$binary" --no-color --location "$file:$line" </dev/null | tee "$binary.log"
               spec_status=${PIPESTATUS[0]}
               echo "::endgroup::"
+              ran="$(sed -n 's/^\([0-9][0-9]*\) examples, .*/\1/p' "$binary.log" | tail -n 1)"
+              ran_total=$((ran_total + ${ran:-0}))
               peak_kib="$(awk -F': ' '/Maximum resident set size/ {print $2}' "$binary.time" 2>/dev/null)"
               echo "$file:$line: exit $spec_status, peak resident memory ${peak_kib:-unknown} KiB, $(grep 'Elapsed (wall clock)' "$binary.time" 2>/dev/null | sed 's/^[[:space:]]*//')"
               if [ "$spec_status" -ne 0 ]; then
@@ -150,7 +171,12 @@ jobs:
                 status=1
               fi
             done
-          done <<< "$large_examples"
+          done 3<<< "$large_examples"
+          echo "$ran_total of $expected_total pinned large-spec examples ran"
+          if [ "$ran_total" -ne "$expected_total" ]; then
+            echo "::error::$ran_total large-spec examples ran, but the pinned counts add up to $expected_total"
+            status=1
+          fi
           exit "$status"
 
   spec-floor:

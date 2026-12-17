@@ -49,6 +49,7 @@ H2-9113-6.9.2-initial	RFC 9113 6.9.2	A SETTINGS_INITIAL_WINDOW_SIZE change adjus
 H2-CORE-6.10-continuation	RFC 9113 6.10	A header block is assembled from HEADERS and CONTINUATION frames; any other frame inside it, or a CONTINUATION outside one, is a PROTOCOL_ERROR connection error
 H2-9113-8.1-trailers	RFC 9113 8.1	A trailer block must end the stream and holds no pseudo-header fields; otherwise PROTOCOL_ERROR on the stream
 H2-9113-8.1.1-content-length	RFC 9113 8.1.1	content-length is a length (repeats must agree) and must equal the DATA bytes: more at any point, or fewer at END_STREAM, is a PROTOCOL_ERROR stream error
+H2-9113-8.1.1-outbound-content-length	RFC 9113 8.1.1	The DATA we send adds up to the content-length our final headers declared: more at any point, or fewer when the stream ends, raises ArgumentError and queues nothing; responses to HEAD and 304 are exempt
 H2-9113-8.2.1-names	RFC 9113 8.2.1	A field name is not empty and holds no 0x00-0x20, A-Z, 0x7f-0xff, nor a colon past its first byte
 H2-9113-8.2.1-values	RFC 9113 8.2.1	A field value holds no NUL, CR or LF and neither starts nor ends with SP or HTAB
 H2-9113-8.2.2-connection	RFC 9113 8.2.2	Connection-specific fields (connection, keep-alive, proxy-connection, transfer-encoding, upgrade) make a message malformed

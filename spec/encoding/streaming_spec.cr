@@ -119,11 +119,20 @@ describe "Mica::Encoding streaming" do
     encoder = Codec::ShiftJIS.encoder
     sjis = Bytes.new(64 * 1024)
     3.times { decoder.convert(input, output, last: true) } # warm up
-    before = GC.stats.total_bytes
-    100.times do
-      decoder.convert(input, output, last: true)
-      encoder.convert("世界 abc".to_slice, sjis, last: true)
+    # GC.stats counts every allocation in the process, so a one-off
+    # elsewhere (a finalizer, a free-list refill charged a batch at a
+    # time) can land in one window (#235, #265). Pending finalizers run
+    # first and the least of five windows is taken: an allocation per
+    # call shows in every window, a one-off in at most one.
+    list_of_growth = Array(UInt64).new(5) do
+      GC.collect
+      before = GC.stats.total_bytes
+      100.times do
+        decoder.convert(input, output, last: true)
+        encoder.convert("世界 abc".to_slice, sjis, last: true)
+      end
+      GC.stats.total_bytes - before
     end
-    (GC.stats.total_bytes - before).should be < 1024
+    list_of_growth.min.should be < 1024, "growth per window: #{list_of_growth}"
   end
 end
