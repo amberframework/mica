@@ -9,6 +9,22 @@ private def limits(**options) : H2::ConnectionLimits
   H2::ConnectionLimits.custom(**options)
 end
 
+# A server peer whose stream 1 is a request of *request* answered with a
+# final response that declares content-length *declared*, its frames read.
+private def server_declaring(declared : String, request : Array(Mica::HPACK::Header) = C.request,
+                             status : String = "200") : Peer
+  peer = Peer.new
+  peer.request(1, request)
+  peer.connection.send_headers(1, C.response(status) + [C.header("content-length", declared)])
+  peer.frames
+  peer
+end
+
+# The DATA payload bytes in *list_of_frames*.
+private def data_bytes(list_of_frames : Array(H2::Frame)) : Int32
+  list_of_frames.sum { |frame| frame.is_a?(H2::DataFrame) ? frame.data.size : 0 }
+end
+
 describe Mica::HTTP2::Connection do
   describe "#initialize" do
     it_satisfies "H2-CORE-6.5-settings", "queues SETTINGS at once, raises the connection window, and expects SETTINGS first" do
@@ -952,6 +968,151 @@ describe Mica::HTTP2::Connection do
       client.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::MaxConcurrentStreams, 1_u32)]))
       client.connection.send_headers(1, C.request, end_stream: true)
       expect_raises(H2::ConnectionStateError, /1 concurrent/) { client.connection.send_headers(3, C.request) }
+    end
+
+    describe "outbound DATA against the declared content-length (RFC 9113 8.1.1)" do
+      context "at the boundary: DATA that adds up to content-length 5, and the exempt responses" do
+        it_satisfies "H2-9113-8.1.1-outbound-content-length", "sends 5 of 5 bytes, at once or in parts, and ends the stream" do
+          peer = server_declaring("5")
+          peer.connection.send_data(1, "abcde".to_slice).should eq 5
+          peer.connection.end_stream(1)
+          list_of_frames = peer.frames
+          data_bytes(list_of_frames).should eq 5
+          list_of_frames.last.should eq H2::DataFrame.new(1_u32, Bytes.empty, end_stream: true)
+          peer.connection.stream_state(1).should eq H2::StreamState::Closed
+
+          peer = server_declaring("5")
+          peer.connection.send_data(1, "ab".to_slice).should eq 2
+          peer.connection.send_data(1, "cde".to_slice, end_stream: true).should eq 3
+          data_bytes(peer.frames).should eq 5
+          peer.connection.stream_state(1).should eq H2::StreamState::Closed
+
+          # Trailers end a message whose DATA is complete.
+          peer = server_declaring("5")
+          peer.connection.send_data(1, "abcde".to_slice)
+          peer.connection.send_trailers(1, [C.header("grpc-status", "0")])
+          peer.connection.stream_state(1).should eq H2::StreamState::Closed
+
+          # content-length 0, the smallest: the headers end the message.
+          peer = Peer.new
+          peer.request(1)
+          peer.connection.send_headers(1, C.response + [C.header("content-length", "0")], end_stream: true)
+          peer.connection.stream_state(1).should eq H2::StreamState::Closed
+
+          # A client's request body is checked the same way.
+          client = Peer.new(role: H2::Role::Client, limits: H2::ConnectionLimits::CLIENT)
+          client.connection.send_headers(1, C.request("/upload", "POST") + [C.header("content-length", "5")])
+          client.connection.send_data(1, "abcde".to_slice, end_stream: true).should eq 5
+          client.connection.stream_state(1).should eq H2::StreamState::HalfClosedLocal
+        end
+
+        it_satisfies "H2-9113-8.1.1-outbound-content-length", "counts the bytes flow control let it queue, not the bytes asked" do
+          peer = Peer.new
+          peer.send(H2::SettingsFrame.new([H2::Setting.new(H2::SettingId::InitialWindowSize, 3_u32)]))
+          peer.request(1)
+          peer.connection.send_headers(1, C.response + [C.header("content-length", "5")])
+          peer.frames
+          peer.connection.send_data(1, "abcde".to_slice, end_stream: true).should eq 3
+          expect_raises(ArgumentError, "Cannot end stream 1: content-length 5 declared and 3 bytes sent (RFC 9113 section 8.1.1)") do
+            peer.connection.end_stream(1)
+          end
+          peer.send(H2::WindowUpdateFrame.new(1_u32, 2_u32))
+          peer.connection.send_data(1, "de".to_slice, end_stream: true).should eq 2
+          data_bytes(peer.frames).should eq 5
+          peer.connection.stream_state(1).should eq H2::StreamState::Closed
+        end
+
+        it_satisfies "H2-9113-8.1.1-outbound-content-length", "holds direct sends and send credit to the declared length" do
+          header = Bytes.new(H2::FRAME_HEADER_SIZE)
+          peer = server_declaring("5")
+          peer.connection.take_data_frame_header_for_direct_send(1, 5, header, end_stream: true).should be_true
+          peer.connection.stream_state(1).should eq H2::StreamState::Closed
+
+          peer = server_declaring("5")
+          peer.connection.reserve_send_credit(1, 16_384).should eq 5
+          peer.connection.return_send_credit(1, 1)
+          peer.connection.reserve_send_credit(1, 16_384).should eq 1
+          peer.connection.return_send_credit(1, 0)
+          peer.connection.end_stream(1)
+          peer.connection.stream_state(1).should eq H2::StreamState::Closed
+        end
+
+        it_satisfies "H2-9113-8.1.1-outbound-content-length", "leaves a response to HEAD and a 304 unchecked, as the peer does" do
+          peer = server_declaring("5", C.request("/", "HEAD"))
+          peer.connection.end_stream(1)
+          peer.connection.stream_state(1).should eq H2::StreamState::Closed
+
+          peer = server_declaring("5", status: "304")
+          peer.connection.end_stream(1)
+          peer.connection.stream_state(1).should eq H2::StreamState::Closed
+
+          peer = Peer.new
+          peer.request(1, C.request("/", "HEAD"))
+          peer.connection.send_headers(1, C.response + [C.header("content-length", "5")], end_stream: true)
+          peer.connection.stream_state(1).should eq H2::StreamState::Closed
+        end
+      end
+
+      context "just past the boundary: one byte more or one byte fewer than content-length 5" do
+        it_satisfies "H2-9113-8.1.1-outbound-content-length", "raises before the sixth byte is queued" do
+          peer = server_declaring("5")
+          expect_raises(ArgumentError,
+            "Cannot send DATA on stream 1: content-length 5 declared, 0 bytes sent and 6 more asked (RFC 9113 section 8.1.1)") do
+            peer.connection.send_data(1, "abcdef".to_slice)
+          end
+          peer.connection.outbound_bytes.should eq 0
+          peer.connection.send_data(1, "abcde".to_slice)
+          peer.frames
+          expect_raises(ArgumentError,
+            "Cannot send DATA on stream 1: content-length 5 declared, 5 bytes sent and 1 more asked (RFC 9113 section 8.1.1)") do
+            peer.connection.send_data(1, "f".to_slice, end_stream: true)
+          end
+          peer.connection.outbound_bytes.should eq 0
+          peer.connection.stream_state(1).should eq H2::StreamState::HalfClosedRemote
+
+          header = Bytes.new(H2::FRAME_HEADER_SIZE)
+          peer = server_declaring("5")
+          peer.connection.take_data_frame_header_for_direct_send(1, 6, header).should be_false
+          peer.connection.stream_send_window(1).should eq 65_535
+        end
+
+        it_satisfies "H2-9113-8.1.1-outbound-content-length", "raises when the stream ends one byte short, queuing nothing" do
+          message = "Cannot end stream 1: content-length 5 declared and 4 bytes sent (RFC 9113 section 8.1.1)"
+          peer = server_declaring("5")
+          peer.connection.send_data(1, "abcd".to_slice)
+          peer.frames
+          expect_raises(ArgumentError, message) { peer.connection.end_stream(1) }
+          expect_raises(ArgumentError, message) { peer.connection.send_trailers(1, [C.header("grpc-status", "0")]) }
+          expect_raises(ArgumentError, message) { peer.connection.send_headers(1, [C.header("grpc-status", "0")], end_stream: true) }
+          header = Bytes.new(H2::FRAME_HEADER_SIZE)
+          peer.connection.take_data_frame_header_for_direct_send(1, 0, header, end_stream: true).should be_false
+          peer.connection.outbound_bytes.should eq 0
+          peer.connection.stream_state(1).should eq H2::StreamState::HalfClosedRemote
+
+          peer = server_declaring("5")
+          expect_raises(ArgumentError, "Cannot end stream 1: content-length 5 declared and 4 bytes sent (RFC 9113 section 8.1.1)") do
+            peer.connection.send_data(1, "abcd".to_slice, end_stream: true)
+          end
+          peer.connection.outbound_bytes.should eq 0
+
+          # Headers that end the message declare a length they cannot carry.
+          peer = Peer.new
+          peer.request(1)
+          peer.frames
+          expect_raises(ArgumentError, "Cannot end stream 1: content-length 5 declared and 0 bytes sent (RFC 9113 section 8.1.1)") do
+            peer.connection.send_headers(1, C.response + [C.header("content-length", "5")], end_stream: true)
+          end
+          peer.connection.outbound_bytes.should eq 0
+
+          client = Peer.new(role: H2::Role::Client, limits: H2::ConnectionLimits::CLIENT)
+          client.frames
+          expect_raises(ArgumentError, "Cannot end stream 1: content-length 5 declared and 0 bytes sent (RFC 9113 section 8.1.1)") do
+            client.connection.send_headers(1, C.request("/upload", "POST") + [C.header("content-length", "5")], end_stream: true)
+          end
+          client.connection.outbound_bytes.should eq 0
+          client.connection.stream_state(1).should eq H2::StreamState::Idle
+        end
+      end
     end
 
     describe "the server's SETTINGS_MAX_CONCURRENT_STREAMS on a client (RFC 9113 5.1.2)" do
