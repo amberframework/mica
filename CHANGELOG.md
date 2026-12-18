@@ -2,15 +2,57 @@
 
 ## 0.10.5 (2026-12-18)
 
+Regex reads PCRE2's extended classes `(?[...])` and `\p{Assigned}`,
 HTTP/2 checks what it sends with the rules it already applies to what it
 receives, `XML::Document` counts large values toward its heap ceiling,
-and the regex start filter and short-match table are built in place.
+one-shot DEFLATE encoding works past 1 GiB of output, and the encoding
+size bounds take and return unsigned sizes. Read the upgrade notes for
+`Codec#max_decoded_size` and `#max_encoded_size` and for the HTTP/2
+send checks.
+
+- `Mica::Regex` reads PCRE2 10.49's extended character classes
+  `(?[...])`: intersection, union, difference, symmetric difference and
+  complement (UTS #18 RL1.3). Before, `(?[` raised
+  `UnsupportedConstructError`; now it compiles, a malformed one raises
+  `SyntaxError` with PCRE2's message and offset, and one whose sets pass
+  `max_class_ranges` raises `CompileLimitError`. `max_class_ranges` also
+  bounds each operand and intermediate set. New public names:
+  `Regex::Parser::MAX_EXTENDED_CLASS_DEPTH` (`15_u8`),
+  `Regex::Ast::ExtendedClass`, `Ast::SetOperand`, `Ast::SetOperator`,
+  `Ast::SetStep`, `Ast::SetOperation` and
+  `Regex::ClassLowering.lower_extended` (#264).
+
+- `\p{Assigned}` and `\P{Assigned}` (any loose spelling) match every code
+  point whose general category is not `Cn` (UTS #18 RL1.2). Before, they
+  raised `SyntaxError`, as PCRE2 10.49 does; a pattern that must also
+  compile on PCRE2 writes `\P{Cn}` (#263).
+
+- Upgrade note: `Encoding::Codec#max_decoded_size` and
+  `#max_encoded_size` take `input_size : UInt32` and return `UInt64`
+  (were `Int` and `Int64`; a negative size returned a bound of 0 or
+  less). Pass `bytes.size.to_u32` (an integer literal needs no change)
+  and convert the result with `to_i64` or `to_i32` where an `Int64` was
+  expected (#262).
+
+- `Mica::Deflate.encode`, `Mica::Zlib.encode` and `Mica::Gzip.encode`
+  return the stream for an input whose output passes 1 GiB (up to
+  2,147,483,631 bytes); before, they raised `OverflowError` (#246).
 
 - `Regex::StartFilter` and `Regex::ShortMatch` build their 128- and
   256-byte tables in place instead of copying `StaticArray` values, and
   `ShortMatch` stores its match lengths as `UInt16`, bounded by `BOUND`
   (512); its constructors raise `ArgumentError` for a length past it
   (#225). Matching is unchanged.
+
+- Boundary specs cover the RFC 9113, RFC 7541, RFC 1951/1952, Brotli,
+  XML reader, regex parser, compile and search, work budget, Decimal128,
+  UTF-8 and encoding limits (#240, #241, #245, #247 to #251, #253 to
+  #260); CI runs the 2 GiB specs one example per process (#269, #280),
+  `docs/rfc-map.md` cites methods and CI checks every citation (#268,
+  #281), heap checks in specs measure more steadily (#243, #266, #278),
+  the static-array check reads more shapes (#242), the bug and feature
+  forms ask for runnable checks (#239), and macOS CI runs at release time
+  (#234, #236 to #238).
 
 - `HTTP2::Connection` checks the DATA it sends against the `content-length`
   its final headers declared (RFC 9113 section 8.1.1), as it already did
