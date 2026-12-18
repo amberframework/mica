@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.10.5 (2026-12-18)
+
+HTTP/2 checks what it sends with the rules it already applies to what it
+receives, `XML::Document` counts large values toward its heap ceiling,
+and the regex start filter and short-match table are built in place.
+
+- `Regex::StartFilter` and `Regex::ShortMatch` build their 128- and
+  256-byte tables in place instead of copying `StaticArray` values, and
+  `ShortMatch` stores its match lengths as `UInt16`, bounded by `BOUND`
+  (512); its constructors raise `ArgumentError` for a length past it
+  (#225). Matching is unchanged.
 
 - `HTTP2::Connection` checks the DATA it sends against the `content-length`
   its final headers declared (RFC 9113 section 8.1.1), as it already did
