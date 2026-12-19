@@ -61,6 +61,26 @@ describe Mica::HTTP2::FieldRules do
   end
 
   describe ".check_request" do
+    context "with repeated values" do
+      it_satisfies "H2-9113-8.1.1-content-length", "keeps incoming list handling" do
+        Rules.check_request(request_with({"content-length", "5,5"})).content_length.should eq 5
+      end
+    end
+
+    context "at the boundary: 18 digits" do
+      it_satisfies "H2-9113-8.1.1-content-length", "counts all 18 digits including leading zeros" do
+        Rules.check_request(request_with({"content-length", "000000000000000007"})).content_length.should eq 7
+      end
+    end
+
+    context "just past the boundary: 19 digits" do
+      it_satisfies "H2-9113-8.1.1-content-length", "rejects a padded seven on receipt" do
+        result = Rules.check_request(request_with({"content-length", "0000000000000000007"}))
+        result.valid?.should be_false
+        result.violation.should eq "Invalid content-length \"0000000000000000007\""
+      end
+    end
+
     it_satisfies "H2-9113-8.2.2-connection", "rejects every connection-specific field" do
       Rules::CONNECTION_SPECIFIC_NAMES.each do |name|
         Rules.check_request(request_with({name, "x"})).valid?.should be_false
@@ -133,6 +153,26 @@ describe Mica::HTTP2::FieldRules do
   end
 
   describe ".check_response" do
+    context "with repeated values" do
+      it_satisfies "H2-9113-8.1.1-content-length", "keeps incoming list handling" do
+        Rules.check_response(fields({":status", "200"}, {"content-length", "5,5"})).content_length.should eq 5
+      end
+    end
+
+    context "at the boundary: 18 digits" do
+      it_satisfies "H2-9113-8.1.1-content-length", "counts all 18 digits including leading zeros" do
+        Rules.check_response(fields({":status", "200"}, {"content-length", "000000000000000007"})).content_length.should eq 7
+      end
+    end
+
+    context "just past the boundary: 19 digits" do
+      it_satisfies "H2-9113-8.1.1-content-length", "rejects a padded seven on receipt" do
+        result = Rules.check_response(fields({":status", "200"}, {"content-length", "0000000000000000007"}))
+        result.valid?.should be_false
+        result.violation.should eq "Invalid content-length \"0000000000000000007\""
+      end
+    end
+
     it_satisfies "H2-9113-8.3.2-status", "requires one three-digit :status and no request pseudo-header fields" do
       Rules.check_response(fields({":status", "200"}, {"content-length", "3"})).content_length.should eq 3
       Rules.check_response(fields({":status", "204"})).valid?.should be_true
@@ -154,6 +194,66 @@ describe Mica::HTTP2::FieldRules do
   end
 
   describe "boundaries" do
+    describe ".check_outbound_response" do
+      context "with repeated fields" do
+        it_satisfies "H2-9113-8.1.1-outbound-content-length", "distinguishes absence from zero and accepts equal repetitions" do
+          Rules.check_outbound_response(C.response).content_length.should be_nil
+          zero = fields({":status", "200"}, {"content-length", "000"}, {"content-length", "0"})
+          Rules.check_outbound_response(zero).content_length.should eq 0_u64
+        end
+      end
+
+      context "at the boundary: UInt64::MAX" do
+        it_satisfies "H2-9113-8.1.1-outbound-content-length", "checks a padded maximum without allocating" do
+          response = fields({":status", "200"}, {"content-length", "00018446744073709551615"})
+          Rules.check_outbound_response(response).content_length.should eq UInt64::MAX
+          before = GC.stats.total_bytes
+          100.times do
+            Rules.check_outbound_response(response).content_length.should eq UInt64::MAX
+          end
+          (GC.stats.total_bytes - before).should eq 0_u64
+        end
+      end
+
+      context "just past the boundary: conflicting lengths or a padded overflow" do
+        it_satisfies "H2-9113-8.1.1-outbound-content-length", "refuses unequal repetitions and overflow even with leading zeros" do
+          conflict = fields({":status", "200"}, {"content-length", "7"}, {"content-length", "8"})
+          result = Rules.check_outbound_response(conflict)
+          result.violation.should eq "Invalid content-length \"8\""
+          result.content_length.should be_nil
+
+          overflow = fields({":status", "200"}, {"content-length", "00018446744073709551616"})
+          result = Rules.check_outbound_response(overflow)
+          result.violation.should eq "Invalid content-length \"00018446744073709551616\""
+          result.content_length.should be_nil
+        end
+      end
+    end
+
+    describe ".check_outbound_request" do
+      context "with a missing length" do
+        it_satisfies "H2-9113-8.1.1-outbound-content-length", "leaves the request length absent" do
+          Rules.check_outbound_request(C.request, allows_extended_connect: false).content_length.should be_nil
+        end
+      end
+
+      context "at the boundary: UInt64::MAX" do
+        it_satisfies "H2-9113-8.1.1-outbound-content-length", "accepts matching padded and unpadded maximum values" do
+          maximum = request_with({"content-length", "00018446744073709551615"}, {"content-length", "18446744073709551615"})
+          Rules.check_outbound_request(maximum, allows_extended_connect: false).content_length.should eq UInt64::MAX
+        end
+      end
+
+      context "just past the boundary: maximum plus one" do
+        it_satisfies "H2-9113-8.1.1-outbound-content-length", "reports the original overflowing request length" do
+          request = request_with({"content-length", "18446744073709551616"})
+          result = Rules.check_outbound_request(request, allows_extended_connect: false)
+          result.violation.should eq "Invalid content-length \"18446744073709551616\""
+          result.content_length.should be_nil
+        end
+      end
+    end
+
     describe "content-length of 1 to 18 digits (RFC 9113 8.1.1)" do
       context "at the boundary: 0 and 18 nines" do
         it_satisfies "H2-9113-8.1.1-content-length", "takes content-length 0 and 999999999999999999" do

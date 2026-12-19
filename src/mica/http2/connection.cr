@@ -413,10 +413,9 @@ module Mica::HTTP2
     # *end_stream* is a trailer block.
     #
     # Field names are sent lowercase and connection-specific fields
-    # (section 8.2.2) are left out. The block is then checked as the peer
-    # will check it (sections 8.2.1 and 8.3): a request with
-    # `FieldRules.check_request`, a response or informational block with
-    # `FieldRules.check_response`, trailers with `FieldRules.check_trailers`.
+    # (section 8.2.2) are left out. The field rules of sections 8.2.1 and
+    # 8.3 apply. Each outgoing `content-length` must be decimal digits
+    # representing 0 through UInt64::MAX. Leading zeros are preserved.
     # A server's `:status 101` (Switching Protocols) is refused too: HTTP/2
     # has no protocol upgrade (section 8.6). A block that breaks a rule
     # raises `ArgumentError` naming the rule, and nothing is queued.
@@ -431,7 +430,7 @@ module Mica::HTTP2
       raise StreamClosedError.new("Stream #{stream_id} is closed for sending") unless stream.local_open?
       if stream.final_headers_sent?
         raise ConnectionStateError.new("Stream #{stream_id} already sent its headers; trailers need end_stream") unless end_stream
-        check_outbound(stream_id, "trailers", FieldRules.check_trailers(list_of_headers))
+        check_outbound(stream_id, "trailers", FieldRules.check_trailers(list_of_headers).violation)
         check_sent_content_length_at_end(stream)
         write_header_block(stream_id, list_of_headers, true)
         local_ended(stream)
@@ -439,9 +438,9 @@ module Mica::HTTP2
       end
       informational = @role.server? && informational_status?(list_of_headers)
       raise ArgumentError.new("An informational response cannot end the stream") if informational && end_stream
-      result = FieldRules.check_response(list_of_headers)
-      check_outbound(stream_id, "a response", result)
-      # check_response leaves :status first: it is the only pseudo-header
+      result = FieldRules.check_outbound_response(list_of_headers)
+      check_outbound(stream_id, "a response", result.violation)
+      # check_outbound_response leaves :status first: it is the only pseudo-header
       # field a response may carry, and pseudo-header fields come first.
       status = list_of_headers.first.value
       if informational && status == "101"
@@ -450,7 +449,7 @@ module Mica::HTTP2
       end
       unless informational
         unchecked = status == "304" || stream.request_method == "HEAD"
-        declared = unchecked ? nil : sent_content_length_of(result)
+        declared = unchecked ? nil : result.content_length
         raise_unless_content_length_sent(stream_id, declared, 0_u64) if end_stream
         stream.sent_content_length = declared
       end
@@ -551,9 +550,10 @@ module Mica::HTTP2
       return false if payload_bytesize > @peer_max_frame_size
       return false if payload_bytesize > stream.send_window || payload_bytesize > @connection_send_window
       if declared = stream.sent_content_length
-        total = stream.sent_content_bytes + payload_bytesize.to_u64
-        return false if total > declared || (end_stream && total != declared)
-        stream.sent_content_bytes = total
+        remaining = declared - stream.sent_content_bytes
+        count = payload_bytesize.to_u64
+        return false if count > remaining || (end_stream && count != remaining)
+        stream.sent_content_bytes += count
       end
       write_data_frame_header(header, stream_id, payload_bytesize, end_stream)
       stream.send_window -= payload_bytesize
@@ -609,7 +609,7 @@ module Mica::HTTP2
       return 0 unless stream && stream.local_open? && stream.final_headers_sent?
       credit = Math.min(flow_control_window(stream), most_bytesize.to_i64)
       if declared = stream.sent_content_length
-        credit = Math.min(credit, (declared - stream.sent_content_bytes).to_i64)
+        credit = Math.min(credit.to_u64, declared - stream.sent_content_bytes).to_i64
         stream.sent_content_bytes += credit.to_u64
       end
       stream.send_window -= credit
@@ -648,7 +648,7 @@ module Mica::HTTP2
       stream = sendable_stream(stream_id)
       raise ConnectionStateError.new("Stream #{stream_id} has sent no headers yet") unless stream.final_headers_sent?
       list_of_headers = outbound_headers(headers)
-      check_outbound(stream_id, "trailers", FieldRules.check_trailers(list_of_headers))
+      check_outbound(stream_id, "trailers", FieldRules.check_trailers(list_of_headers).violation)
       check_sent_content_length_at_end(stream)
       write_header_block(stream_id, list_of_headers, true)
       local_ended(stream)
@@ -1353,9 +1353,9 @@ module Mica::HTTP2
       if !@peer_enable_connect_protocol && list_of_headers.any? { |header| header.name == FieldRules::PROTOCOL_PSEUDO_NAME }
         raise ConnectionStateError.new("The server has not sent SETTINGS_ENABLE_CONNECT_PROTOCOL 1; :protocol cannot be sent")
       end
-      result = FieldRules.check_request(list_of_headers, allows_extended_connect: @peer_enable_connect_protocol)
-      check_outbound(stream_id, "a request", result)
-      declared = sent_content_length_of(result)
+      result = FieldRules.check_outbound_request(list_of_headers, allows_extended_connect: @peer_enable_connect_protocol)
+      check_outbound(stream_id, "a request", result.violation)
+      declared = result.content_length
       raise_unless_content_length_sent(stream_id, declared, 0_u64) if end_stream
       @highest_local_stream_id = stream_id
       @streams_opened_in_window += 1
@@ -1517,14 +1517,6 @@ module Mica::HTTP2
       return if declared.nil? || sent == declared
       raise ArgumentError.new("Cannot end stream #{stream_id}: content-length #{declared} declared " \
                               "and #{sent} bytes sent (RFC 9113 section 8.1.1)")
-    end
-
-    # The `content-length` a block we send declares, as the count of DATA
-    # bytes its message must carry; nil when it declares none.
-    private def sent_content_length_of(result : FieldRules::Result) : UInt64?
-      if content_length = result.content_length
-        content_length.to_u64
-      end
     end
 
     # --- Flow control we grant ---
@@ -1745,11 +1737,10 @@ module Mica::HTTP2
       !status.nil? && status.value.starts_with?('1')
     end
 
-    # Raises `ArgumentError` naming the rule *result* reports broken, so a
-    # malformed block we would send (RFC 9113 sections 8.2.1 and 8.3) fails
-    # here, before anything is queued, instead of at the peer.
-    private def check_outbound(stream_id : Int32, kind : String, result : FieldRules::Result) : Nil
-      if violation = result.violation
+    # Reports a field violation before queueing a malformed block
+    # (RFC 9113 sections 8.2.1 and 8.3).
+    private def check_outbound(stream_id : Int32, kind : String, violation : String?) : Nil
+      if violation
         raise ArgumentError.new("Cannot send #{kind} on stream #{stream_id}: #{violation}")
       end
     end
