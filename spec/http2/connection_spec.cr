@@ -971,6 +971,101 @@ describe Mica::HTTP2::Connection do
     end
 
     describe "outbound DATA against the declared content-length (RFC 9113 8.1.1)" do
+      context "outgoing decimal fields through UInt64::MAX" do
+        it_satisfies "H2-9113-8.1.1-outbound-content-length", "sends the original digits and counts the full declared length" do
+          {"999999999999999999", "1000000000000000000", "18446744073709551615"}.each do |value|
+            peer = Peer.new
+            peer.request(1)
+            response = C.response + [C.header("content-length", value)]
+            peer.connection.send_headers(1, response)
+            peer.header_blocks(peer.frames).should eq [response]
+            peer.connection.send_data(1, "abcde".to_slice).should eq 5
+            data_bytes(peer.frames).should eq 5
+            error = expect_raises(ArgumentError) { peer.connection.end_stream(1) }
+            error.message.should eq "Cannot end stream 1: content-length #{value} declared and 5 bytes sent (RFC 9113 section 8.1.1)"
+            peer.connection.outbound_bytes.should eq 0
+          end
+        end
+
+        it_satisfies "H2-9113-8.1.1-outbound-content-length", "preserves a padded seven and refuses byte eight" do
+          peer = Peer.new
+          peer.request(1)
+          response = C.response + [C.header("content-length", "0000000000000000007")]
+          peer.connection.send_headers(1, response)
+          peer.header_blocks(peer.frames).should eq [response]
+          peer.connection.send_data(1, "123456".to_slice).should eq 6
+          data_bytes(peer.frames).should eq 6
+          error = expect_raises(ArgumentError) { peer.connection.send_data(1, "78".to_slice) }
+          error.message.should eq "Cannot send DATA on stream 1: content-length 7 declared, 6 bytes sent and 2 more asked (RFC 9113 section 8.1.1)"
+          peer.connection.outbound_bytes.should eq 0
+          peer.connection.send_data(1, "7".to_slice, end_stream: true).should eq 1
+          data_bytes(peer.frames).should eq 1
+          peer.connection.stream_state(1).should eq H2::StreamState::Closed
+        end
+
+        it_satisfies "H2-9113-8.1.1-outbound-content-length", "ends HEAD and 304 with the maximum field in HEADERS alone" do
+          [{"HEAD", "200"}, {"GET", "304"}].each do |method, status|
+            peer = Peer.new
+            peer.request(1, C.request("/", method))
+            response = C.response(status) + [C.header("content-length", "18446744073709551615")]
+            peer.connection.send_headers(1, response, end_stream: true)
+            list_of_frames = peer.frames
+            list_of_frames.size.should eq 1
+            frame = list_of_frames.first.should be_a(H2::HeadersFrame)
+            frame.end_stream?.should be_true
+            peer.header_blocks(list_of_frames).should eq [response]
+            peer.connection.stream_state(1).should eq H2::StreamState::Closed
+          end
+        end
+
+        it_satisfies "H2-9113-8.1.1-outbound-content-length", "refuses overflow and non-digits before queuing a response and allows retry" do
+          {"18446744073709551616", "18446744073709551620", "+5", " 5", "5,5", ""}.each do |value|
+            peer = Peer.new
+            peer.request(1)
+            peer.frames
+            peer.connection.outbound_bytes.should eq 0
+            error = expect_raises(ArgumentError) do
+              peer.connection.send_headers(1, C.response + [C.header("content-length", value)])
+            end
+            reason = value == " 5" ? "Field content-length value starts or ends with whitespace" : "Invalid content-length #{value.inspect}"
+            error.message.should eq "Cannot send a response on stream 1: #{reason}"
+            peer.connection.outbound_bytes.should eq 0
+            peer.connection.stream_state(1).should eq H2::StreamState::HalfClosedRemote
+            peer.connection.send_headers(1, C.response)
+            peer.header_blocks(peer.frames).should eq [C.response]
+            peer.connection.send_data(1, "a".to_slice, end_stream: true).should eq 1
+            peer.connection.stream_state(1).should eq H2::StreamState::Closed
+          end
+        end
+
+        it_satisfies "H2-9113-8.1.1-outbound-content-length", "opens a request with the maximum after refusing one past it" do
+          client = Peer.new(role: H2::Role::Client, limits: H2::ConnectionLimits::CLIENT)
+          client.frames
+          request = C.request("/upload", "POST")
+          error = expect_raises(ArgumentError) do
+            client.connection.send_headers(1, request + [C.header("content-length", "18446744073709551616")])
+          end
+          error.message.should eq "Cannot send a request on stream 1: Invalid content-length \"18446744073709551616\""
+          client.connection.outbound_bytes.should eq 0
+          client.connection.stream_state(1).should eq H2::StreamState::Idle
+          request += [C.header("content-length", "18446744073709551615")]
+          client.connection.send_headers(1, request)
+          client.header_blocks(client.frames).should eq [request]
+          client.connection.stream_state(1).should eq H2::StreamState::Open
+        end
+
+        it_satisfies "H2-9113-8.1.1-outbound-content-length", "reserves and returns credit against UInt64::MAX" do
+          peer = server_declaring("18446744073709551615")
+          peer.connection.stream_send_window(1).should eq 65_535
+          peer.connection.reserve_send_credit(1, 5).should eq 5
+          peer.connection.stream_send_window(1).should eq 65_530
+          peer.connection.return_send_credit(1, 1)
+          peer.connection.stream_send_window(1).should eq 65_531
+          error = expect_raises(ArgumentError) { peer.connection.end_stream(1) }
+          error.message.should eq "Cannot end stream 1: content-length 18446744073709551615 declared and 4 bytes sent (RFC 9113 section 8.1.1)"
+        end
+      end
+
       context "at the boundary: DATA that adds up to content-length 5, and the exempt responses" do
         it_satisfies "H2-9113-8.1.1-outbound-content-length", "sends 5 of 5 bytes, at once or in parts, and ends the stream" do
           peer = server_declaring("5")
