@@ -14,3 +14,4 @@ docs/brand/source/textpath
 conformance/hpack-test-case/
 conformance/encoding-vectors/
 conformance/brotli-testdata/
+/coverage/
