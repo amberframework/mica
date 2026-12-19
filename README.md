@@ -235,6 +235,8 @@ bench/deflate/run.sh --quick # Inflate against zlib
 bench/yaml/run.sh            # Mica::YAML against libyaml
 ```
 
+Line coverage of `src/` is measured with kcov on Linux in CI (`scripts/coverage.sh`); `.coverage-floor` holds the floor, and a pull request that drops coverage below it fails. Raise the floor when coverage rises.
+
 Fuzzing, conformance suites and the XML benchmarks: [docs/xml.md](docs/xml.md), [docs/regex.md](docs/regex.md), [docs/compression.md](docs/compression.md), [docs/yaml.md](docs/yaml.md) and [docs/benchmarks.md](docs/benchmarks.md). Requirement ids in `spec/requirements/*.tsv` map each standard's sections to the specs that cover them.
 
 Something off? [Open an issue](../../issues/new/choose). Questions go to [SUPPORT.md](SUPPORT.md).
