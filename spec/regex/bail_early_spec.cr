@@ -182,6 +182,11 @@ module BailEarly
     expression = Mica::Regex::Expression.new(test_case.pattern, test_case.compile_options, compile_limits: TRUSTED)
     unlimited = Mica::Regex::SearchLimits.custom(work_ceiling: Int64::MAX // 2, work_per_byte: 1_000_000_i64)
     LIST_OF_ENTRY_POINTS.compact_map do |entry_name, entry_point|
+      # One untimed call first, so the timed call runs code that has run
+      # before, as the clock-interval measurement does. The first run of a
+      # line can cost far more than the bound under instrumentation such as
+      # kcov's line coverage, which traps each line once.
+      error_from(entry_point, expression, test_case.haystack, unlimited, test_case.deadline)
       started = Time.instant
       error = error_from(entry_point, expression, test_case.haystack, unlimited, test_case.deadline)
       elapsed = Time.instant - started
