@@ -70,6 +70,10 @@ fi
 
 rm -rf "$out"
 mkdir -p "$out"
+# An absolute path: kcov preloads a library from its output folder into every
+# child process, and children that start in another folder (a spec that runs
+# the CLI from a temporary folder) only find it by an absolute path.
+out="$(cd "$out" && pwd -P)"
 "$crystal" run scripts/coverage_report.cr -- --self-test
 
 # Each group is built with debug information and run under kcov into its own
