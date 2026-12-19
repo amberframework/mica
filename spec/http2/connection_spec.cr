@@ -971,7 +971,7 @@ describe Mica::HTTP2::Connection do
     end
 
     describe "outbound DATA against the declared content-length (RFC 9113 8.1.1)" do
-      context "outgoing decimal fields through UInt64::MAX" do
+      context "at the boundary: outgoing decimal fields through UInt64::MAX" do
         it_satisfies "H2-9113-8.1.1-outbound-content-length", "sends the original digits and counts the full declared length" do
           {"999999999999999999", "1000000000000000000", "18446744073709551615"}.each do |value|
             peer = Peer.new
@@ -1018,8 +1018,27 @@ describe Mica::HTTP2::Connection do
           end
         end
 
+        it_satisfies "H2-9113-8.1.1-outbound-content-length", "refuses a direct send past UInt64::MAX and accepts the last byte" do
+          peer = server_declaring("18446744073709551615")
+          stream = peer.connection.@streams[1]
+          stream.sent_content_length.should eq UInt64::MAX
+          # Model the final byte without sending 16 EiB.
+          stream.sent_content_bytes = UInt64::MAX - 1_u64
+          header = Bytes.new(H2::FRAME_HEADER_SIZE)
+          peer.connection.take_data_frame_header_for_direct_send(1, 2, header).should be_false
+          stream.sent_content_bytes.should eq UInt64::MAX - 1_u64
+          peer.connection.stream_send_window(1).should eq 65_535
+          peer.connection.take_data_frame_header_for_direct_send(1, 1, header).should be_true
+          stream.sent_content_bytes.should eq UInt64::MAX
+          peer.connection.stream_send_window(1).should eq 65_534
+          peer.connection.take_data_frame_header_for_direct_send(1, 1, header).should be_false
+          stream.sent_content_bytes.should eq UInt64::MAX
+          peer.connection.end_stream(1)
+          peer.connection.stream_state(1).should eq H2::StreamState::Closed
+        end
+
         it_satisfies "H2-9113-8.1.1-outbound-content-length", "refuses overflow and non-digits before queuing a response and allows retry" do
-          {"18446744073709551616", "18446744073709551620", "+5", " 5", "5,5", ""}.each do |value|
+          {"18446744073709551616", "18446744073709551620", "-1", "+5", " 5", "5,5", ""}.each do |value|
             peer = Peer.new
             peer.request(1)
             peer.frames

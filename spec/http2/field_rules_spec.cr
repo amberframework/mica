@@ -154,6 +154,42 @@ describe Mica::HTTP2::FieldRules do
   end
 
   describe "boundaries" do
+    describe "outgoing content-length (RFC 9113 8.1.1)" do
+      context "at the boundary: zero through UInt64::MAX" do
+        it_satisfies "H2-9113-8.1.1-outbound-content-length", "distinguishes absence from zero and accepts equal repetitions" do
+          Rules.check_outbound_response(C.response).content_length.should be_nil
+          zero = fields({":status", "200"}, {"content-length", "000"}, {"content-length", "0"})
+          Rules.check_outbound_response(zero).content_length.should eq 0_u64
+          maximum = request_with({"content-length", "00018446744073709551615"}, {"content-length", "18446744073709551615"})
+          Rules.check_outbound_request(maximum, allows_extended_connect: false).content_length.should eq UInt64::MAX
+        end
+
+        it_satisfies "H2-9113-8.1.1-outbound-content-length", "checks a padded maximum without allocating" do
+          response = fields({":status", "200"}, {"content-length", "00018446744073709551615"})
+          Rules.check_outbound_response(response).content_length.should eq UInt64::MAX
+          before = GC.stats.total_bytes
+          100.times do
+            Rules.check_outbound_response(response).content_length.should eq UInt64::MAX
+          end
+          (GC.stats.total_bytes - before).should eq 0_u64
+        end
+      end
+
+      context "just past the boundary: conflicting lengths or a padded overflow" do
+        it_satisfies "H2-9113-8.1.1-outbound-content-length", "refuses unequal repetitions and overflow even with leading zeros" do
+          conflict = fields({":status", "200"}, {"content-length", "7"}, {"content-length", "8"})
+          result = Rules.check_outbound_response(conflict)
+          result.violation.should eq "Invalid content-length \"8\""
+          result.content_length.should be_nil
+
+          overflow = fields({":status", "200"}, {"content-length", "00018446744073709551616"})
+          result = Rules.check_outbound_response(overflow)
+          result.violation.should eq "Invalid content-length \"00018446744073709551616\""
+          result.content_length.should be_nil
+        end
+      end
+    end
+
     describe "content-length of 1 to 18 digits (RFC 9113 8.1.1)" do
       context "at the boundary: 0 and 18 nines" do
         it_satisfies "H2-9113-8.1.1-content-length", "takes content-length 0 and 999999999999999999" do

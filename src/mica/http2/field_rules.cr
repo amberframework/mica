@@ -26,6 +26,10 @@ module Mica::HTTP2
       end
     end
 
+    # The first outbound violation or the declared number of DATA bytes.
+    # The receive path keeps its public Int64 result and 18-digit limit.
+    record OutboundResult, violation : String?, content_length : UInt64? = nil
+
     # The pseudo-header field of an extended CONNECT request (RFC 8441
     # section 4), which names the protocol the stream's tunnel carries.
     PROTOCOL_PSEUDO_NAME = ":protocol"
@@ -38,112 +42,139 @@ module Mica::HTTP2
     # well (RFC 8441 section 4). Without it, or on any other method,
     # `:protocol` makes the request malformed.
     def self.check_request(list_of_headers : Array(HPACK::Header), allows_extended_connect : Bool = false) : Result
+      check_request_fields(list_of_headers, allows_extended_connect, Result) do |earlier, value|
+        merge_content_length(earlier, value)
+      end
+    end
+
+    # Checks an outgoing request, accepting a decimal length through UInt64::MAX.
+    def self.check_outbound_request(list_of_headers : Array(HPACK::Header), allows_extended_connect : Bool) : OutboundResult
+      check_request_fields(list_of_headers, allows_extended_connect, OutboundResult) do |earlier, value|
+        merge_outbound_content_length(earlier, value)
+      end
+    end
+
+    private def self.check_request_fields(list_of_headers : Array(HPACK::Header), allows_extended_connect : Bool,
+                                          result_type : T.class, &) : T forall T
       method = scheme = authority = path = host = protocol = nil
       content_length = nil
       regular_seen = false
       list_of_headers.each do |header|
         name = header.name
         if violation = field_violation(header)
-          return Result.new(violation)
+          return result_type.new(violation)
         end
         if name.starts_with?(':')
-          return Result.new("Pseudo-header field #{name} after a regular field") if regular_seen
+          return result_type.new("Pseudo-header field #{name} after a regular field") if regular_seen
           case name
           when ":method"
-            return Result.new("Duplicate :method") if method
+            return result_type.new("Duplicate :method") if method
             method = header.value
           when ":scheme"
-            return Result.new("Duplicate :scheme") if scheme
+            return result_type.new("Duplicate :scheme") if scheme
             scheme = header.value
           when ":authority"
-            return Result.new("Duplicate :authority") if authority
+            return result_type.new("Duplicate :authority") if authority
             authority = header.value
           when ":path"
-            return Result.new("Duplicate :path") if path
+            return result_type.new("Duplicate :path") if path
             path = header.value
           when PROTOCOL_PSEUDO_NAME
             unless allows_extended_connect
-              return Result.new(":protocol without SETTINGS_ENABLE_CONNECT_PROTOCOL")
+              return result_type.new(":protocol without SETTINGS_ENABLE_CONNECT_PROTOCOL")
             end
-            return Result.new("Duplicate :protocol") if protocol
+            return result_type.new("Duplicate :protocol") if protocol
             protocol = header.value
           else
-            return Result.new("Pseudo-header field #{name} is not a request field")
+            return result_type.new("Pseudo-header field #{name} is not a request field")
           end
           next
         end
         regular_seen = true
         if violation = regular_field_violation(header)
-          return Result.new(violation)
+          return result_type.new(violation)
         end
         case name
         when "host"
-          return Result.new("Duplicate host") if host
+          return result_type.new("Duplicate host") if host
           host = header.value
         when "content-length"
-          parsed = merge_content_length(content_length, header.value)
-          return Result.new("Invalid content-length #{header.value.inspect}") unless parsed
+          parsed = yield content_length, header.value
+          return result_type.new("Invalid content-length #{header.value.inspect}") unless parsed
           content_length = parsed
         end
       end
-      return Result.new("Request has no :method") unless method
-      return Result.new(":protocol on a #{method} request") if protocol && method != "CONNECT"
+      return result_type.new("Request has no :method") unless method
+      return result_type.new(":protocol on a #{method} request") if protocol && method != "CONNECT"
       if method == "CONNECT" && !protocol
         # Section 8.5: CONNECT carries only :method and :authority.
-        return Result.new("CONNECT request has no :authority") unless authority
-        return Result.new("CONNECT request carries :scheme or :path") if scheme || path
+        return result_type.new("CONNECT request has no :authority") unless authority
+        return result_type.new("CONNECT request carries :scheme or :path") if scheme || path
       else
-        return Result.new("Request has no :scheme") unless scheme
-        return Result.new("Request has no :path") unless path
-        return Result.new("Extended CONNECT request has no :authority") if protocol && !authority
+        return result_type.new("Request has no :scheme") unless scheme
+        return result_type.new("Request has no :path") unless path
+        return result_type.new("Extended CONNECT request has no :authority") if protocol && !authority
         if scheme == "http" || scheme == "https"
-          return Result.new("Empty :path") if path.empty?
+          return result_type.new("Empty :path") if path.empty?
           unless path.starts_with?('/') || (path == "*" && method == "OPTIONS")
-            return Result.new(":path #{path.inspect} is neither origin-form nor * for OPTIONS")
+            return result_type.new(":path #{path.inspect} is neither origin-form nor * for OPTIONS")
           end
         end
       end
       if authority
-        return Result.new(":authority carries userinfo") if authority.includes?('@')
+        return result_type.new(":authority carries userinfo") if authority.includes?('@')
         if host && !host.compare(authority, case_insensitive: true).zero?
-          return Result.new("host #{host.inspect} differs from :authority #{authority.inspect}")
+          return result_type.new("host #{host.inspect} differs from :authority #{authority.inspect}")
         end
       end
-      Result.new(nil, content_length)
+      result_type.new(nil, content_length)
     end
 
     # Checks a response's header block (section 8.3.2).
     def self.check_response(list_of_headers : Array(HPACK::Header)) : Result
+      check_response_fields(list_of_headers, Result) do |earlier, value|
+        merge_content_length(earlier, value)
+      end
+    end
+
+    # Checks an outgoing response, accepting a decimal length through UInt64::MAX.
+    def self.check_outbound_response(list_of_headers : Array(HPACK::Header)) : OutboundResult
+      check_response_fields(list_of_headers, OutboundResult) do |earlier, value|
+        merge_outbound_content_length(earlier, value)
+      end
+    end
+
+    private def self.check_response_fields(list_of_headers : Array(HPACK::Header), result_type : T.class, &) : T forall T
       status = nil
       content_length = nil
       regular_seen = false
       list_of_headers.each do |header|
         name = header.name
         if violation = field_violation(header)
-          return Result.new(violation)
+          return result_type.new(violation)
         end
         if name.starts_with?(':')
-          return Result.new("Pseudo-header field #{name} after a regular field") if regular_seen
-          return Result.new("Pseudo-header field #{name} is not a response field") unless name == ":status"
-          return Result.new("Duplicate :status") if status
+          return result_type.new("Pseudo-header field #{name} after a regular field") if regular_seen
+          return result_type.new("Pseudo-header field #{name} is not a response field") unless name == ":status"
+          return result_type.new("Duplicate :status") if status
           status = header.value
           next
         end
         regular_seen = true
         if violation = regular_field_violation(header)
-          return Result.new(violation)
+          return result_type.new(violation)
         end
         if name == "content-length"
-          parsed = merge_content_length(content_length, header.value)
-          return Result.new("Invalid content-length #{header.value.inspect}") unless parsed
+          parsed = yield content_length, header.value
+          return result_type.new("Invalid content-length #{header.value.inspect}") unless parsed
           content_length = parsed
         end
       end
-      return Result.new("Response has no :status") unless status
+      return result_type.new("Response has no :status") unless status
       unless status.size == 3 && status.each_char.all?(&.ascii_number?) && status[0] != '0'
-        return Result.new(":status #{status.inspect} is not a three-digit code")
+        return result_type.new(":status #{status.inspect} is not a three-digit code")
       end
-      Result.new(nil, content_length)
+      result_type.new(nil, content_length)
     end
 
     # Checks a trailer block: regular fields only (section 8.1).
@@ -178,6 +209,21 @@ module Mica::HTTP2
       return "Connection-specific field #{name}" if CONNECTION_SPECIFIC_NAMES.includes?(name)
       return "TE field with a value other than trailers" if name == "te" && header.value != "trailers"
       nil
+    end
+
+    # Each outgoing field is one decimal number. Check before multiplying
+    # so overflow follows the same refusal path as a non-digit.
+    private def self.merge_outbound_content_length(earlier : UInt64?, value : String) : UInt64?
+      return if value.empty?
+      length = 0_u64
+      value.each_byte do |byte|
+        return unless '0'.ord.to_u8 <= byte <= '9'.ord.to_u8
+        digit = (byte - '0'.ord.to_u8).to_u64
+        return if length > (UInt64::MAX - digit) // 10_u64
+        length = length * 10_u64 + digit
+      end
+      return if earlier && earlier != length
+      length
     end
 
     # Parses a `content-length` value, which may repeat one length in a
