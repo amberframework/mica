@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.10.6 (2026-12-19)
+
+HTTP/2 can send a `content-length` through 18446744073709551615
+(`UInt64::MAX`). `Connection#send_headers` used to reject more than 18
+digits, even on a response to HEAD. It now preserves leading zeros and
+checks the numeric value before queueing HEADERS. HEAD and 304 responses
+can end there. Other messages still have to send the declared bytes (#287).
+
+**Upgrade note.** Send one decimal value per field. A comma-separated
+value such as `5,5`, previously accepted, now raises `ArgumentError`.
+Separate fields must still agree. Incoming lengths keep their 18-digit
+limit per list member. `FieldRules.check_outbound_request` and
+`FieldRules.check_outbound_response` return an `OutboundResult` with a
+`UInt64?` length. Existing receive checks keep their `Int64?` result.
+
 ## 0.10.5 (2026-12-18)
 
 Regex reads PCRE2's extended classes `(?[...])` and `\p{Assigned}`,
