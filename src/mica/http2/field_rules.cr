@@ -171,7 +171,8 @@ module Mica::HTTP2
         end
       end
       return result_type.new("Response has no :status") unless status
-      unless status.size == 3 && status.each_char.all?(&.ascii_number?) && status[0] != '0'
+      # Scan the three ASCII bytes in place so checking a response needs no iterator object.
+      unless status.bytesize == 3 && status.byte_at(0) != '0'.ord && status.to_slice.all? { |byte| '0'.ord <= byte <= '9'.ord }
         return result_type.new(":status #{status.inspect} is not a three-digit code")
       end
       result_type.new(nil, content_length)
