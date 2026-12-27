@@ -54,7 +54,9 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Check archive selection and refusal boundaries
-        run: bash scripts/install_archives_test.sh
+        run: |
+          bash scripts/install_archives_test.sh
+          ruby scripts/archive_jobs_test.rb
       - name: Install verified crystal-alpha and Minecart
         run: bash scripts/install_archives.sh
       - name: Install dependencies
@@ -74,7 +76,12 @@ jobs:
       - name: Fetch the Brotli test files (pinned commit, sha256 verified)
         run: ruby conformance/brotli/fetch_testdata.rb
       - name: Run specs
-        run: crystal spec
+        # The unmodified Deflate allocation control needs its reference compiler (#293).
+        run: |
+          source scripts/install_archives.sh
+          install_memory_reference
+          export CRYSTAL="$RUNNER_TEMP/crystal-1.21.0-1/bin/crystal"
+          "$CRYSTAL" spec
       - name: Run the 2 GiB boundary specs, one process per example
         # MICA_LARGE_SPECS runs the one-shot 2 GiB boundary cases. The
         # collector seldom returns freed memory to the OS, so in one process

@@ -73,4 +73,9 @@ jobs:
         run: scripts/coverage_test.sh
 
       - name: Measure line coverage and check the floor
-        run: scripts/coverage.sh
+        # The unmodified Deflate allocation control needs its reference compiler (#293).
+        run: |
+          source scripts/install_archives.sh
+          install_memory_reference
+          export CRYSTAL="$RUNNER_TEMP/crystal-1.21.0-1/bin/crystal"
+          scripts/coverage.sh

@@ -42,6 +42,18 @@ check_version() {
   echo "$output"
 }
 
+# The full suite and kcov include the process-wide Deflate allocation guard
+# in #293. Keep its previous upstream compiler local to those two commands.
+install_memory_reference() (
+  local file=crystal-1.21.0-1-linux-x86_64-bundled.tar.gz
+  local digest=cc407bd071915cc7b5d9348281e669a911d20a1f4b9fac52a62088660eb22208
+  cd "${RUNNER_TEMP:?}"
+  fetch_archive "https://github.com/crystal-lang/crystal/releases/download/1.21.0/$file" "$digest"
+  tar xzf "$file"
+  cd crystal-1.21.0-1/bin
+  check_version crystal 'Crystal 1.21.0'
+)
+
 install_archives() (
   for field in RUNNER_TEMP GITHUB_PATH GITHUB_ENV; do
     [[ -n ${!field:-} ]] || { echo "missing $field" >&2; exit 1; }
@@ -71,7 +83,7 @@ install_archives() (
   # Linux arm64 tar members start with ./, the other releases use bare names.
   tar xzf "minecart-$target.tar.gz" -C "$prefix/bin"
   rm "crystal-alpha-$target.tar.gz" "minecart-$target.tar.gz"
-  [[ -r $prefix/SOURCE_COMMIT.txt && $(cat "$prefix/SOURCE_COMMIT.txt") == add764b787a6a1af0f31003e0e1c1cf263382b0e ]] ||
+  [[ -f $prefix/SOURCE_COMMIT.txt && -r $prefix/SOURCE_COMMIT.txt && $(cat "$prefix/SOURCE_COMMIT.txt") == add764b787a6a1af0f31003e0e1c1cf263382b0e ]] ||
     { echo "crystal-alpha: source commit mismatch" >&2; exit 1; }
   cd "$prefix/bin"
   ln -s crystal-alpha crystal
