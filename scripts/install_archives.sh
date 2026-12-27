@@ -45,11 +45,15 @@ check_version() {
 # The full suite and kcov include the process-wide Deflate allocation guard
 # in #293. Keep its previous upstream compiler local to those two commands.
 install_memory_reference() (
+  [[ -n ${RUNNER_TEMP:-} ]] || { echo "missing RUNNER_TEMP" >&2; exit 1; }
+  local host="$(uname -s)-$(uname -m)"
+  [[ $host == Linux-x86_64 ]] || { echo "unsupported reference platform: $host" >&2; exit 1; }
   local file=crystal-1.21.0-1-linux-x86_64-bundled.tar.gz
   local digest=cc407bd071915cc7b5d9348281e669a911d20a1f4b9fac52a62088660eb22208
-  cd "${RUNNER_TEMP:?}"
+  cd "$RUNNER_TEMP"
   fetch_archive "https://github.com/crystal-lang/crystal/releases/download/1.21.0/$file" "$digest"
   tar xzf "$file"
+  rm "$file"
   cd crystal-1.21.0-1/bin
   check_version crystal 'Crystal 1.21.0'
 )
