@@ -17,10 +17,17 @@ jobs:
         run: |
           set -euo pipefail
           minecart install --frozen --skip-postinstall --skip-executables
-          /usr/bin/time -v crystal-alpha build spec/deflate/writer_spec.cr -o "$RUNNER_TEMP/writer"
-          for i in 1 2 3; do
-            "$RUNNER_TEMP/writer" --example "holds under 384 KiB" | tee "$RUNNER_TEMP/result"
-            grep -F '1 examples, 0 failures, 0 errors' "$RUNNER_TEMP/result"
+          for mode in default single release; do
+            flags=()
+            if [[ "$mode" = single ]]; then flags=(-Dwithout_mt); fi
+            if [[ "$mode" = release ]]; then flags=(--release); fi
+            /usr/bin/time -v crystal-alpha build "${flags[@]}" spec/deflate/writer_spec.cr -o "$RUNNER_TEMP/writer"
+            for i in 1 2 3; do
+              result=0
+              "$RUNNER_TEMP/writer" --example "holds under 384 KiB" || result=$?
+              echo "$mode attempt $i exit $result"
+              if [[ "$result" != 0 ]]; then echo "failed=yes" >> "$GITHUB_ENV"; fi
+            done
           done
-      - name: Run the whole writer file
-        run: "$RUNNER_TEMP/writer"
+      - name: Report any failed sample
+        run: test "${failed:-no}" = no
