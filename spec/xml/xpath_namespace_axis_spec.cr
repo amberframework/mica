@@ -27,9 +27,9 @@ private def default_and_xml(document : Mica::XML::Document) : {Mica::XML::Node, 
   {document.xpath_nodes("/*/namespace::*[name() = '']")[0], document.xpath_nodes("/*/namespace::xml")[0]}
 end
 
-private DEEP = "#{"<e>" * 99}<f/>#{"</e>" * 99}"
+private DEEP  = "#{"<e>" * 99}<f/>#{"</e>" * 99}"
 private THREE = "<r><a/><b/><c/></r>"
-private WIDE = "<f#{String.build { |io| 100.times { |number| io << " xmlns:p#{number}='urn:#{number}'" } }}/>"
+private WIDE  = "<f#{String.build { |io| 100.times { |number| io << " xmlns:p#{number}='urn:#{number}'" } }}/>"
 
 # The document, the path, its cost in operations and the number of nodes it selects.
 private COSTS = [
