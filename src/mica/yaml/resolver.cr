@@ -37,10 +37,10 @@ module Mica::YAML
     private class Frame
       getter node : Node
       getter any : Any
-      property index : Int32 = 0
+      property index : UInt32 = 0_u32
       property key : Any?
-      # True once a `<<` entry was merged.
-      property? merged : Bool = false
+      # True once the mapping wrote `<<` as a merge key, whatever its value is.
+      property? merge_key_written : Bool = false
       # The keys that only a merge has written so far. The mapping may still
       # write each of them once itself.
       getter keys_from_merge : Set(Any) { Set(Any).new }
@@ -53,7 +53,7 @@ module Mica::YAML
                    @meter : Core::WorkMeter)
       @memo = {} of UInt64 => Any
       @stack = [] of Frame
-      @merged = 0_i64
+      @merged = 0_u64
     end
 
     # Returns the value of the graph under *root*.
@@ -79,6 +79,8 @@ module Mica::YAML
     # Moves a mapping frame one step: converts the next key, or the value
     # after it, and stores the pair once both are complete (a collection
     # used as a key is filled before it is hashed).
+    #
+    # collar: none, an internal class: spec/yaml/unique_keys_spec.cr tests it through `parse`
     private def step_mapping(frame : Frame, node : Mapping) : Nil
       if frame.index >= node.list_of_pairs.size
         @stack.pop
@@ -102,33 +104,28 @@ module Mica::YAML
       store(frame, key_node, key, value)
     end
 
+    # collar: none, an internal class: spec/yaml/unique_keys_spec.cr tests it through `parse`
     private def store(frame : Frame, key_node : Node, key : Any, value : Any) : Nil
       if @merge_keys && merge_key?(key_node)
+        # `<<` is a key like any other, so a mapping has it once; several
+        # mappings are merged with a sequence.
+        reject(key_node) if @duplicate_keys.reject? && frame.merge_key_written?
+        frame.merge_key_written = true
         raw = value.raw
         if raw.is_a?(Hash)
-          start_merge(frame, key_node)
           merge(frame, raw, key_node)
           return
         elsif raw.is_a?(Array) && raw.all?(&.raw.is_a?(Hash))
-          start_merge(frame, key_node)
-          raw.each { |item| merge(frame, item.as_h, key_node) }
+          raw.each { |merged_mapping| merge(frame, merged_mapping.as_h, key_node) }
           return
         end
       end
       hash = frame.any.as_h
-      if @duplicate_keys.reject? && hash.has_key?(key) && !(frame.merged? && frame.keys_from_merge.delete(key))
-        reject(key_node)
-      end
+      reject(key_node) if @duplicate_keys.reject? && hash.has_key?(key) && !frame.keys_from_merge.delete(key)
       hash[key] = value
     end
 
-    # `<<` is a key like any other, so a mapping has it once; several
-    # mappings are merged with a sequence.
-    private def start_merge(frame : Frame, key_node : Node) : Nil
-      reject(key_node) if @duplicate_keys.reject? && frame.merged?
-      frame.merged = true
-    end
-
+    # collar: none, an internal class: spec/yaml/unique_keys_spec.cr tests it through `parse`
     private def reject(key_node : Node) : NoReturn
       raise SyntaxError.new("found duplicate key", key_node.position)
     end
@@ -139,8 +136,9 @@ module Mica::YAML
       tag ? tag == MERGE_TAG : node.style.plain?
     end
 
+    # collar: none, an internal class: spec/yaml/unique_keys_spec.cr tests it through `parse`
     private def merge(frame : Frame, other : Hash(Any, Any), key_node : Node) : Nil
-      @merged = other.size > Int64::MAX - @merged ? Int64::MAX : @merged + other.size
+      @merged += other.size
       if @merged > @limits.max_alias_expansion
         raise ParseLimitError.new("Merge keys copy more than max_alias_expansion (#{@limits.max_alias_expansion}) entries",
           key_node.position, "max_alias_expansion")

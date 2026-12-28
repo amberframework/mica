@@ -53,8 +53,10 @@ A mapping that names the same key twice raises `Mica::YAML::SyntaxError`
 compared by value: `1` and `0x1` are the same key, and so are `1` and
 `1.0`, because one Crystal hash cannot hold both. A key that came in
 through `<<` may be written again by the mapping itself, before or after
-the `<<`; the `<<` itself appears once, and `<<: [*a, *b]` merges several
-mappings. `duplicate_keys: DuplicateKeys::LastWins` keeps the last value
+the `<<`; the `<<` itself appears once, whatever its value is, and
+`<<: [*a, *b]` merges several mappings. Two cases differ from what you may
+expect: `.nan` equals no key, so it may appear twice, and for a repeated
+key written through an alias (`*k`) the error gives the line of its anchor. `duplicate_keys: DuplicateKeys::LastWins` keeps the last value
 instead, and is the default in the libyaml dialect. `compose` returns the
 pairs as they are written.
 
