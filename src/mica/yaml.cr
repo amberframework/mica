@@ -21,10 +21,11 @@ module Mica::YAML
   # Returns a nil value when the stream holds no document.
   #
   # *merge_keys* applies `<<` merge keys (see `Resolver`), and
-  # *duplicate_keys* says what a repeated mapping key does.
+  # *duplicate_keys* says what a repeated mapping key does. By default the
+  # YAML 1.2 dialect rejects it and the libyaml dialect keeps the last value.
   def self.parse(source : String | Bytes | IO, *, limits : ParseLimits, timeout : Time::Span?,
                  dialect : Dialect = Dialect::YAML12, schema : Schema = Schema::Core, merge_keys : Bool = true,
-                 duplicate_keys : DuplicateKeys = DuplicateKeys::LastWins) : Any
+                 duplicate_keys : DuplicateKeys = DuplicateKeys.default_for(dialect)) : Any
     parser = PullParser.new(source, limits: limits, timeout: timeout, dialect: dialect)
     root = Composer.new(parser, limits).next_document
     return Any.new(nil) unless root
@@ -36,7 +37,7 @@ module Mica::YAML
   # Parses every document of *source* into values under *schema*.
   def self.parse_all(source : String | Bytes | IO, *, limits : ParseLimits, timeout : Time::Span?,
                      dialect : Dialect = Dialect::YAML12, schema : Schema = Schema::Core, merge_keys : Bool = true,
-                     duplicate_keys : DuplicateKeys = DuplicateKeys::LastWins) : Array(Any)
+                     duplicate_keys : DuplicateKeys = DuplicateKeys.default_for(dialect)) : Array(Any)
     parser = PullParser.new(source, limits: limits, timeout: timeout, dialect: dialect)
     composer = Composer.new(parser, limits)
     list_of_values = [] of Any
