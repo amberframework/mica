@@ -58,9 +58,48 @@ end
 # 100 nested elements; the outermost has the ID and the language.
 private DEEP = %(<!DOCTYPE e [<!ATTLIST e k ID #IMPLIED>]><e k="a" xml:lang="en">#{"<e>" * 98}<f/>#{"</e>" * 99})
 
-# Expression => the exact cost of its evaluation over DEEP. The steps use `*`:
-# finding a name costs more in a process whose hash seed makes names collide.
-private COSTS = {"id('a')" => 122_u16, "id('')" => 116_u16, "/*[lang('en')]" => 109_u16, "//*[not(*)][lang('en')]" => 911_u16}
+# No attribute has the type ID.
+private CDATA_ONLY = %(<!DOCTYPE r [<!ATTLIST e k CDATA #IMPLIED>]><r><e k="a"/></r>)
+
+# The attributes of r have no declaration.
+private UNDECLARED = %(<!DOCTYPE r [<!ATTLIST e k ID #IMPLIED>]><r n="1" m="2"><e k="a"/></r>)
+
+# The language is shorter than the wanted one.
+private SHORT_LANGUAGE = %(<r xml:lang="e"><e/></r>)
+
+# The language is longer than the wanted one.
+private LONG_LANGUAGE = %(<r><e xml:lang="en-US"/></r>)
+
+# Only the second element has a language.
+private SIBLING_LANGUAGE = %(<r><e/><f xml:lang="en"/></r>)
+
+# The document, the expression, its exact cost in operations and the number of
+# nodes it selects. The steps use `*`: finding a name costs more in a process
+# whose hash seed makes names collide.
+private COSTS = [
+  {DEEP, "id('a')", 122_u16, 1_u8},
+  {DEEP, "id('')", 116_u16, 0_u8},
+  # The second call reads no attribute again.
+  {DEEP, "id('a') | id('a')", 205_u16, 1_u8},
+  {DEEP, "/*[lang('en')]", 109_u16, 1_u8},
+  {DEEP, "//*[not(*)][lang('en')]", 911_u16, 1_u8},
+  # Without an attribute of type ID, the document is not read.
+  {CDATA_ONLY, "id('a')", 10_u16, 0_u8},
+  # The attributes of r, which has no declared attribute, are not read.
+  {UNDECLARED, "id('a')", 24_u16, 1_u8},
+  # Without an attribute named lang, the ancestors are not read.
+  {"<r><e/></r>", "/*/*[lang('en')]", 102_u16, 0_u8},
+  # A declared language that is shorter than the wanted one is not compared.
+  {SHORT_LANGUAGE, "/*/*[lang('en')]", 106_u16, 0_u8},
+  # The comparison costs the length of the wanted language.
+  {LONG_LANGUAGE, "/*/*[lang('en')]", 107_u16, 1_u8},
+  # Without a language around the node, the search ends at the document node.
+  {SIBLING_LANGUAGE, "/*/*[1][lang('en')]", 111_u16, 0_u8},
+]
+
+# XPath 1.0 separates the names with the white space of XML 1.0 production S:
+# space, tab, carriage return and line feed.
+private SEPARATORS = [" ", "\t", "\r", "\n", "\t\r\n "]
 
 describe "Mica::XML::XPath id() and lang()" do
   describe "id()" do
@@ -69,6 +108,15 @@ describe "Mica::XML::XPath id() and lang()" do
       ids(document, "id('a')").should eq ["a"]
       ids(document, "id('d a')").should eq ["a", "d"]
       ids(document, "id('  b\t\n a b ')").should eq ["a", "b"]
+      ids(document, "id('\ta\r\nb\nd\t')").should eq ["a", "b", "d"]
+    end
+
+    it_satisfies "XPATH10-4.1-id", "takes a no-break space, a form feed and a vertical tab as part of the name" do
+      document = Mica::XML.parse(IDS)
+      ["\u00a0", "\f", "\v"].each do |character|
+        ids(document, "id('a#{character}b')").should be_empty
+        ids(document, "id('a#{character}b d')").should eq ["d"]
+      end
     end
 
     it_satisfies "XPATH10-4.1-id", "reads the names from each node of a node set" do
@@ -86,6 +134,13 @@ describe "Mica::XML::XPath id() and lang()" do
       ids(document, "id(1 = 1)").should eq ["true"]
     end
 
+    it "reads its argument at the node, with its position and the number of nodes" do
+      document = Mica::XML.parse(%(<!DOCTYPE r [<!ATTLIST e k ID #IMPLIED>]><r><e k="2"/><e k="3"/><w/><w n="2"/><w n="x"/></r>))
+      document.xpath("count(/r/w[id(position())])").should eq 2.0
+      document.xpath("count(/r/w[id(last())])").should eq 3.0
+      document.xpath("count(/r/w[id(@n)])").should eq 1.0
+    end
+
     it_satisfies "XPATH10-4.1-id", "is a node set in paths, predicates and unions" do
       document = Mica::XML.parse(IDS)
       ids(document, "id('b')/e").should eq ["d"]
@@ -95,6 +150,11 @@ describe "Mica::XML::XPath id() and lang()" do
       document.xpath("count(//e[id('zz')])").should eq 0.0
       document.xpath("count(//e[id('a')])").should eq 3.0
       document.xpath("string(id('d'))").should eq "3"
+    end
+
+    it "is an attribute's ID, and never a namespace declaration's" do
+      document = Mica::XML.parse(%(<!DOCTYPE r [<!ATTLIST e xmlns:a ID #IMPLIED>]><r><e k="b" xmlns:a="b"/></r>))
+      ids(document, "id('b')").should be_empty
     end
 
     it "reads a prefixed name, with and without namespace processing" do
@@ -141,7 +201,8 @@ describe "Mica::XML::XPath id() and lang()" do
     end
 
     # Rule: each name in the list selects the first element e in document order
-    # that has it, and the result is in document order without repeats.
+    # that has it, and the result is in document order without repeats. Each
+    # separator stands before, between and after the names.
     it_satisfies "XPATH10-4.1-id", "agrees with the rule for every document of up to four elements" do
       cases = 0_u16
       (0_u8..4_u8).each do |size|
@@ -150,23 +211,28 @@ describe "Mica::XML::XPath id() and lang()" do
             source = document_of(entries, nesting)
             document = Mica::XML.parse(source)
             [[] of String, ["a"], ["b", "a"], ["a", "a"], ["c"]].each do |names|
-              cases += 1_u16
               expected = names.compact_map { |name| entries.index(Entry.new('e', name)) }.uniq!.sort!.map(&.to_s)
-              found = document.xpath_nodes("id('#{names.join(' ')}')").map(&.["n"]).to_a
-              found.should eq(expected), "#{names} in #{source}"
+              SEPARATORS.each do |separator|
+                cases += 1_u16
+                list = separator + names.join(separator) + separator
+                document.xpath_nodes("id('#{list}')").map(&.["n"]).to_a.should eq(expected), "#{list.inspect} in #{source}"
+              end
             end
           end
         end
       end
-      cases.should eq 11_705_u16
+      cases.should eq 58_525_u16
     end
 
     context "at the boundary: an empty list, no node, and no attribute of type ID" do
       it_satisfies "XPATH10-4.1-id", "selects nothing" do
         document = Mica::XML.parse(IDS)
-        ["id('')", "id(' \t\r\n')", "id(//missing)", "id('c')", "id('A')", "id('a\u00a0b')"].each do |path|
+        ["id('')", "id(' \t\r\n')", "id(//missing)", "id('c')", "id('A')"].each do |path|
           document.xpath_nodes(path).size.should eq(0), path
         end
+        # An empty value of type ID is not a name, and no list holds it.
+        unnamed = Mica::XML.parse(%(<!DOCTYPE r [<!ATTLIST e k ID #IMPLIED>]><r><e k=""/></r>))
+        ["id('')", "id(' ')", "id('a  b')"].each { |path| unnamed.xpath_nodes(path).size.should eq(0), path }
         Mica::XML.parse(%(<r><e id="a" xml:id="a"/></r>)).xpath_nodes("id('a')").should be_empty
         Mica::XML.parse(%(<!DOCTYPE r [<!ATTLIST e id CDATA #IMPLIED>]><r><e id="a"/></r>)).xpath_nodes("id('a')").should be_empty
       end
@@ -208,6 +274,13 @@ describe "Mica::XML::XPath id() and lang()" do
       document.xpath("count(//p[lang(12)])").should eq 1.0
       document.xpath("count(//w[lang(//missing)])").should eq 0.0
       document.xpath("number(boolean(//w[2][lang('en') = true()]))").should eq 1.0
+    end
+
+    it "reads its argument at the node, with its position and the number of nodes" do
+      document = Mica::XML.parse(%(<r xml:lang="3"><w/><w n="3"/><w n="x"/></r>))
+      document.xpath("count(/r/w[lang(position())])").should eq 1.0
+      document.xpath("count(/r/w[lang(last())])").should eq 3.0
+      document.xpath("count(/r/w[lang(@n)])").should eq 1.0
     end
 
     it "reads only the lang of the xml namespace" do
@@ -272,8 +345,10 @@ describe "Mica::XML::XPath id() and lang()" do
           document.xpath("boolean(/r[lang('#{declared}')])").should be_true
         end
       end
+    end
 
-      it "refuses a call without an argument, and with two" do
+    context "just past the boundary: no argument, and two" do
+      it "refuses the call" do
         document = Mica::XML.parse(LANGUAGES)
         {"lang()" => 0_u8, "lang('a', 'b')" => 2_u8}.each do |path, count|
           expect_raises(Mica::XML::XPathError, %(Wrong number of arguments (#{count}) for lang() in XPath "#{path}")) { document.xpath(path) }
@@ -282,21 +357,28 @@ describe "Mica::XML::XPath id() and lang()" do
     end
   end
 
+  # A predicate with these types ignores the position, so the parser may join
+  # `//` with the step that has it.
+  it "gives id() the type node set and lang() the type boolean" do
+    no_arguments = [] of Mica::XML::XPath::Expr
+    Mica::XML::XPath::FunctionCall.new("id", no_arguments).static_type.should eq Mica::XML::XPath::StaticType::NodeSet
+    Mica::XML::XPath::FunctionCall.new("lang", no_arguments).static_type.should eq Mica::XML::XPath::StaticType::Boolean
+  end
+
   describe "the work budget of both functions" do
     context "at the boundary: a limit of exactly the cost" do
       it_satisfies "MICA-LIMITS", "evaluates the expression" do
-        document = Mica::XML.parse(DEEP)
-        COSTS.each do |path, cost|
-          nodes = Mica::XML::XPath.compile(path).evaluate(document.node, budget: limit(cost)).as(Mica::XML::NodeSet)
-          nodes.size.should eq(path == "id('')" ? 0 : 1), path
+        COSTS.each do |source, path, cost, count|
+          nodes = Mica::XML::XPath.compile(path).evaluate(Mica::XML.parse(source).node, budget: limit(cost)).as(Mica::XML::NodeSet)
+          nodes.size.should eq(count), "#{path} in #{source}"
         end
       end
     end
 
     context "just past the boundary: a limit one operation below the cost" do
       it_satisfies "MICA-LIMITS", "stops the walk" do
-        document = Mica::XML.parse(DEEP)
-        COSTS.each do |path, cost|
+        COSTS.each do |source, path, cost, _|
+          document = Mica::XML.parse(source)
           expression = Mica::XML::XPath.compile(path)
           error = expect_raises(Mica::WorkBudgetExceededError, %((allowance #{cost - 1}) in XPath "#{path}")) do
             expression.evaluate(document.node, budget: limit(cost - 1_u16))
