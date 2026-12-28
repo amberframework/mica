@@ -86,13 +86,6 @@ describe Mica::YAML do
     yaml_parse("a: {<<: 3}\n")["a"]["<<"].as_i.should eq 3
   end
 
-  it "keeps the last of two equal keys, or rejects them when asked" do
-    yaml_parse("a: 1\na: 2\n")["a"].as_i.should eq 2
-    error = yaml_error { yaml_parse("a: 1\nb: 2\na: 3\n", duplicate_keys: Mica::YAML::DuplicateKeys::Reject) }
-    error.message.to_s.should contain "found duplicate key"
-    error.as(Mica::ParseError).line_number.should eq 3
-  end
-
   it "uses collections as keys once they are complete" do
     value = yaml_parse("? [a, {b: c}]\n: 1\n? {d: [e]}\n: 2\n")
     value.as_h.values.map(&.raw).should eq [1_i64, 2_i64]

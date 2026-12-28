@@ -16,6 +16,7 @@ YAML-9-documents	YAML 1.2.2 9	Document markers, bare documents and streams of se
 YAML-10-schemas	YAML 1.2.2 10	The failsafe, JSON and core schemas resolve plain scalars
 YAML-TEST-SUITE	yaml-test-suite data-2022-01-17	Every case of the official test suite passes in the YAML 1.2 dialect
 YAML-LIBYAML-DIALECT	libyaml 0.2.5	The libyaml dialect gives libyaml's events, marks and error messages
+YAML-3.2.1.1-unique-keys	YAML 1.2.2 3.2.1.1	A key that a mapping writes twice is an error; keys are compared by value
 YAML-MERGE-KEYS	yaml.org/type/merge	The << merge key merges mappings; the mapping's own keys win
 YAML-API-PULL	Mica API	PullParser reads events one at a time from a String, Bytes or IO with identical results
 YAML-API-NODES	Mica API	compose returns the node graph; parse returns values; aliases share one node
