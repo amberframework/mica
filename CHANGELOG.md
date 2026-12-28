@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+`Mica::YAML.parse` and `parse_all` reject a mapping that names the same
+key twice, as YAML 1.2.2 section 3.2.1.1 requires: "found duplicate key"
+at the second key. Before, the last value silently won.
+
+**Upgrade note.** Remove the repeated key from the file. When a file must
+stay as it is, pass `duplicate_keys: Mica::YAML::DuplicateKeys::LastWins`.
+Two `<<` entries in one mapping become one: `<<: [*a, *b]`. The libyaml
+dialect still keeps the last value.
+
 ## 0.10.6 (2026-12-19)
 
 HTTP/2 can send a `content-length` through 18446744073709551615

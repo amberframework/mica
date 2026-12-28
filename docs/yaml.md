@@ -46,8 +46,19 @@ end
 `parse` and `parse_all` take `schema:` (`Schema::Core`, `Schema::JSON` or
 `Schema::FailSafe`), `merge_keys:` (the `<<` merge key, on by default; a
 mapping's own keys win over merged ones, and earlier merged mappings win
-over later ones) and `duplicate_keys:` (`DuplicateKeys::LastWins` or
-`DuplicateKeys::Reject`). Every entry point takes `dialect:`.
+over later ones) and `duplicate_keys:`. Every entry point takes `dialect:`.
+
+A mapping that names the same key twice raises `Mica::YAML::SyntaxError`
+"found duplicate key" at the second one, as YAML 1.2 requires. Keys are
+compared by value: `1` and `0x1` are the same key, and so are `1` and
+`1.0`, because one Crystal hash cannot hold both. A key that came in
+through `<<` may be written again by the mapping itself, before or after
+the `<<`; the `<<` itself appears once, whatever its value is, and
+`<<: [*a, *b]` merges several mappings. Two cases differ from what you may
+expect: `.nan` equals no key, so it may appear twice, and for a repeated
+key written through an alias (`*k`) the error gives the line of its anchor. `duplicate_keys: DuplicateKeys::LastWins` keeps the last value
+instead, and is the default in the libyaml dialect. `compose` returns the
+pairs as they are written.
 
 A source is a `String`, `Bytes` or an `IO`. An `IO` is read to its end
 before scanning starts (the size cap applies while it is read), so all
