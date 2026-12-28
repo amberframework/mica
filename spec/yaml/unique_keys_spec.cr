@@ -70,6 +70,16 @@ private def place_of_duplicate(source : String, **options) : {UInt64, UInt64}
   place_of_duplicate { yaml_parse(source, **options) }
 end
 
+# Resolves *source* with at most three merged entries. The composer counts
+# aliases against the same limit and stops first in `parse`, so the graph is
+# composed with the usual limits here.
+private def merge_with_limit(source : String) : Mica::YAML::Any
+  parser = Mica::YAML::PullParser.new(source, limits: YAML_LIMITS, timeout: nil)
+  root = Mica::YAML::Composer.new(parser, YAML_LIMITS).next_document || fail "expected a document"
+  limits = Mica::YAML::ParseLimits.custom(max_alias_expansion: 3_i64)
+  Mica::YAML::Resolver.new(Mica::YAML::Schema::Core, true, REJECT, limits, parser.meter).resolve(root)
+end
+
 private def parse_every(source : String, **options) : Array(Mica::YAML::Any)
   Mica::YAML.parse_all(source, **options, limits: YAML_LIMITS, timeout: nil)
 end
@@ -134,6 +144,11 @@ describe Mica::YAML do
       expected = {"x" => 1_i64, "y" => 1_i64, "z" => 2_i64}
       yaml_parse(source, duplicate_keys: LAST_WINS)[2].as_h.to_h { |key, value| {key.as_s, value.as_i64} }.should eq expected
       yaml_parse(source, dialect: LIBYAML)[2].as_h.to_h { |key, value| {key.as_s, value.as_i64} }.should eq expected
+    end
+
+    it_satisfies "YAML-MERGE-KEYS", "takes a key from the first mapping of a merged sequence that has it" do
+      merged = yaml_parse("<<: [{x: 1, y: 1}, {x: 2, z: 2}]\n").as_h
+      merged.to_h { |key, value| {key.as_s, value.as_i64} }.should eq({"x" => 1_i64, "y" => 1_i64, "z" => 2_i64})
     end
 
     # Rule: a mapping names each key once, and writes `<<` once, whatever its
@@ -224,6 +239,30 @@ describe Mica::YAML do
       it_satisfies "YAML-3.2.1.1-unique-keys", "rejects it" do
         expect_raises(Mica::YAML::SyntaxError, "found duplicate key (line 4, column 1, byte 14)") do
           parse_every("a: 1\n---\na: 1\na: 2\n")
+        end
+      end
+    end
+  end
+end
+
+describe Mica::YAML::Resolver do
+  describe "#resolve" do
+    it "returns the value of a composed document with its merged entries" do
+      merge_with_limit("<<: {a: 1}\nb: 2\n").as_h.to_h { |key, value| {key.as_s, value.as_i64} }.should eq({"a" => 1_i64, "b" => 2_i64})
+    end
+
+    context "at the boundary: as many merged entries as max_alias_expansion allows" do
+      it_satisfies "YAML-LIMIT-ALIAS-EXPANSION", "merges them, counted over the whole document" do
+        merge_with_limit("- <<: {a: 1}\n- <<: [{b: 2}, {c: 3}]\n")[1].as_h.size.should eq 2
+      end
+    end
+
+    context "just past the boundary: one merged entry more" do
+      it_satisfies "YAML-LIMIT-ALIAS-EXPANSION", "stops at the << that brings it" do
+        message = "Merge keys copy more than max_alias_expansion (3) entries (line 3, column 3, byte 22)"
+        ["<<: [{b: 2}, {c: 3, d: 4}]", "<<: {b: 2, c: 3, d: 4}"].each do |source|
+          error = expect_raises(Mica::YAML::ParseLimitError, message) { merge_with_limit("- <<: {a: 1}\n- x: 0\n  #{source}\n") }
+          error.limit.should eq "max_alias_expansion"
         end
       end
     end
