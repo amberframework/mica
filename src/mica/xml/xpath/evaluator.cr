@@ -229,6 +229,7 @@ module Mica::XML::XPath
     # the proximity position, the step runs once over the union of the
     # contexts' axes (each node visited once); otherwise it runs per
     # context, as the predicates' positions depend on it.
+    # collar: none, an internal class: spec/xml/xpath_reverse_axis_spec.cr tests what calls it
     private def apply_step(contexts : Array(Int32), axis : Axis, test : NodeTest, predicates : Array(Expr), position_free : Bool) : Array(Int32)
       # Every context is inspected at least once, whatever the axis yields.
       charge(contexts.size)
@@ -238,9 +239,11 @@ module Mica::XML::XPath
         each_axis_node_of_all(contexts, axis) do |candidate|
           result << candidate if matches?(candidate, axis, matcher)
         end
-        result = sort_unique(result) if contexts.size > 1 || axis.reverse?
+        # The predicates come first: a single context's positions count along
+        # the axis, which is not document order for a reverse axis.
         predicates.each { |predicate| result = apply_predicate(result, predicate) }
-        return result
+        return result unless contexts.size > 1 || axis.reverse?
+        return sort_unique(result)
       end
       result = [] of Int32
       candidates = [] of Int32
@@ -256,8 +259,9 @@ module Mica::XML::XPath
       sort_unique(result)
     end
 
-    # Evaluates *predicate* for each node. *nodes* are in axis order, or in
-    # document order for a union step, whose predicates never read the
+    # Evaluates *predicate* for each node. *nodes* are in axis order for a
+    # step from one context, in document order for a parenthesized expression,
+    # and in any order for a union step, whose predicates never read the
     # proximity position.
     private def apply_predicate(nodes : Array(Int32), predicate : Expr) : Array(Int32)
       size = nodes.size

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+XPath positions on the axes `ancestor`, `ancestor-or-self`, `preceding`
+and `preceding-sibling` count from the nearest node, as XPath 1.0 section
+2.4 requires. When a step started from one node, as in
+`/r/f/preceding-sibling::e[1]`, they counted from the farthest one until
+now: `[1]` returned the farthest node and `[last()]` the nearest.
+
+**Upgrade note.** An expression that relied on the old answer has to swap
+`[1]` and `[last()]`, or count in document order with parentheses:
+`(/r/f/preceding-sibling::e)[1]`.
+
 ## 0.10.6 (2026-12-19)
 
 HTTP/2 can send a `content-length` through 18446744073709551615
