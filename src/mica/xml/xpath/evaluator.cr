@@ -20,7 +20,7 @@ module Mica::XML::XPath
 
     # The namespace node that *declaration* (an index, or
     # `Document::XML_DECLARATION`) gives the element *owner*.
-    private record NamespaceNode, owner : Int32, declaration : Int32
+    private record NamespaceNode, owner : UInt32, declaration : Int32
 
     # The number of the first namespace node; the next ones count down. -1
     # stays free for "no node".
@@ -29,11 +29,11 @@ module Mica::XML::XPath
     @names : NameTable
     @offset = 0
     # Unique ID => element, read from the document at the first id() call.
-    @elements_by_id : Hash(String, Int32)?
+    @elements_by_id : Hash(String, UInt32)?
     # The namespace nodes met so far, those of one element side by side.
     @list_of_namespace_nodes = [] of NamespaceNode
     # Element => its namespace nodes, first and last, filled at the first visit.
-    @namespace_nodes_by_element = {} of Int32 => {Int32, Int32}
+    @namespace_nodes_by_element = {} of UInt32 => {Int32, Int32}
 
     # Without *namespaces*, the prefixes declared on the document element
     # are used; collecting them is charged to *meter*.
@@ -131,6 +131,7 @@ module Mica::XML::XPath
 
     # XPath sees a run of adjacent text and CDATA siblings as one node, so a
     # context inside a run is moved to the run's first node.
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     private def text_run_start(node : Int32) : Int32
       current = node
       while text_continuation?(current, kind_of(current))
@@ -140,6 +141,7 @@ module Mica::XML::XPath
       current
     end
 
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     private def to_value(result : Result) : Value
       if result.is_a?(Array(Int32))
         charge(result.size)
@@ -173,6 +175,7 @@ module Mica::XML::XPath
       end
     end
 
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     private def variable(name : String) : Result
       # The name is hashed for the lookup.
       charge(name.bytesize + 1)
@@ -203,21 +206,25 @@ module Mica::XML::XPath
       node <= FIRST_NAMESPACE_NODE
     end
 
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     private def kind_of(node : Int32) : Node::Type
       namespace_node?(node) ? Node::Type::NAMESPACE_DECL : @document.kind(node)
     end
 
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     private def parent_of(node : Int32) : Int32
-      namespace_node?(node) ? namespace_node(node).owner : @document.data(node).parent
+      namespace_node?(node) ? namespace_node(node).owner.to_i32 : @document.data(node).parent
     end
 
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     private def public_node(node : Int32) : Node
       return Node.new(@document, node) unless namespace_node?(node)
       entry = namespace_node(node)
-      Node.new(@document, entry.declaration, entry.owner)
+      Node.new(@document, entry.declaration, entry.owner.to_i32)
     end
 
     # Returns the number that stands for *node* in this evaluation.
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     private def number_of(node : Node) : Int32
       return node.index if node.owner < 0
       each_namespace_node(node.owner) do |candidate|
@@ -228,9 +235,10 @@ module Mica::XML::XPath
     end
 
     # Yields the namespace nodes of the element *node*, charging each.
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     private def each_namespace_node(node : Int32, & : Int32 ->) : Nil
       return unless @namespace_aware && kind_of(node).element_node?
-      number, last = @namespace_nodes_by_element[node] ||= collect_namespace_nodes(node)
+      number, last = @namespace_nodes_by_element[node.to_u32] ||= collect_namespace_nodes(node.to_u32)
       while number >= last
         charge(1)
         yield number
@@ -243,11 +251,12 @@ module Mica::XML::XPath
     # is never redeclared. Then the declarations count from the element
     # outward: the nearest one of a prefix decides, and one with an empty URI
     # takes the prefix out of scope.
-    private def collect_namespace_nodes(element : Int32) : {Int32, Int32}
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
+    private def collect_namespace_nodes(element : UInt32) : {Int32, Int32}
       first = FIRST_NAMESPACE_NODE - @list_of_namespace_nodes.size
       @list_of_namespace_nodes << NamespaceNode.new(element, Document::XML_DECLARATION)
       decided_prefixes = Set{@document.bound_prefix_id(Document::XML_DECLARATION)}
-      current = element
+      current = element.to_i32
       while current >= 0
         charge(1)
         record = @document.data(current)
@@ -360,6 +369,7 @@ module Mica::XML::XPath
       selected
     end
 
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     private def sort_unique(nodes : Array(Int32)) : Array(Int32)
       return nodes if nodes.size < 2
       return sort_with_namespace_nodes(nodes) if includes_namespace_node?(nodes)
@@ -382,12 +392,14 @@ module Mica::XML::XPath
       drop_adjacent_duplicates(nodes)
     end
 
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     private def includes_namespace_node?(nodes : Array(Int32)) : Bool
       return false if @list_of_namespace_nodes.empty?
       charge(nodes.size)
       nodes.any? { |node| namespace_node?(node) }
     end
 
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     private def sort_with_namespace_nodes(nodes : Array(Int32)) : Array(Int32)
       charge(ORDER_KEY_PASSES * @document.node_count) unless @document.order_keys_ready?
       # A key per node, then the comparison sort (see `sort_unique`).
@@ -398,9 +410,10 @@ module Mica::XML::XPath
 
     # Returns a key that places the namespace nodes of an element after the
     # element and before its attributes (XPath 1.0 section 5).
-    private def position_key(node : Int32) : Int64
-      return @document.order_key(node).to_i64 << 32 unless namespace_node?(node)
-      (@document.order_key(namespace_node(node).owner).to_i64 << 32) + FIRST_NAMESPACE_NODE - node + 1
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
+    private def position_key(node : Int32) : UInt64
+      return @document.order_key(node).to_u64 << 32 unless namespace_node?(node)
+      (@document.order_key(parent_of(node)).to_u64 << 32) + (FIRST_NAMESPACE_NODE - node + 1)
     end
 
     private def strictly_increasing?(nodes : Array(Int32)) : Bool
@@ -457,6 +470,7 @@ module Mica::XML::XPath
       Matcher.new(test.kind, local_id, uri_id, test.kind.pi? ? test.local : nil)
     end
 
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     private def matches?(node : Int32, axis : Axis, matcher : Matcher) : Bool
       kind = kind_of(node)
       # XPath sees a run of adjacent text and CDATA nodes as one text node,
@@ -492,12 +506,14 @@ module Mica::XML::XPath
     end
 
     # A namespace node is named by its prefix and is in no namespace itself.
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     private def matches_prefix?(node : Int32, matcher : Matcher) : Bool
       return true if matcher.kind.any_name?
       return false if matcher.kind.namespace_any? || matcher.uri_id != NameTable::EMPTY_ID
       @document.bound_prefix_id(namespace_node(node).declaration) == matcher.local_id
     end
 
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     private def attribute_like?(node : Int32) : Bool
       kind = kind_of(node)
       kind.attribute_node? || kind.namespace_decl?
@@ -505,6 +521,7 @@ module Mica::XML::XPath
 
     # Yields every node on *axis* from any of *contexts* (in document
     # order), each at most once, visiting O(document + result) nodes.
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     private def each_axis_node_of_all(contexts : Array(Int32), axis : Axis, & : Int32 ->) : Nil
       if contexts.size == 1
         each_axis_node(contexts[0], axis) { |node| yield node }
@@ -602,6 +619,7 @@ module Mica::XML::XPath
 
     # Returns the context whose following axis starts first (nil for no
     # contexts). Each owner element of attribute contexts is examined once.
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     private def earliest_following_context(contexts : Array(Int32)) : Int32?
       owners = Set(Int32).new
       best = nil
@@ -621,6 +639,7 @@ module Mica::XML::XPath
 
     # Returns the first node of the following axis of *node*, or -1. Each
     # step of the climb is charged.
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     private def following_start(node : Int32) : Int32
       if attribute_like?(node)
         # An attribute's following axis starts at its element's first
@@ -642,6 +661,7 @@ module Mica::XML::XPath
 
     # Yields the nodes on *axis* from *node*, in axis order (reverse axes
     # yield the nearest node first).
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     private def each_axis_node(node : Int32, axis : Axis, &) : Nil
       case axis
       when .child?
@@ -743,6 +763,7 @@ module Mica::XML::XPath
     end
 
     # Returns the preceding nodes in document order.
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     private def each_preceding(node : Int32) : Array(Int32)
       target = attribute_like?(node) ? parent_of(node) : node
       ancestors = Set(Int32).new
@@ -927,6 +948,7 @@ module Mica::XML::XPath
 
     # Returns the XPath string value of *node*, charging the nodes walked
     # and the bytes copied.
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     def string_value(node : Int32) : String
       kind = kind_of(node)
       if kind.element_node? || kind.document_node?
@@ -1029,6 +1051,7 @@ module Mica::XML::XPath
 
     # --- Functions ------------------------------------------------------------
 
+    # collar: none, an internal class: spec/xml/xpath_id_lang_spec.cr tests the expressions that call it
     private def call_function(call : FunctionCall, node : Int32, position : Int32, size : Int32) : Result
       arguments = call.list_of_arguments
       case call.name
@@ -1117,6 +1140,7 @@ module Mica::XML::XPath
     # id(): the elements whose unique ID is one of the names in *wanted*, a
     # list separated by white space. A node set gives the names in the string
     # value of each of its nodes (XPath 1.0 section 4.1).
+    # collar: none, an internal class: spec/xml/xpath_id_lang_spec.cr tests the expressions that call it
     private def elements_with_ids(wanted : Result) : Array(Int32)
       found = [] of Int32
       if wanted.is_a?(Array(Int32))
@@ -1127,6 +1151,7 @@ module Mica::XML::XPath
       sort_unique(found)
     end
 
+    # collar: none, an internal class: spec/xml/xpath_id_lang_spec.cr tests the expressions that call it
     private def add_elements_with_ids(names : String, found : Array(Int32)) : Nil
       # The names are scanned, copied twice, hashed and compared.
       charge(5_i64 * names.bytesize + 1)
@@ -1134,15 +1159,16 @@ module Mica::XML::XPath
       return if elements.empty?
       XPath.normalize_space(names).split(' ', remove_empty: true) do |name|
         element = elements[name]?
-        found << element if element
+        found << element.to_i32 if element
       end
     end
 
     # Reads the attributes that the DTD declares with type ID. When two
     # elements have the same ID, the first one in document order keeps it
     # (XPath 1.0 section 5.2.1).
-    private def read_unique_ids : Hash(String, Int32)
-      elements = {} of String => Int32
+    # collar: none, an internal class: spec/xml/xpath_id_lang_spec.cr tests the expressions that call it
+    private def read_unique_ids : Hash(String, UInt32)
+      elements = {} of String => UInt32
       dtd = @document.dtd
       return elements unless dtd.declares_ids?
       each_descendant(0) do |node|
@@ -1155,13 +1181,14 @@ module Mica::XML::XPath
           # The value is copied, hashed and compared.
           charge(3_i64 * @document.value_bytes(index).size)
           id = @document.value_string(index)
-          elements[id] = node unless elements.has_key?(id)
+          elements[id] = node.to_u32 unless elements.has_key?(id)
         end
       end
       elements
     end
 
     # Yields each attribute of *element* with its index, charging each.
+    # collar: none, an internal class: spec/xml/xpath_id_lang_spec.cr tests the expressions that call it
     private def each_attribute(element : Document::NodeData, & : Int32, Document::NodeData ->) : Nil
       index = element.first_attribute
       while index >= 0
@@ -1175,6 +1202,7 @@ module Mica::XML::XPath
     # lang(): whether the nearest `xml:lang` on *node* or an ancestor names
     # *language* or one of its sublanguages, in any case (XPath 1.0 section
     # 4.3). An empty `xml:lang` says that the language is not known.
+    # collar: none, an internal class: spec/xml/xpath_id_lang_spec.cr tests the expressions that call it
     private def in_language?(node : Int32, language : String) : Bool
       # Both names are hashed and compared.
       charge(2_i64 * (XML_LANG.bytesize + Reader::XML_NAMESPACE.bytesize) + 2)
@@ -1198,6 +1226,7 @@ module Mica::XML::XPath
 
     private XML_LANG = "xml:lang"
 
+    # collar: none, an internal class: spec/xml/xpath_id_lang_spec.cr tests the expressions that call it
     private def same_language?(declared : Bytes, wanted : Bytes) : Bool
       return false if declared.size < wanted.size
       charge(wanted.size)
@@ -1206,6 +1235,7 @@ module Mica::XML::XPath
     end
 
     # Language tags are ASCII, so only A to Z have a case.
+    # collar: none, an internal class: spec/xml/xpath_id_lang_spec.cr tests the expressions that call it
     private def lowercase(byte : UInt8) : UInt8
       byte.in?(65_u8..90_u8) ? byte + 32_u8 : byte
     end
@@ -1224,6 +1254,7 @@ module Mica::XML::XPath
       node_set(evaluate(arguments[0], node, position, size), "a name function").first?
     end
 
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     private def node_name_function(name : String, node : Int32) : String
       if namespace_node?(node)
         return name == "namespace-uri" ? "" : @names[@document.bound_prefix_id(namespace_node(node).declaration)]

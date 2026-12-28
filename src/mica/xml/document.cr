@@ -1104,6 +1104,7 @@ module Mica::XML
     #
     # Returns the id of the prefix that *declaration* binds: the index of a
     # namespace declaration, or `XML_DECLARATION`.
+    # collar: none, an internal method: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     def bound_prefix_id(declaration : Int32) : Int32
       declaration == XML_DECLARATION ? @xml_prefix_id : declared_prefix_id(data(declaration).name_id)
     end
@@ -1111,6 +1112,7 @@ module Mica::XML
     # :nodoc:
     #
     # Returns the URI that *declaration* binds (see `bound_prefix_id`).
+    # collar: none, an internal method: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     def bound_uri_bytes(declaration : Int32) : Bytes
       declaration == XML_DECLARATION ? Reader::XML_NAMESPACE.to_slice : value_bytes(declaration)
     end

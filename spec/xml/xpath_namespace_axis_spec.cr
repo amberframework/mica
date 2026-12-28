@@ -14,6 +14,21 @@ private def namespaces(document : Mica::XML::Document, path : String) : Array({S
   document.xpath_nodes(path).map { |node| {node.name, node.content} }.to_a
 end
 
+# The two namespace nodes of the document element that no prefix names in its text.
+private def default_and_xml(document : Mica::XML::Document) : {Mica::XML::Node, Mica::XML::Node}
+  {document.xpath_nodes("/*/namespace::*[name() = '']")[0], document.xpath_nodes("/*/namespace::xml")[0]}
+end
+
+private DEEP = "#{"<e>" * 99}<f/>#{"</e>" * 99}"
+private WIDE = "<f#{String.build { |io| 100.times { |number| io << " xmlns:p#{number}='urn:#{number}'" } }}/>"
+
+# The document, the path, its cost in operations and the number of nodes it selects.
+private COSTS = [
+  {DEEP, "//*[not(*)]/namespace::*", 811_u16, 1_u8},
+  {WIDE, "/*/namespace::*", 1_291_u16, 101_u8},
+  {WIDE, "/*/namespace::* | /*", 5_683_u16, 102_u8},
+]
+
 # The declarations of one element in the walk: the value of `xmlns` and the
 # value of `xmlns:a`, nil for a declaration that is not there.
 private alias Declarations = {String?, String?}
@@ -36,18 +51,19 @@ end
 # XPath 1.0 section 5.4: `xml`; every prefix declared on the element or an
 # ancestor "unless the element itself or a nearer ancestor redeclares the
 # prefix"; and the default namespace when the nearest `xmlns` is not empty.
-private def expected(path : Array(Declarations)) : Hash(String, String)
-  scope = {"xml" => XML_URI}
-  if (default = path.compact_map(&.[0]).last?) && !default.empty?
-    scope[""] = default
+# Section 5.4 leaves their order open; in Mica the nearest declaration comes
+# first, and those of one element come as they are written.
+private def expected(path : Array(Declarations)) : Array({String, String})
+  list_of_nearest = [] of {UInt8, String, String}
+  { {"", path.map(&.[0])}, {"a", path.map(&.[1])} }.each do |prefix, list_of_uris|
+    next unless last = list_of_uris.rindex { |uri| !uri.nil? }
+    uri = list_of_uris[last].to_s
+    list_of_nearest << {(path.size - 1 - last).to_u8, prefix, uri} unless uri.empty?
   end
-  if (prefixed = path.compact_map(&.[1]).last?) && !prefixed.empty?
-    scope["a"] = prefixed
-  end
-  scope
+  [{"xml", XML_URI}] + list_of_nearest.sort.map { |_, prefix, uri| {prefix, uri} }
 end
 
-private def limit(operations : Int32) : Mica::Core::WorkBudget
+private def limit(operations : UInt16) : Mica::Core::WorkBudget
   Mica::Core::WorkBudget.new(operations_per_unit: 0, base_operations: operations)
 end
 
@@ -58,7 +74,22 @@ describe "Mica::XML::XPath namespace axis" do
     document.xpath("string(/r/namespace::a)").should eq "urn:a"
     document.xpath("string(/r/c/namespace::a)").should eq "urn:inner"
     namespaces(document, "/r/namespace::*").should eq [{"xml", XML_URI}, {"a", "urn:a"}]
-    namespaces(Mica::XML.parse("<r/>"), "/r/namespace::*").should eq [{"xml", XML_URI}]
+  end
+
+  context "at the boundary: an element without a declaration around it" do
+    it_satisfies "XPATH10-5.4-namespace-nodes", "has the one node for xml" do
+      namespaces(Mica::XML.parse("<r/>"), "/r/namespace::*").should eq [{"xml", XML_URI}]
+    end
+  end
+
+  context "just past the boundary: a prefix that is not in scope, and an axis that does not exist" do
+    it_satisfies "XPATH10-2.2-axes", "selects nothing for the prefix and refuses the axis" do
+      document = Mica::XML.parse(%(<r><c xmlns:a="urn:a"/></r>))
+      document.xpath("count(/r/namespace::a)").should eq 0.0
+      expect_raises(Mica::XML::XPathError, %(Unknown axis "namespaces" in XPath "/r/namespaces::*")) do
+        document.xpath("/r/namespaces::*")
+      end
+    end
   end
 
   it_satisfies "XPATH10-2.2-axes", "is empty for every node that is not an element" do
@@ -93,11 +124,11 @@ describe "Mica::XML::XPath namespace axis" do
   it_satisfies "XPATH10-5.4-namespace-nodes", "tests the prefix as the name of the node" do
     document = nested
     prefixes = {"p" => "urn:a", "a" => "urn:a"}
-    {"namespace::a" => 1, "namespace::xml" => 1, "namespace::*" => 4, "namespace::node()" => 4, "namespace::none" => 0,
-     "namespace::xmlns" => 0, "namespace::p:a" => 0, "namespace::p:*" => 0, "namespace::text()" => 0,
-     "namespace::comment()" => 0, "namespace::processing-instruction()" => 0,
-     "namespace::a/self::a" => 0, "namespace::a/self::*" => 0, "namespace::a/self::node()" => 1}.each do |step, count|
-      document.xpath("count(/*/*/#{step})", prefixes).should eq(count.to_f), step
+    {"namespace::a" => 1.0, "namespace::xml" => 1.0, "namespace::*" => 4.0, "namespace::node()" => 4.0, "namespace::none" => 0.0,
+     "namespace::xmlns" => 0.0, "namespace::p:a" => 0.0, "namespace::p:*" => 0.0, "namespace::text()" => 0.0,
+     "namespace::comment()" => 0.0, "namespace::processing-instruction()" => 0.0,
+     "namespace::a/self::a" => 0.0, "namespace::a/self::*" => 0.0, "namespace::a/self::node()" => 1.0}.each do |step, count|
+      document.xpath("count(/*/*/#{step})", prefixes).should eq(count), step
     end
     expect_raises(Mica::XML::XPathError, "Undefined namespace prefix 'q'") { document.xpath("/*/namespace::q:a", prefixes) }
   end
@@ -128,16 +159,16 @@ describe "Mica::XML::XPath namespace axis" do
   it_satisfies "XPATH10-2.2-axes", "walks every axis from a namespace node" do
     document = nested
     from = "/*/*/namespace::b"
-    {"self::node()" => 1, "parent::*" => 1, "ancestor::node()" => 3, "ancestor-or-self::node()" => 4,
-     "descendant-or-self::node()" => 1, "descendant::node()" => 0, "child::node()" => 0, "attribute::*" => 0,
-     "namespace::*" => 0, "following-sibling::node()" => 0, "preceding-sibling::node()" => 0,
-     "following::node()" => 3, "preceding::node()" => 0}.each do |step, count|
-      document.xpath("count(#{from}/#{step})").should eq(count.to_f), step
+    {"self::node()" => 1.0, "parent::*" => 1.0, "ancestor::node()" => 3.0, "ancestor-or-self::node()" => 4.0,
+     "descendant-or-self::node()" => 1.0, "descendant::node()" => 0.0, "child::node()" => 0.0, "attribute::*" => 0.0,
+     "namespace::*" => 0.0, "following-sibling::node()" => 0.0, "preceding-sibling::node()" => 0.0,
+     "following::node()" => 3.0, "preceding::node()" => 0.0}.each do |step, count|
+      document.xpath("count(#{from}/#{step})").should eq(count), step
     end
     # The same axes from many namespace nodes at once.
-    {"parent::*" => 3, "ancestor::node()" => 4, "descendant-or-self::node()" => 10, "following::node()" => 4,
-     "preceding::node()" => 1, "following-sibling::node()" => 0}.each do |step, count|
-      document.xpath("count(//namespace::*/#{step})").should eq(count.to_f), step
+    {"parent::*" => 3.0, "ancestor::node()" => 4.0, "descendant-or-self::node()" => 10.0, "following::node()" => 4.0,
+     "preceding::node()" => 1.0, "following-sibling::node()" => 0.0}.each do |step, count|
+      document.xpath("count(//namespace::*/#{step})").should eq(count), step
     end
     document.xpath("name(#{from}/..)").should eq "c"
   end
@@ -160,8 +191,7 @@ describe "Mica::XML::XPath namespace axis" do
     it "reads as the prefix, the URI and the element" do
       document = nested
       node = document.xpath_nodes("/*/*/namespace::a")[0]
-      node.type.should eq Mica::XML::Node::Type::NAMESPACE_DECL
-      {node.name, node.qualified_name, node.content, node.xpath_string_value}.should eq({"a", "a", "urn:inner", "urn:inner"})
+      node.xpath_string_value.should eq "urn:inner"
       {node.prefix, node.namespace_uri, node["a"]?}.should eq({nil, nil, nil})
       node.parent.should eq document.xpath_nodes("/*/*")[0]
       {node.next, node.previous, node.next_element, node.previous_element, node.first_element_child}.should eq({nil, nil, nil, nil, nil})
@@ -169,15 +199,13 @@ describe "Mica::XML::XPath namespace axis" do
       node.namespace_definitions.should be_empty
       node.namespace_scopes.map(&.prefix).should eq ["a", "b", nil]
       node.to_xml.should eq %( xmlns:a="urn:inner")
-      node.inspect.should eq %(#<Mica::XML::Node NAMESPACE_DECL name="a" content="urn:inner">)
     end
 
     it "reads as xmlns for the default namespace, and as xml without a declaration" do
-      default, implicit = {"''", "'xml'"}.map { |name| nested.xpath_nodes("/*/namespace::*[name() = #{name}]")[0] }
-      {default.name, default.content, default.to_xml}.should eq({"", "urn:d", %( xmlns="urn:d")})
-      {implicit.name, implicit.content, implicit.to_xml}.should eq({"xml", XML_URI, %( xmlns:xml="#{XML_URI}")})
+      default, implicit = default_and_xml(nested)
+      default.to_xml.should eq %( xmlns="urn:d")
+      implicit.to_xml.should eq %( xmlns:xml="#{XML_URI}")
       implicit.parent.try(&.name).should eq "r"
-      implicit.inspect.should eq %(#<Mica::XML::Node NAMESPACE_DECL name="xml" content="#{XML_URI}">)
     end
 
     it "refuses edits and leaves the document as it was" do
@@ -187,7 +215,6 @@ describe "Mica::XML::XPath namespace axis" do
         expect_raises(Mica::Error, "Cannot set the name of a NAMESPACE_DECL node") { node.name = "z" }
         expect_raises(Mica::Error, "Cannot set the content of a NAMESPACE_DECL node") { node.content = "urn:z" }
         expect_raises(Mica::Error, "Only elements have attributes") { node["z"] = "1" }
-        expect_raises(Mica::Error, "Cannot unlink a NAMESPACE_DECL node") { node.unlink }
         node.delete("x").should be_nil
       end
       document.root.to_s.should eq nested.root.to_s
@@ -251,28 +278,211 @@ describe "Mica::XML::XPath namespace axis" do
         cases += 1_u16
         source = write(path)
         document = Mica::XML.parse(source)
-        document.xpath_nodes("//*").each_with_index(1) do |element, depth|
-          found = element.xpath_nodes("namespace::*").map { |node| {node.name, node.content} }.to_a
-          found.first.should eq({"xml", XML_URI}), source
-          found.sort.should eq(expected(path.first(depth)).to_a.sort), source
+        elements = document.xpath_nodes("//*").to_a
+        elements.size.should eq(size), source
+        in_document_order = [] of {String, String}
+        elements.each_with_index do |element, index|
+          list_of_nodes = element.xpath_nodes("namespace::*").to_a
+          list_of_nodes.map { |node| {node.name, node.content} }.should eq(expected(path.first(index + 1))), source
+          list_of_nodes.all? { |node| node.parent == element }.should be_true, source
+          in_document_order << {"e", ""}
+          in_document_order.concat(expected(path.first(index + 1)))
         end
-        total = (1..size).sum { |depth| expected(path.first(depth)).size }
-        document.xpath("count(//namespace::*)").should eq(total.to_f), source
+        document.xpath_nodes("//namespace::* | //*").map { |node| {node.name, node.content} }.to_a.should eq(in_document_order), source
       end
     end
     cases.should eq 4_368_u16
   end
 
   # Each limit is the exact cost: the walk of 100 ancestors, the 100
-  # declarations of one element, and the sort of a union.
-  it_satisfies "MICA-LIMITS", "stops one operation short of the walk to the declarations" do
-    deep = "#{"<e>" * 99}<f/>#{"</e>" * 99}"
-    wide = "<f#{String.build { |io| 100.times { |number| io << " xmlns:p#{number}='urn:#{number}'" } }}/>"
-    { {deep, "//f/namespace::*", 215}, {wide, "/f/namespace::*", 1_295}, {wide, "/f/namespace::* | /f", 5_691} }.each do |source, path, operations|
-      document = Mica::XML.parse(source)
-      expression = Mica::XML::XPath.compile(path)
-      expression.evaluate(document.node, budget: limit(operations))
-      expect_raises(Mica::WorkBudgetExceededError) { expression.evaluate(document.node, budget: limit(operations - 1)) }
+  # declarations of one element, and the sort of a union. The paths name no
+  # element, because the cost of a name depends on the hash seed of the process.
+  describe "the work budget" do
+    context "at the boundary: a limit of exactly the cost" do
+      it_satisfies "MICA-LIMITS", "evaluates the expression" do
+        COSTS.each do |source, path, cost, size|
+          document = Mica::XML.parse(source)
+          nodes = Mica::XML::XPath.compile(path).evaluate(document.node, budget: limit(cost)).as(Mica::XML::NodeSet)
+          nodes.size.should eq(size), path
+        end
+      end
+    end
+
+    context "just past the boundary: a limit one operation below the cost" do
+      it_satisfies "MICA-LIMITS", "stops the evaluation" do
+        COSTS.each do |source, path, cost, _|
+          document = Mica::XML.parse(source)
+          expression = Mica::XML::XPath.compile(path)
+          error = expect_raises(Mica::WorkBudgetExceededError, %((allowance #{cost - 1}) in XPath "#{path}")) do
+            expression.evaluate(document.node, budget: limit(cost - 1_u16))
+          end
+          error.allowance.should eq(cost - 1), path
+        end
+      end
+    end
+  end
+end
+
+# The readers of `Node`, for a node of the namespace axis. The smallest case is
+# the prefix `xml`, which has a node without a declaration; one step further, the
+# node refuses what only a node of the document can do.
+describe Mica::XML::Node do
+  describe "#==" do
+    it "is true for the same namespace of the same element" do
+      document = nested
+      document.xpath_nodes("//namespace::b")[0].should eq document.xpath_nodes("/*/*/namespace::b")[0]
+    end
+
+    context "at the boundary: the node for xml of one element" do
+      it "is true" do
+        document = nested
+        document.xpath_nodes("/*/namespace::xml")[0].should eq document.xpath_nodes("//namespace::xml")[0]
+      end
+    end
+
+    context "just past the boundary: the same declaration on another element or in another document" do
+      it "is false" do
+        document = nested
+        first, second = document.xpath_nodes("//namespace::b").to_a
+        (first == second).should be_false
+        (first == nested.xpath_nodes("//namespace::b")[0]).should be_false
+        expect_raises(Mica::XML::XPathError, "Variable $n holds nodes from another document") do
+          nested.xpath("$n", nil, {"n" => document.xpath_nodes("//namespace::b").as(Mica::XML::XPath::Value)})
+        end
+      end
+    end
+  end
+
+  describe "#type" do
+    it "is NAMESPACE_DECL" do
+      nested.xpath_nodes("/*/namespace::a")[0].type.should eq Mica::XML::Node::Type::NAMESPACE_DECL
+    end
+
+    context "at the boundary: the node for xml, which has no declaration" do
+      it "is NAMESPACE_DECL too" do
+        nested.xpath_nodes("/*/namespace::xml")[0].type.should eq Mica::XML::Node::Type::NAMESPACE_DECL
+      end
+    end
+
+    context "just past the boundary: the next node in document order, an attribute" do
+      it "is ATTRIBUTE_NODE, which can be unlinked" do
+        attribute = nested.xpath_nodes("/*/@x")[0]
+        attribute.type.should eq Mica::XML::Node::Type::ATTRIBUTE_NODE
+        attribute.unlink
+        expect_raises(Mica::Error, "Cannot unlink a NAMESPACE_DECL node") { nested.xpath_nodes("/*/namespace::a")[0].unlink }
+      end
+    end
+  end
+
+  describe "#name" do
+    it "is the prefix" do
+      nested.xpath_nodes("/*/namespace::a")[0].name.should eq "a"
+    end
+
+    context "at the boundary: the default namespace and xml" do
+      it "is empty, and xml" do
+        default_and_xml(nested).map(&.name).should eq({"", "xml"})
+      end
+    end
+
+    context "just past the boundary: a new name" do
+      it "is refused, and the prefix stays" do
+        node = nested.xpath_nodes("/*/namespace::a")[0]
+        expect_raises(Mica::Error, "Cannot set the name of a NAMESPACE_DECL node") { node.name = "z" }
+        node.name.should eq "a"
+      end
+    end
+  end
+
+  describe "#qualified_name" do
+    it "is the prefix, without xmlns" do
+      nested.xpath_nodes("/*/namespace::a")[0].qualified_name.should eq "a"
+    end
+
+    context "at the boundary: the default namespace and xml" do
+      it "is empty, and xml" do
+        default_and_xml(nested).map(&.qualified_name).should eq({"", "xml"})
+      end
+    end
+
+    context "just past the boundary: a new name" do
+      it "is refused, and the prefix stays" do
+        node = nested.xpath_nodes("/*/namespace::a")[0]
+        expect_raises(Mica::Error, "Cannot set the name of a NAMESPACE_DECL node") { node.name = "b:z" }
+        node.qualified_name.should eq "a"
+      end
+    end
+  end
+
+  describe "#content" do
+    it "is the URI" do
+      nested.xpath_nodes("/*/*/namespace::a")[0].content.should eq "urn:inner"
+    end
+
+    context "at the boundary: the default namespace and xml" do
+      it "is their URI" do
+        default_and_xml(nested).map(&.content).should eq({"urn:d", XML_URI})
+      end
+    end
+
+    context "just past the boundary: a new URI" do
+      it "is refused, and the URI stays" do
+        node = nested.xpath_nodes("/*/namespace::a")[0]
+        expect_raises(Mica::Error, "Cannot set the content of a NAMESPACE_DECL node") { node.content = "urn:z" }
+        node.content.should eq "urn:a"
+      end
+    end
+  end
+
+  describe "#unlink" do
+    it "takes a node of the document out" do
+      document = nested
+      document.xpath_nodes("//comment()")[0].unlink
+      document.xpath("count(//comment())").should eq 0.0
+    end
+
+    context "at the boundary: the attribute beside the namespaces" do
+      it "takes it out" do
+        document = nested
+        document.xpath_nodes("/*/@x")[0].unlink
+        document.xpath("count(/*/@x)").should eq 0.0
+      end
+    end
+
+    context "just past the boundary: a namespace node, with a declaration and without one" do
+      it "raises and leaves the document as it was" do
+        document = nested
+        ["a", "xml"].each do |prefix|
+          node = document.xpath_nodes("/*/namespace::#{prefix}")[0]
+          expect_raises(Mica::Error, "Cannot unlink a NAMESPACE_DECL node") { node.unlink }
+        end
+        document.root.to_s.should eq nested.root.to_s
+      end
+    end
+  end
+
+  describe "#inspect" do
+    it "shows the prefix and the URI" do
+      nested.xpath_nodes("/*/*/namespace::a")[0].inspect.should eq %(#<Mica::XML::Node NAMESPACE_DECL name="a" content="urn:inner">)
+    end
+
+    context "at the boundary: the default namespace and xml" do
+      it "shows an empty prefix, and xml" do
+        default_and_xml(nested).map(&.inspect).should eq({
+          %(#<Mica::XML::Node NAMESPACE_DECL name="" content="urn:d">),
+          %(#<Mica::XML::Node NAMESPACE_DECL name="xml" content="#{XML_URI}">),
+        })
+      end
+    end
+
+    context "just past the boundary: a node that an edit took out of scope" do
+      it "still shows it, and an expression refuses it" do
+        document = nested
+        node = document.xpath_nodes("//*[not(*)]/namespace::b")[0]
+        document.xpath_nodes("//*[not(*)]")[0]["xmlns:b"] = "urn:near"
+        node.inspect.should eq %(#<Mica::XML::Node NAMESPACE_DECL name="b" content="urn:b">)
+        expect_raises(Mica::XML::XPathError, %(The namespace node "b" is no longer in scope on its element)) { node.xpath(".") }
+      end
     end
   end
 end

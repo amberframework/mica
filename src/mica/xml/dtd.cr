@@ -91,6 +91,7 @@ module Mica::XML
     # Records *decl* for *element_name_id* unless that attribute was already
     # declared (the first declaration binds, XML 1.0 section 3.3). Returns
     # true when it was recorded.
+    # collar: none, an internal class: spec/xml/xpath_id_lang_spec.cr tests the expressions that call it
     def add_attribute_declaration(element_name_id : Int32, decl : AttributeDecl) : Bool
       key = {element_name_id, decl.name_id}
       return false if @attribute_declarations.has_key?(key)
