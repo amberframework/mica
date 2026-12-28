@@ -11,10 +11,10 @@ module Mica::XML
   # abbreviations, predicates, filter expressions, unions, arithmetic,
   # comparisons, variables); the axes `child`, `descendant`,
   # `descendant-or-self`, `self`, `parent`, `ancestor`, `ancestor-or-self`,
-  # `following`, `following-sibling`, `preceding`, `preceding-sibling` and
-  # `attribute`; all node tests; and the core function library except
-  # `id()` and `lang()`. The `namespace` axis, `id()` and `lang()` raise
-  # `Mica::XML::XPathError`. See the README for the grammar.
+  # `following`, `following-sibling`, `preceding`, `preceding-sibling`,
+  # `attribute` and `namespace`; all node tests; and the core function
+  # library. `id()` finds the attributes that the internal DTD subset
+  # declares with type `ID`. See the README for the grammar.
   #
   # ```
   # document = Mica::XML.parse(%(<a><b n="1"/><b n="2"/></a>))
@@ -59,7 +59,7 @@ module Mica::XML
       # it runs out.
       def evaluate(node : Node, namespaces : Hash(String, String)? = nil, variables : Hash(String, Value)? = nil,
                    *, budget : Core::WorkBudget = DEFAULT_WORK_BUDGET, meter : Core::WorkMeter? = nil) : Value
-        evaluator(node, namespaces, variables, budget, meter).run(@root, node.index)
+        evaluator(node, namespaces, variables, budget, meter).run(@root, node)
       end
 
       # Evaluates the expression and converts the result with the XPath
@@ -67,21 +67,21 @@ module Mica::XML
       # set's first node can be the text of the whole document).
       def evaluate_string(node : Node, namespaces : Hash(String, String)? = nil, variables : Hash(String, Value)? = nil,
                           *, budget : Core::WorkBudget = DEFAULT_WORK_BUDGET, meter : Core::WorkMeter? = nil) : String
-        evaluator(node, namespaces, variables, budget, meter).run_string(@root, node.index)
+        evaluator(node, namespaces, variables, budget, meter).run_string(@root, node)
       end
 
       # Evaluates the expression and converts the result with the XPath
       # `number()` rules inside the same budget.
       def evaluate_number(node : Node, namespaces : Hash(String, String)? = nil, variables : Hash(String, Value)? = nil,
                           *, budget : Core::WorkBudget = DEFAULT_WORK_BUDGET, meter : Core::WorkMeter? = nil) : Float64
-        evaluator(node, namespaces, variables, budget, meter).run_number(@root, node.index)
+        evaluator(node, namespaces, variables, budget, meter).run_number(@root, node)
       end
 
       # Evaluates the expression and converts the result with the XPath
       # `boolean()` rules inside the same budget.
       def evaluate_boolean(node : Node, namespaces : Hash(String, String)? = nil, variables : Hash(String, Value)? = nil,
                            *, budget : Core::WorkBudget = DEFAULT_WORK_BUDGET, meter : Core::WorkMeter? = nil) : Bool
-        evaluator(node, namespaces, variables, budget, meter).run_boolean(@root, node.index)
+        evaluator(node, namespaces, variables, budget, meter).run_boolean(@root, node)
       end
 
       private def evaluator(node : Node, namespaces : Hash(String, String)?, variables : Hash(String, Value)?,

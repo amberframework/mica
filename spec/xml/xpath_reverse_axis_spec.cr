@@ -1,5 +1,6 @@
 require "../spec_helper"
 
+# The axes of the walks. The namespace axis has an example of its own.
 private AXES = %w[
   ancestor ancestor-or-self attribute child descendant descendant-or-self
   following following-sibling parent preceding preceding-sibling self
@@ -205,6 +206,26 @@ describe "Mica::XML::XPath positions in a step" do
   it_satisfies "XPATH10-2.4-predicates", "returns the nodes of a step in document order" do
     keys("/r/f/preceding-sibling::e[position() < 3]").should eq ["b", "c"]
     keys("/r/f/preceding-sibling::e[position() > 1][1]").should eq ["b"]
+  end
+
+  # The walks below read their nodes through `Node#children` and
+  # `Node#attributes`, which hold no namespace node. Section 5.4 puts the
+  # namespace nodes behind their element, so `a` precedes the context, and
+  # the namespace axis is a forward one.
+  it_satisfies "XPATH10-2.4-predicates", "counts from the nearest node when the step starts from a namespace node, and forward on its axis" do
+    document = Mica::XML.parse(%(<r><a/><b/><c xmlns:p="u" xmlns:q="v"/></r>))
+    from_p = "/r/c/namespace::p"
+    document.xpath("name(#{from_p}/ancestor::*[1])").should eq "c"
+    document.xpath("name(#{from_p}/ancestor::*[last()])").should eq "r"
+    document.xpath("name(#{from_p}/preceding::*[1])").should eq "b"
+    document.xpath("name(#{from_p}/preceding::*[2])").should eq "a"
+    document.xpath("count(#{from_p}/preceding::*[3])").should eq 0.0
+    list = document.xpath_nodes("/r/c/namespace::*").map(&.name).to_a
+    list.size.should eq 3
+    list.each_with_index(1) do |name, position|
+      document.xpath("name(/r/c/namespace::*[#{position}])").should eq name
+    end
+    document.xpath("count(/r/c/namespace::*[4])").should eq 0.0
   end
 
   # A step along a forward axis from one node is in order already, and a reverse

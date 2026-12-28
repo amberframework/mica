@@ -14,6 +14,7 @@ module Mica::XML
     def initialize(@io : IO, @indent : Int32, @indent_text : String)
     end
 
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     def write(node : Node) : Nil
       document = node.document
       @xml11 = document.version == "1.1"
@@ -22,8 +23,10 @@ module Mica::XML
         write_document(document)
       when .element_node?
         write_tree(document, node.index)
-      when .attribute_node?, .namespace_decl?
+      when .attribute_node?
         write_attribute(document, node.index)
+      when .namespace_decl?
+        write_declaration(document, node.index)
       else
         write_leaf(document, node.index)
       end
@@ -117,6 +120,13 @@ module Mica::XML
       @io << ' ' << document.names[document.data(attribute).name_id] << %(=")
       Escape.attribute(@io, document.value_bytes(attribute), xml11: @xml11)
       @io << '"'
+    end
+
+    # Writes a namespace declaration, also the one of `xml` that has no node.
+    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
+    private def write_declaration(document : Document, declaration : Int32) : Nil
+      return write_attribute(document, declaration) unless declaration == Document::XML_DECLARATION
+      @io << %( xmlns:xml=") << Reader::XML_NAMESPACE << '"'
     end
 
     private def write_leaf(document : Document, index : Int32) : Nil

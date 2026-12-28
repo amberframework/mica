@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+`Mica::YAML.parse` and `parse_all` reject a mapping that names the same
+key twice, as YAML 1.2.2 section 3.2.1.1 requires: "found duplicate key"
+at the second key. Before, the last value silently won.
+
+**Upgrade note.** Remove the repeated key from the file. When a file must
+stay as it is, pass `duplicate_keys: Mica::YAML::DuplicateKeys::LastWins`.
+Two `<<` entries in one mapping become one: `<<: [*a, *b]`. The libyaml
+dialect still keeps the last value.
+
+XPath has the last two functions of the XPath 1.0 core library. `id()`
+selects elements by the attribute that the document's own DTD declares
+with type `ID`, and `lang()` tests the nearest `xml:lang`. Before, both
+raised `Mica::XML::XPathError`.
+
+XPath has its thirteenth axis, `namespace`: one node per namespace in scope
+on an element, the prefix `xml` included. The nodes work in every
+expression, as context nodes and as variables, and refuse edits with
+`Mica::Error`. Before, `namespace::` raised `Mica::XML::XPathError`.
+
 XPath positions on the axes `ancestor`, `ancestor-or-self`, `preceding`
 and `preceding-sibling` count from the nearest node, as XPath 1.0 section
 2.4 requires. When a step started from one node, as in

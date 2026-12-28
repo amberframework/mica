@@ -279,14 +279,17 @@ Predicate       ::= '[' Expr ']'
 
 - Axes: `child`, `descendant`, `descendant-or-self`, `self`, `parent`,
   `ancestor`, `ancestor-or-self`, `following`, `following-sibling`,
-  `preceding`, `preceding-sibling`, `attribute`. Not supported:
-  `namespace`.
-- Functions: `last`, `position`, `count`, `local-name`, `namespace-uri`,
-  `name`, `string`, `concat`, `starts-with`, `contains`,
+  `preceding`, `preceding-sibling`, `attribute`, `namespace`. The
+  `namespace` axis has one node per namespace in scope on an element, `xml`
+  included: `name()` is the prefix, `string()` the URI and `..` the element.
+  These nodes are read only.
+- Functions: `last`, `position`, `count`, `id`, `local-name`,
+  `namespace-uri`, `name`, `string`, `concat`, `starts-with`, `contains`,
   `substring-before`, `substring-after`, `substring`, `string-length`,
-  `normalize-space`, `translate`, `not`, `true`, `false`, `boolean`,
-  `number`, `sum`, `floor`, `ceiling`, `round`. Not supported: `id`,
-  `lang`.
+  `normalize-space`, `translate`, `not`, `true`, `false`, `lang`,
+  `boolean`, `number`, `sum`, `floor`, `ceiling`, `round`. `id` finds the
+  attributes that the internal DTD subset declares with type `ID`, and
+  only those: `xml:id` needs such a declaration too.
 - Unprefixed names match only elements in no namespace (XPath 1.0 rule);
   use a prefix map for namespaced documents.
 - Unsupported features and unknown functions raise `Mica::XML::XPathError`.
