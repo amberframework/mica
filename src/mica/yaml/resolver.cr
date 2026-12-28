@@ -1,11 +1,18 @@
 module Mica::YAML
-  # What to do when a mapping names the same key twice.
+  # What to do when a mapping names the same key twice. Two keys are the
+  # same when their values are equal: `1` and `0x1` are one key.
   enum DuplicateKeys
     # The later value replaces the earlier one (what libyaml-based
     # parsers do).
     LastWins
-    # Raise `SyntaxError` at the second key.
+    # Raise `SyntaxError` at the second key, because the keys of a mapping
+    # are unique (YAML 1.2.2 section 3.2.1.1).
     Reject
+
+    # What a parse in *dialect* does unless the caller chooses.
+    def self.default_for(dialect : Dialect) : DuplicateKeys
+      dialect.yaml12? ? Reject : LastWins
+    end
   end
 
   # Turns a composed node graph into `Any` values under a `Schema`, with
@@ -32,6 +39,11 @@ module Mica::YAML
       getter any : Any
       property index : Int32 = 0
       property key : Any?
+      # True once a `<<` entry was merged.
+      property? merged : Bool = false
+      # The keys that only a merge has written so far. The mapping may still
+      # write each of them once itself.
+      getter keys_from_merge : Set(Any) { Set(Any).new }
 
       def initialize(@node : Node, @any : Any)
       end
@@ -87,24 +99,38 @@ module Mica::YAML
       end
       frame.key = nil
       frame.index += 1
-      store(frame.any.as_h, key_node, key, value)
+      store(frame, key_node, key, value)
     end
 
-    private def store(hash : Hash(Any, Any), key_node : Node, key : Any, value : Any) : Nil
+    private def store(frame : Frame, key_node : Node, key : Any, value : Any) : Nil
       if @merge_keys && merge_key?(key_node)
         raw = value.raw
         if raw.is_a?(Hash)
-          merge(hash, raw, key_node)
+          start_merge(frame, key_node)
+          merge(frame, raw, key_node)
           return
         elsif raw.is_a?(Array) && raw.all?(&.raw.is_a?(Hash))
-          raw.each { |item| merge(hash, item.as_h, key_node) }
+          start_merge(frame, key_node)
+          raw.each { |item| merge(frame, item.as_h, key_node) }
           return
         end
       end
-      if @duplicate_keys.reject? && hash.has_key?(key)
-        raise SyntaxError.new("found duplicate key", key_node.position)
+      hash = frame.any.as_h
+      if @duplicate_keys.reject? && hash.has_key?(key) && !(frame.merged? && frame.keys_from_merge.delete(key))
+        reject(key_node)
       end
       hash[key] = value
+    end
+
+    # `<<` is a key like any other, so a mapping has it once; several
+    # mappings are merged with a sequence.
+    private def start_merge(frame : Frame, key_node : Node) : Nil
+      reject(key_node) if @duplicate_keys.reject? && frame.merged?
+      frame.merged = true
+    end
+
+    private def reject(key_node : Node) : NoReturn
+      raise SyntaxError.new("found duplicate key", key_node.position)
     end
 
     private def merge_key?(node : Node) : Bool
@@ -113,15 +139,18 @@ module Mica::YAML
       tag ? tag == MERGE_TAG : node.style.plain?
     end
 
-    private def merge(hash : Hash(Any, Any), other : Hash(Any, Any), key_node : Node) : Nil
+    private def merge(frame : Frame, other : Hash(Any, Any), key_node : Node) : Nil
       @merged = other.size > Int64::MAX - @merged ? Int64::MAX : @merged + other.size
       if @merged > @limits.max_alias_expansion
         raise ParseLimitError.new("Merge keys copy more than max_alias_expansion (#{@limits.max_alias_expansion}) entries",
           key_node.position, "max_alias_expansion")
       end
       @meter.enforce("while merging") { key_node.position } if @meter.charge(other.size)
+      hash = frame.any.as_h
       other.each do |key, value|
-        hash[key] = value unless hash.has_key?(key)
+        next if hash.has_key?(key)
+        hash[key] = value
+        frame.keys_from_merge << key if @duplicate_keys.reject?
       end
     end
 
