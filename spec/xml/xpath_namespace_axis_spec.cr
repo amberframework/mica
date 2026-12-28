@@ -14,12 +14,21 @@ private def namespaces(document : Mica::XML::Document, path : String) : Array({S
   document.xpath_nodes(path).map { |node| {node.name, node.content} }.to_a
 end
 
+# Two attributes come from edits, so they are stored after the nodes they precede.
+private def edited : Mica::XML::Document
+  document = Mica::XML.parse(%(<r><a/><b n="u"/></r>))
+  document.xpath_nodes("/r/a")[0]["k"] = "v"
+  document.xpath_nodes("/r")[0]["z"] = "v"
+  document
+end
+
 # The two namespace nodes of the document element that no prefix names in its text.
 private def default_and_xml(document : Mica::XML::Document) : {Mica::XML::Node, Mica::XML::Node}
   {document.xpath_nodes("/*/namespace::*[name() = '']")[0], document.xpath_nodes("/*/namespace::xml")[0]}
 end
 
 private DEEP = "#{"<e>" * 99}<f/>#{"</e>" * 99}"
+private THREE = "<r><a/><b/><c/></r>"
 private WIDE = "<f#{String.build { |io| 100.times { |number| io << " xmlns:p#{number}='urn:#{number}'" } }}/>"
 
 # The document, the path, its cost in operations and the number of nodes it selects.
@@ -27,6 +36,10 @@ private COSTS = [
   {DEEP, "//*[not(*)]/namespace::*", 811_u16, 1_u8},
   {WIDE, "/*/namespace::*", 1_291_u16, 101_u8},
   {WIDE, "/*/namespace::* | /*", 5_683_u16, 102_u8},
+  # Only a union with a namespace node looks for one.
+  {THREE, "/* | /*/*", 27_u16, 4_u8},
+  # The following axis starts from each element once.
+  {THREE, "/*/*/namespace::*/following::*", 161_u16, 2_u8},
 ]
 
 # The declarations of one element in the walk: the value of `xmlns` and the
@@ -130,6 +143,10 @@ describe "Mica::XML::XPath namespace axis" do
      "namespace::a/self::a" => 0.0, "namespace::a/self::*" => 0.0, "namespace::a/self::node()" => 1.0}.each do |step, count|
       document.xpath("count(/*/*/#{step})", prefixes).should eq(count), step
     end
+    # A namespace node is in no namespace, which is what the empty URI names.
+    {"namespace::p:a" => 1.0, "namespace::p:none" => 0.0, "namespace::p:*" => 4.0}.each do |step, count|
+      document.xpath("count(/*/*/#{step})", {"p" => ""}).should eq(count), step
+    end
     expect_raises(Mica::XML::XPathError, "Undefined namespace prefix 'q'") { document.xpath("/*/namespace::q:a", prefixes) }
   end
 
@@ -199,6 +216,7 @@ describe "Mica::XML::XPath namespace axis" do
       node.namespace_definitions.should be_empty
       node.namespace_scopes.map(&.prefix).should eq ["a", "b", nil]
       node.to_xml.should eq %( xmlns:a="urn:inner")
+      document.xpath_nodes("/*/@*")[0].to_xml.should eq %( x="1")
     end
 
     it "reads as xmlns for the default namespace, and as xml without a declaration" do
@@ -227,10 +245,30 @@ describe "Mica::XML::XPath namespace axis" do
         node.xpath_string("name(..)").should eq "c"
         node.xpath_string("name()").should eq prefix
         node.xpath_string(".").should eq node.content
+        node.xpath_float("count(..)").should eq 1.0
         node.xpath_float("count(. | ../namespace::#{prefix})").should eq 1.0
         node.xpath_bool("../namespace::b").should be_true
         node.xpath_nodes(".")[0].should eq node
       end
+    end
+
+    # Section 5.7: a text node holds as much character data as possible, so a
+    # CDATA section after text belongs to the node that starts before it.
+    it "is node 1 of 1, and the whole run of text when it is a part of one" do
+      part = Mica::XML.parse("<r>a<![CDATA[b]]></r>").xpath_nodes("/r")[0].children[1]
+      part.cdata?.should be_true
+      [part, nested.xpath_nodes("/*/namespace::a")[0]].each do |node|
+        node.xpath("position()").should eq 1.0
+        node.xpath("last()").should eq 1.0
+        node.xpath_string("concat(position(), ' of ', last())").should eq "1 of 1"
+        node.xpath_float("10 * position() + last()").should eq 11.0
+        node.xpath_bool("position() = 1").should be_true
+        node.xpath_bool("last() = 1").should be_true
+      end
+      part.xpath("string(.)").should eq "ab"
+      part.xpath_string(".").should eq "ab"
+      part.xpath_float("string-length(.)").should eq 2.0
+      part.xpath_bool(". = 'ab'").should be_true
     end
 
     it "is the value of a variable" do
@@ -306,6 +344,21 @@ describe "Mica::XML::XPath namespace axis" do
           nodes.size.should eq(size), path
         end
       end
+
+      # An attribute that an edit adds is stored last, so the first evaluation
+      # after the edit reads the order of the 7 nodes again: 21 operations.
+      it "keeps document order after an edit, and charges for reading the order again once" do
+        path = "/*/*/namespace::* | /*/*/@*"
+        expression = Mica::XML::XPath.compile(path)
+        expect_raises(Mica::WorkBudgetExceededError, %((allowance 367) in XPath "#{path}")) do
+          expression.evaluate(edited.node, budget: limit(367_u16))
+        end
+        document = edited
+        [368_u16, 347_u16].each do |cost|
+          nodes = expression.evaluate(document.node, budget: limit(cost)).as(Mica::XML::NodeSet)
+          nodes.map(&.name).to_a.should eq ["xml", "k", "xml", "n"]
+        end
+      end
     end
 
     context "just past the boundary: a limit one operation below the cost" do
@@ -346,6 +399,17 @@ describe Mica::XML::Node do
         first, second = document.xpath_nodes("//namespace::b").to_a
         (first == second).should be_false
         (first == nested.xpath_nodes("//namespace::b")[0]).should be_false
+        first.hash.should_not eq second.hash
+      end
+
+      it "is false for another namespace of the same element" do
+        implicit, declared = nested.xpath_nodes("/*/namespace::xml | /*/namespace::a").to_a
+        (implicit == declared).should be_false
+        implicit.hash.should_not eq declared.hash
+      end
+
+      it "is a node that another document refuses" do
+        document = nested
         expect_raises(Mica::XML::XPathError, "Variable $n holds nodes from another document") do
           nested.xpath("$n", nil, {"n" => document.xpath_nodes("//namespace::b").as(Mica::XML::XPath::Value)})
         end

@@ -509,8 +509,8 @@ module Mica::XML::XPath
     # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     private def matches_prefix?(node : Int32, matcher : Matcher) : Bool
       return true if matcher.kind.any_name?
-      return false if matcher.kind.namespace_any? || matcher.uri_id != NameTable::EMPTY_ID
-      @document.bound_prefix_id(namespace_node(node).declaration) == matcher.local_id
+      return false if matcher.uri_id != NameTable::EMPTY_ID
+      matcher.kind.namespace_any? || @document.bound_prefix_id(namespace_node(node).declaration) == matcher.local_id
     end
 
     # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
