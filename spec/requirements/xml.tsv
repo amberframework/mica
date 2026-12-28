@@ -49,4 +49,5 @@ XPATH10-3.4-booleans	XPath 1.0 3.4	Comparisons and boolean logic
 XPATH10-4.1-id	XPath 1.0 4.1	id() selects elements by the attribute the DTD declares with type ID
 XPATH10-4.2-string-functions	XPath 1.0 4.2	String functions
 XPATH10-4.3-lang	XPath 1.0 4.3	lang() reads the nearest xml:lang
+XPATH10-5.4-namespace-nodes	XPath 1.0 5.4	One namespace node per namespace in scope on an element
 XPATH10-4.4-number-functions	XPath 1.0 4.4	Number functions and conversions

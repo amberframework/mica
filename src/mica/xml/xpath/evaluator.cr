@@ -2,7 +2,9 @@ module Mica::XML::XPath
   # :nodoc:
   #
   # Evaluates a parsed expression against one document. Node sets are
-  # arrays of arena indices kept in document order.
+  # arrays of arena indices kept in document order. A namespace node has no
+  # place in the arena: it is a negative number that names an entry of
+  # `@list_of_namespace_nodes` (see `namespace_node`).
   #
   # Every node visit, predicate evaluation, sort and string byte is charged
   # to a `Core::WorkMeter`. Axis steps whose predicates ignore the proximity
@@ -16,10 +18,22 @@ module Mica::XML::XPath
     # Resolved form of a node test.
     private record Matcher, kind : TestKind, local_id : Int32, uri_id : Int32, target : String?
 
+    # The namespace node that *declaration* (an index, or
+    # `Document::XML_DECLARATION`) gives the element *owner*.
+    private record NamespaceNode, owner : Int32, declaration : Int32
+
+    # The number of the first namespace node; the next ones count down. -1
+    # stays free for "no node".
+    private FIRST_NAMESPACE_NODE = -2
+
     @names : NameTable
     @offset = 0
     # Unique ID => element, read from the document at the first id() call.
     @elements_by_id : Hash(String, Int32)?
+    # The namespace nodes met so far, those of one element side by side.
+    @list_of_namespace_nodes = [] of NamespaceNode
+    # Element => its namespace nodes, first and last, filled at the first visit.
+    @namespace_nodes_by_element = {} of Int32 => {Int32, Int32}
 
     # Without *namespaces*, the prefixes declared on the document element
     # are used; collecting them is charged to *meter*.
@@ -61,23 +75,23 @@ module Mica::XML::XPath
       end
     end
 
-    def run(expression : Expr, context : Int32) : Value
-      checked { to_value(evaluate(expression, text_run_start(context), 1, 1)) }
+    def run(expression : Expr, context : Node) : Value
+      checked { to_value(evaluate(expression, text_run_start(number_of(context)), 1, 1)) }
     end
 
     # Evaluates and converts with `string()`, charging the conversion.
-    def run_string(expression : Expr, context : Int32) : String
-      checked { to_string(evaluate(expression, text_run_start(context), 1, 1)) }
+    def run_string(expression : Expr, context : Node) : String
+      checked { to_string(evaluate(expression, text_run_start(number_of(context)), 1, 1)) }
     end
 
     # Evaluates and converts with `number()`, charging the conversion.
-    def run_number(expression : Expr, context : Int32) : Float64
-      checked { to_number(evaluate(expression, text_run_start(context), 1, 1)) }
+    def run_number(expression : Expr, context : Node) : Float64
+      checked { to_number(evaluate(expression, text_run_start(number_of(context)), 1, 1)) }
     end
 
     # Evaluates and converts with `boolean()`.
-    def run_boolean(expression : Expr, context : Int32) : Bool
-      checked { to_boolean(evaluate(expression, text_run_start(context), 1, 1)) }
+    def run_boolean(expression : Expr, context : Node) : Bool
+      checked { to_boolean(evaluate(expression, text_run_start(number_of(context)), 1, 1)) }
     end
 
     # Checks the budget and the deadline before the evaluation starts and
@@ -119,7 +133,7 @@ module Mica::XML::XPath
     # context inside a run is moved to the run's first node.
     private def text_run_start(node : Int32) : Int32
       current = node
-      while text_continuation?(current, @document.kind(current))
+      while text_continuation?(current, kind_of(current))
         charge(1)
         current = @document.data(current).previous_sibling
       end
@@ -129,7 +143,7 @@ module Mica::XML::XPath
     private def to_value(result : Result) : Value
       if result.is_a?(Array(Int32))
         charge(result.size)
-        NodeSet.new(result.map { |index| Node.new(@document, index) })
+        NodeSet.new(result.map { |node| public_node(node) })
       else
         result
       end
@@ -170,13 +184,85 @@ module Mica::XML::XPath
           unless node.document.same?(@document)
             raise XPathError.new("Variable $#{XPath.excerpt(name)} holds nodes from another document")
           end
-          node.index
+          number_of(node)
         end
         sort_unique(nodes)
       else
         charge(value.bytesize) if value.is_a?(String)
         value
       end
+    end
+
+    # --- Namespace nodes ------------------------------------------------------
+
+    private def namespace_node(node : Int32) : NamespaceNode
+      @list_of_namespace_nodes[FIRST_NAMESPACE_NODE - node]
+    end
+
+    private def namespace_node?(node : Int32) : Bool
+      node <= FIRST_NAMESPACE_NODE
+    end
+
+    private def kind_of(node : Int32) : Node::Type
+      namespace_node?(node) ? Node::Type::NAMESPACE_DECL : @document.kind(node)
+    end
+
+    private def parent_of(node : Int32) : Int32
+      namespace_node?(node) ? namespace_node(node).owner : @document.data(node).parent
+    end
+
+    private def public_node(node : Int32) : Node
+      return Node.new(@document, node) unless namespace_node?(node)
+      entry = namespace_node(node)
+      Node.new(@document, entry.declaration, entry.owner)
+    end
+
+    # Returns the number that stands for *node* in this evaluation.
+    private def number_of(node : Node) : Int32
+      return node.index if node.owner < 0
+      each_namespace_node(node.owner) do |candidate|
+        return candidate if namespace_node(candidate).declaration == node.index
+      end
+      # An edit took the declaration away or put another one before it.
+      raise XPathError.new("The namespace node #{XPath.quote(node.name)} is no longer in scope on its element")
+    end
+
+    # Yields the namespace nodes of the element *node*, charging each.
+    private def each_namespace_node(node : Int32, & : Int32 ->) : Nil
+      return unless @namespace_aware && kind_of(node).element_node?
+      number, last = @namespace_nodes_by_element[node] ||= collect_namespace_nodes(node)
+      while number >= last
+        charge(1)
+        yield number
+        number -= 1
+      end
+    end
+
+    # Adds one namespace node per namespace in scope on *element* (XPath 1.0
+    # section 5.4) and returns the first and the last. `xml` comes first and
+    # is never redeclared. Then the declarations count from the element
+    # outward: the nearest one of a prefix decides, and one with an empty URI
+    # takes the prefix out of scope.
+    private def collect_namespace_nodes(element : Int32) : {Int32, Int32}
+      first = FIRST_NAMESPACE_NODE - @list_of_namespace_nodes.size
+      @list_of_namespace_nodes << NamespaceNode.new(element, Document::XML_DECLARATION)
+      decided_prefixes = Set{@document.bound_prefix_id(Document::XML_DECLARATION)}
+      current = element
+      while current >= 0
+        charge(1)
+        record = @document.data(current)
+        attribute = record.first_attribute
+        while attribute >= 0
+          charge(1)
+          declaration = @document.data(attribute)
+          if declaration.kind.namespace_decl? && decided_prefixes.add?(@document.bound_prefix_id(attribute))
+            @list_of_namespace_nodes << NamespaceNode.new(element, attribute) unless @document.value_bytes(attribute).empty?
+          end
+          attribute = declaration.next_sibling
+        end
+        current = record.parent
+      end
+      {first, FIRST_NAMESPACE_NODE + 1 - @list_of_namespace_nodes.size}
     end
 
     # --- Paths ----------------------------------------------------------------
@@ -276,6 +362,7 @@ module Mica::XML::XPath
 
     private def sort_unique(nodes : Array(Int32)) : Array(Int32)
       return nodes if nodes.size < 2
+      return sort_with_namespace_nodes(nodes) if includes_namespace_node?(nodes)
       if @document.index_order?
         # Often already in order (a child step over contexts in document
         # order): one pass checks, and the sort is skipped.
@@ -293,6 +380,27 @@ module Mica::XML::XPath
         nodes.sort_by! { |node| @document.order_key(node) }
       end
       drop_adjacent_duplicates(nodes)
+    end
+
+    private def includes_namespace_node?(nodes : Array(Int32)) : Bool
+      return false if @list_of_namespace_nodes.empty?
+      charge(nodes.size)
+      nodes.any? { |node| namespace_node?(node) }
+    end
+
+    private def sort_with_namespace_nodes(nodes : Array(Int32)) : Array(Int32)
+      charge(ORDER_KEY_PASSES * @document.node_count) unless @document.order_keys_ready?
+      # A key per node, then the comparison sort (see `sort_unique`).
+      charge(nodes.size.to_i64 * (66 - nodes.size.leading_zeros_count))
+      nodes.sort_by! { |node| position_key(node) }
+      drop_adjacent_duplicates(nodes)
+    end
+
+    # Returns a key that places the namespace nodes of an element after the
+    # element and before its attributes (XPath 1.0 section 5).
+    private def position_key(node : Int32) : Int64
+      return @document.order_key(node).to_i64 << 32 unless namespace_node?(node)
+      (@document.order_key(namespace_node(node).owner).to_i64 << 32) + FIRST_NAMESPACE_NODE - node + 1
     end
 
     private def strictly_increasing?(nodes : Array(Int32)) : Bool
@@ -350,7 +458,7 @@ module Mica::XML::XPath
     end
 
     private def matches?(node : Int32, axis : Axis, matcher : Matcher) : Bool
-      kind = @document.kind(node)
+      kind = kind_of(node)
       # XPath sees a run of adjacent text and CDATA nodes as one text node,
       # represented here by the first node of the run. Only the tests that
       # accept text nodes need the check.
@@ -365,6 +473,7 @@ module Mica::XML::XPath
         return false unless kind.pi_node?
         matcher.target.nil? || @document.data(node).name_id == matcher.local_id
       else
+        return matches_prefix?(node, matcher) if axis.namespace?
         principal = axis.attribute? ? kind.attribute_node? : kind.element_node?
         return false unless principal
         record = @document.data(node)
@@ -382,8 +491,15 @@ module Mica::XML::XPath
       end
     end
 
+    # A namespace node is named by its prefix and is in no namespace itself.
+    private def matches_prefix?(node : Int32, matcher : Matcher) : Bool
+      return true if matcher.kind.any_name?
+      return false if matcher.kind.namespace_any? || matcher.uri_id != NameTable::EMPTY_ID
+      @document.bound_prefix_id(namespace_node(node).declaration) == matcher.local_id
+    end
+
     private def attribute_like?(node : Int32) : Bool
-      kind = @document.kind(node)
+      kind = kind_of(node)
       kind.attribute_node? || kind.namespace_decl?
     end
 
@@ -395,7 +511,7 @@ module Mica::XML::XPath
         return
       end
       case axis
-      when .child?, .attribute?, .self?
+      when .child?, .attribute?, .namespace?, .self?
         # Disjoint for distinct contexts.
         contexts.each { |context| each_axis_node(context, axis) { |node| yield node } }
       when .descendant?, .descendant_or_self?
@@ -420,7 +536,7 @@ module Mica::XML::XPath
       when .parent?
         visited = Set(Int32).new
         contexts.each do |context|
-          parent = @document.data(context).parent
+          parent = parent_of(context)
           yield parent if parent >= 0 && visited.add?(parent)
         end
       when .ancestor?, .ancestor_or_self?
@@ -430,7 +546,7 @@ module Mica::XML::XPath
             next unless visited.add?(context)
             yield context
           end
-          parent = @document.data(context).parent
+          parent = parent_of(context)
           # Stop at an ancestor already reached: its ancestors were too.
           while parent >= 0 && visited.add?(parent)
             charge(1)
@@ -470,7 +586,7 @@ module Mica::XML::XPath
       when .preceding?
         # preceding(x) is contained in preceding(y) whenever y comes after
         # x, so the union is preceding(last context).
-        best = contexts.max_by? { |context| order_of(attribute_like?(context) ? @document.data(context).parent : context) }
+        best = contexts.max_by? { |context| order_of(attribute_like?(context) ? parent_of(context) : context) }
         each_axis_node(best, axis) { |node| yield node } if best
       end
     end
@@ -492,7 +608,7 @@ module Mica::XML::XPath
       best_order = Int32::MAX
       contexts.each do |context|
         charge(1)
-        next if attribute_like?(context) && !owners.add?(@document.data(context).parent)
+        next if attribute_like?(context) && !owners.add?(parent_of(context))
         start = following_start(context)
         order = start < 0 ? Int32::MAX : order_of(start)
         if best.nil? || order < best_order
@@ -509,7 +625,7 @@ module Mica::XML::XPath
       if attribute_like?(node)
         # An attribute's following axis starts at its element's first
         # child, or else where the element's own following axis starts.
-        owner = @document.data(node).parent
+        owner = parent_of(node)
         first = @document.data(owner).first_child
         return first if first >= 0
         node = owner
@@ -544,24 +660,26 @@ module Mica::XML::XPath
       when .self?
         yield node
       when .parent?
-        parent = @document.data(node).parent
+        parent = parent_of(node)
         yield parent if parent >= 0
       when .ancestor?, .ancestor_or_self?
         yield node if axis.ancestor_or_self?
-        parent = @document.data(node).parent
+        parent = parent_of(node)
         while parent >= 0
           charge(1)
           yield parent
           parent = @document.data(parent).parent
         end
       when .attribute?
-        return unless @document.kind(node).element_node?
+        return unless kind_of(node).element_node?
         attribute = @document.data(node).first_attribute
         while attribute >= 0
           charge(1)
           yield attribute if @document.kind(attribute).attribute_node?
           attribute = @document.data(attribute).next_sibling
         end
+      when .namespace?
+        each_namespace_node(node) { |namespace_node| yield namespace_node }
       when .following_sibling?
         return if attribute_like?(node)
         sibling = @document.data(node).next_sibling
@@ -626,7 +744,7 @@ module Mica::XML::XPath
 
     # Returns the preceding nodes in document order.
     private def each_preceding(node : Int32) : Array(Int32)
-      target = attribute_like?(node) ? @document.data(node).parent : node
+      target = attribute_like?(node) ? parent_of(node) : node
       ancestors = Set(Int32).new
       parent = @document.data(target).parent
       while parent >= 0
@@ -810,7 +928,7 @@ module Mica::XML::XPath
     # Returns the XPath string value of *node*, charging the nodes walked
     # and the bytes copied.
     def string_value(node : Int32) : String
-      kind = @document.kind(node)
+      kind = kind_of(node)
       if kind.element_node? || kind.document_node?
         return String.build do |io|
           each_text_in_subtree(node) { |bytes| io.write(bytes) }
@@ -829,7 +947,7 @@ module Mica::XML::XPath
           end
         end
       end
-      bytes = @document.value_bytes(node)
+      bytes = namespace_node?(node) ? @document.bound_uri_bytes(namespace_node(node).declaration) : @document.value_bytes(node)
       charge(1 + bytes.size)
       String.new(bytes)
     end
@@ -1063,7 +1181,7 @@ module Mica::XML::XPath
       name_id = @names.lookup((@namespace_aware ? "lang" : XML_LANG).to_slice)
       uri_id = @namespace_aware ? @names.lookup(Reader::XML_NAMESPACE.to_slice) : NameTable::EMPTY_ID
       return false if name_id < 0 || uri_id < 0
-      current = node
+      current = namespace_node?(node) ? parent_of(node) : node
       while current >= 0
         charge(1)
         record = @document.data(current)
@@ -1107,6 +1225,9 @@ module Mica::XML::XPath
     end
 
     private def node_name_function(name : String, node : Int32) : String
+      if namespace_node?(node)
+        return name == "namespace-uri" ? "" : @names[@document.bound_prefix_id(namespace_node(node).declaration)]
+      end
       kind = @document.kind(node)
       record = @document.data(node)
       case name

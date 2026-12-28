@@ -279,8 +279,10 @@ Predicate       ::= '[' Expr ']'
 
 - Axes: `child`, `descendant`, `descendant-or-self`, `self`, `parent`,
   `ancestor`, `ancestor-or-self`, `following`, `following-sibling`,
-  `preceding`, `preceding-sibling`, `attribute`. Not supported:
-  `namespace`.
+  `preceding`, `preceding-sibling`, `attribute`, `namespace`. The
+  `namespace` axis has one node per namespace in scope on an element, `xml`
+  included: `name()` is the prefix, `string()` the URI and `..` the element.
+  These nodes are read only.
 - Functions: `last`, `position`, `count`, `id`, `local-name`,
   `namespace-uri`, `name`, `string`, `concat`, `starts-with`, `contains`,
   `substring-before`, `substring-after`, `substring`, `string-length`,

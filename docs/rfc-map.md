@@ -312,7 +312,8 @@ Applied when `ParserOptions#namespace_aware?` is true (the default).
 | Feature | RFC section | Source | Specs | Limits | Boundary-tested | Gap issue |
 |---|---|---|---|---|---|---|
 | Evaluates absolute and relative location paths | XPath 1.0 2 Location Paths | `src/mica/xml/xpath/parser.cr#parse_location_path`, `src/mica/xml/xpath/parser.cr#step_start?`, `src/mica/xml/xpath/parser.cr#parse_relative_steps`, `src/mica/xml/xpath/parser.cr#descendant_or_self_step`, `src/mica/xml/xpath/parser.cr#parse_step`, `src/mica/xml/xpath/evaluator.cr#evaluate_path`, `src/mica/xml/xpath/evaluator.cr#evaluate_filter`, `src/mica/xml/xpath/evaluator.cr#node_set`, `src/mica/xml/xpath/evaluator.cr#apply_step` | `spec/xml/xpath_spec.cr` `selects child and descendant paths` | n/a | n/a | - |
-| Supports twelve axes and the abbreviated syntax (the namespace axis is refused) | XPath 1.0 2.2 Axes; 2.5 Abbreviated Syntax | `src/mica/xml/xpath/parser.cr#AXES`, `src/mica/xml/xpath/parser.cr#parse_step`, `src/mica/xml/xpath/evaluator.cr#each_axis_node_of_all`, `src/mica/xml/xpath/evaluator.cr#each_axis_node` | `spec/xml/xpath_spec.cr` `supports abbreviations and axes` | n/a | n/a | - |
+| Supports the thirteen axes and the abbreviated syntax | XPath 1.0 2.2 Axes; 2.5 Abbreviated Syntax | `src/mica/xml/xpath/parser.cr#AXES`, `src/mica/xml/xpath/parser.cr#parse_step`, `src/mica/xml/xpath/evaluator.cr#each_axis_node_of_all`, `src/mica/xml/xpath/evaluator.cr#each_axis_node` | `spec/xml/xpath_spec.cr` `supports abbreviations and axes`; `spec/xml/xpath_namespace_axis_spec.cr` `walks every axis from a namespace node` | n/a | n/a | - |
+| Gives each element one namespace node per namespace in scope, `xml` included; the nearest declaration of a prefix decides, and an empty URI takes it out of scope | XPath 1.0 5.4 Namespace Nodes | `src/mica/xml/xpath/evaluator.cr#collect_namespace_nodes`, `src/mica/xml/xpath/evaluator.cr#position_key`, `src/mica/xml/node.cr#owner` | `spec/xml/xpath_namespace_axis_spec.cr` `agrees with section 5.4 for every nesting of up to three elements` | n/a | n/a | - |
 | Filters with predicates using proximity positions (reverse axes counted backward) | XPath 1.0 2.4 Predicates | `src/mica/xml/xpath/evaluator.cr#apply_predicate` | `spec/xml/xpath_spec.cr` `uses proximity positions on reverse axes` | n/a | n/a | - |
 | Binds variable references | XPath 1.0 3.1 Basics | `src/mica/xml/xpath/evaluator.cr#variable` | `spec/xml/xpath_spec.cr` `binds variables` | n/a | n/a | - |
 | Returns unions in document order without duplicates | XPath 1.0 3.3 Node-sets | `src/mica/xml/xpath/evaluator.cr#sort_unique` | `spec/xml/xpath_spec.cr` `unions in document order without duplicates`, `keeps a step from many contexts in document order without duplicates` | n/a | n/a | - |
@@ -512,7 +513,6 @@ Mica does not claim UTS #18 conformance; it follows PCRE2's UCP behavior. Each r
 
 ## RFC requirements the code does not implement
 
-- XPath 1.0 2.2 Axes: the namespace axis is one of the thirteen axes an XPath 1.0 implementation provides; `Mica::XML::XPath` refuses `namespace::` with `XPathError` "The namespace axis is not supported" (`src/mica/xml/xpath/parser.cr#parse_step`), while catalog id `XPATH10-2.2-axes` reads "All thirteen axes". [xml-xpath-namespace-axis](#gap-xml-xpath-namespace-axis)
 - YAML 1.2.2 3.2.1.1 Nodes: each key of a mapping is unique, and a duplicate key makes the document ill-formed; Mica keeps the last value by default (`DuplicateKeys::LastWins`, `src/mica/yaml/resolver.cr#store`) and rejects duplicates only with `DuplicateKeys::Reject`. [yaml-unique-keys](#gap-yaml-unique-keys)
 
 ## Gaps recorded in this map
@@ -790,14 +790,6 @@ These gaps have no issue of their own: each one is recorded here with the spec i
 | Largest valid | an 800-significant-digit string at a binary64 halfway point (for example the exact decimal of 1 + 2**-53 padded to 800 digits) | the value `String#to_f` gives for the same text |
 | One step below smallest | `number('')` and `number('.')` | NaN |
 | One step above largest | the same halfway string with an 801st nonzero digit, and with an 801st zero digit | rounds up with the nonzero sticky digit and to even with the zero one, matching `String#to_f` |
-
-<a id="gap-xml-xpath-namespace-axis"></a>
-### xml-xpath-namespace-axis: Spec clause not implemented: the namespace axis (XPath 1.0 2.2)
-
-- Clause: XPath 1.0 2.2 lists thirteen axes; "the namespace axis contains the namespace nodes of the context node; the axis will be empty unless the context node is an element". Section 5.4 defines one namespace node per in-scope namespace (including `xml`).
-- Mica today: `src/mica/xml/xpath/parser.cr#parse_step` raises `Mica::XML::XPathError` "The namespace axis is not supported"; `spec/xml/xpath_spec.cr` (the invalid-expression list next to `bounds expression nesting`) asserts that `namespace::*` raises. Catalog id `XPATH10-2.2-axes` in `spec/requirements/xml.tsv` says "All thirteen axes".
-- Behavior to add: `namespace::*` and `namespace::p` on an element return one namespace node per in-scope prefix (the `xml` prefix included), in document order, empty on non-elements; `name()` gives the prefix and `string()` the URI. Or, if the project decides not to support it, correct the catalog summary to "twelve axes" and record the decision in `docs/xml.md`.
-- Spec to add in `spec/xml/xpath_spec.cr`: `count(/r/namespace::*)` on `<r xmlns:a="urn:a"/>` is 2 (`a` and `xml`); `string(/r/namespace::a)` is `urn:a`; `count(/r/@x/namespace::*)` is 0; a child that redeclares `a` shows the inner URI.
 
 <a id="gap-xml-xpath-work-budget"></a>
 ### xml-xpath-work-budget: Boundary spec missing: XPath work budget (XPath::DEFAULT_WORK_BUDGET) (XPath 1.0 3.1)

@@ -15,6 +15,7 @@ module Mica::XML::XPath
       "descendant-or-self" => Axis::DescendantOrSelf,
       "following"          => Axis::Following,
       "following-sibling"  => Axis::FollowingSibling,
+      "namespace"          => Axis::Namespace,
       "parent"             => Axis::Parent,
       "preceding"          => Axis::Preceding,
       "preceding-sibling"  => Axis::PrecedingSibling,
@@ -284,9 +285,6 @@ module Mica::XML::XPath
         axis = Axis::Attribute
       elsif current.kind.axis_name?
         name = advance.text
-        if name == "namespace"
-          fail("The namespace axis is not supported")
-        end
         # The axis lookup hashes the name: charged first.
         XPath.charge_compile(@meter, name.bytesize, @source, offset)
         axis = AXES[name]? || fail("Unknown axis #{XPath.quote(name)}")

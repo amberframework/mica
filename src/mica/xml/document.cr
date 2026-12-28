@@ -1095,6 +1095,27 @@ module Mica::XML
     end
 
     # :nodoc:
+    #
+    # Stands for the declaration of the prefix `xml`, which every document
+    # has without writing it. A namespace node holds it in place of an index.
+    XML_DECLARATION = -1
+
+    # :nodoc:
+    #
+    # Returns the id of the prefix that *declaration* binds: the index of a
+    # namespace declaration, or `XML_DECLARATION`.
+    def bound_prefix_id(declaration : Int32) : Int32
+      declaration == XML_DECLARATION ? @xml_prefix_id : declared_prefix_id(data(declaration).name_id)
+    end
+
+    # :nodoc:
+    #
+    # Returns the URI that *declaration* binds (see `bound_prefix_id`).
+    def bound_uri_bytes(declaration : Int32) : Bytes
+      declaration == XML_DECLARATION ? Reader::XML_NAMESPACE.to_slice : value_bytes(declaration)
+    end
+
+    # :nodoc:
     def xmlns_namespace_id : Int32
       @xmlns_namespace_id
     end

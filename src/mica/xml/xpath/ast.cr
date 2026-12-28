@@ -9,6 +9,7 @@ module Mica::XML::XPath
     DescendantOrSelf
     Following
     FollowingSibling
+    Namespace
     Parent
     Preceding
     PrecedingSibling
