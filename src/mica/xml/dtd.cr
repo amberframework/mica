@@ -85,6 +85,8 @@ module Mica::XML
     @defaulted_attributes = {} of Int32 => Array(AttributeDecl)
     # Element name ids with at least one attribute declaration.
     @elements_with_attributes = Set(Int32).new
+    # True when some element has an attribute of type ID.
+    getter? declares_ids : Bool = false
 
     # Records *decl* for *element_name_id* unless that attribute was already
     # declared (the first declaration binds, XML 1.0 section 3.3). Returns
@@ -94,6 +96,7 @@ module Mica::XML
       return false if @attribute_declarations.has_key?(key)
       @attribute_declarations[key] = decl
       @elements_with_attributes << element_name_id
+      @declares_ids ||= decl.type.id?
       if decl.default_kind.fixed? || decl.default_kind.value?
         (@defaulted_attributes[element_name_id] ||= [] of AttributeDecl) << decl
       end

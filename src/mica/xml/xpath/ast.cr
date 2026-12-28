@@ -160,7 +160,7 @@ module Mica::XML::XPath
   # :nodoc:
   class FunctionCall < Expr
     NUMBER_FUNCTIONS  = {"last", "position", "count", "string-length", "number", "sum", "floor", "ceiling", "round"}
-    BOOLEAN_FUNCTIONS = {"not", "true", "false", "boolean", "starts-with", "contains"}
+    BOOLEAN_FUNCTIONS = {"not", "true", "false", "boolean", "starts-with", "contains", "lang"}
 
     getter name : String
     getter list_of_arguments : Array(Expr)
@@ -171,6 +171,7 @@ module Mica::XML::XPath
     end
 
     def static_type : StaticType
+      return StaticType::NodeSet if @name == "id"
       return StaticType::Number if NUMBER_FUNCTIONS.includes?(@name)
       return StaticType::Boolean if BOOLEAN_FUNCTIONS.includes?(@name)
       StaticType::String

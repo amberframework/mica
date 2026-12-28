@@ -12,9 +12,9 @@ module Mica::XML
   # comparisons, variables); the axes `child`, `descendant`,
   # `descendant-or-self`, `self`, `parent`, `ancestor`, `ancestor-or-self`,
   # `following`, `following-sibling`, `preceding`, `preceding-sibling` and
-  # `attribute`; all node tests; and the core function library except
-  # `id()` and `lang()`. The `namespace` axis, `id()` and `lang()` raise
-  # `Mica::XML::XPathError`. See the README for the grammar.
+  # `attribute`; all node tests; and the core function library. `id()` finds
+  # the attributes that the internal DTD subset declares with type `ID`. The
+  # `namespace` axis raises `Mica::XML::XPathError`. See the README for the grammar.
   #
   # ```
   # document = Mica::XML.parse(%(<a><b n="1"/><b n="2"/></a>))
