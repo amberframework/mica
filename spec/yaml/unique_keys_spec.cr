@@ -7,7 +7,7 @@ private LIBYAML   = Mica::YAML::Dialect::LibYAML
 # One entry of a mapping: how it is written, the names it takes, which the
 # mapping may take once each, and the pairs that it brings. An entry that takes
 # only the merge sign brings pairs that give way to the mapping's own.
-private class Entry
+private struct Entry
   getter text : String
   getter names : Array(String)
   getter pairs : Hash(Mica::YAML::Any, Mica::YAML::Any)
@@ -59,14 +59,14 @@ private def document(entries : Array(Entry)) : String
 end
 
 # The line and the column of the "found duplicate key" error that the block raises.
-private def place_of_duplicate(& : ->) : {UInt64, UInt64}
+private def place_of_duplicate(& : ->) : {UInt32, UInt32}
   error = yaml_error { yield }
   fail "expected a SyntaxError, got #{error.inspect}" unless error.is_a?(Mica::YAML::SyntaxError)
   error.message.to_s.should start_with "found duplicate key (line #{error.line_number}, column #{error.column_number}, "
-  {error.line_number.to_u64, error.column_number.to_u64}
+  {error.line_number.to_u32, error.column_number.to_u32}
 end
 
-private def place_of_duplicate(source : String, **options) : {UInt64, UInt64}
+private def place_of_duplicate(source : String, **options) : {UInt32, UInt32}
   place_of_duplicate { yaml_parse(source, **options) }
 end
 
