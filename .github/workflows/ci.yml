@@ -32,6 +32,8 @@ jobs:
         run: ruby scripts/version_references.rb check
       - name: Test the check
         run: ruby scripts/version_references_test.rb
+      - name: Check which files an installed copy keeps
+        run: ruby scripts/check_package_test.rb
 
   rfc-map-citations:
     # Every source citation in docs/rfc-map.md names a file and a method,
