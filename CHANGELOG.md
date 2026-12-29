@@ -15,6 +15,12 @@ The XPath axis `preceding` is empty from the document node. Before,
 `/preceding::node()` selected every node. From a node inside an unlinked
 element, the axis now stays inside that element.
 
+An unlinked element and the nodes under it are a tree of their own in
+XPath, in document order after edits too. When a step starts from nodes in
+several trees, `preceding` and `following` answer for each tree. Before,
+they answered for one of them. From an unlinked attribute both axes are
+empty; before, they raised `IndexError`.
+
 XPath has the last two functions of the XPath 1.0 core library. `id()`
 selects elements by the attribute that the document's own DTD declares
 with type `ID`, and `lang()` tests the nearest `xml:lang`. Before, both

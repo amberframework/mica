@@ -346,15 +346,15 @@ describe "Mica::XML::XPath namespace axis" do
       end
 
       # An attribute that an edit adds is stored last, so the first evaluation
-      # after the edit reads the order of the 7 nodes again: 21 operations.
+      # after the edit reads the order of the 7 nodes again: 28 operations.
       it "keeps document order after an edit, and charges for reading the order again once" do
         path = "/*/*/namespace::* | /*/*/@*"
         expression = Mica::XML::XPath.compile(path)
-        expect_raises(Mica::WorkBudgetExceededError, %((allowance 367) in XPath "#{path}")) do
-          expression.evaluate(edited.node, budget: limit(367_u16))
+        expect_raises(Mica::WorkBudgetExceededError, %((allowance 374) in XPath "#{path}")) do
+          expression.evaluate(edited.node, budget: limit(374_u16))
         end
         document = edited
-        [368_u16, 347_u16].each do |cost|
+        [375_u16, 347_u16].each do |cost|
           nodes = expression.evaluate(document.node, budget: limit(cost)).as(Mica::XML::NodeSet)
           nodes.map(&.name).to_a.should eq ["xml", "k", "xml", "n"]
         end

@@ -373,7 +373,7 @@ describe "Mica::XML::XPath axes" do
         end
       end
     end
-    {list_of_models.size, list_of_forms, from_one, from_two, partitions}.should eq({1_176, 0_u32, 0_u32, 0_u32, 0_u32})
+    {list_of_models.size, list_of_forms, from_one, from_two, partitions}.should eq({1_176, 16_412_u32, 2_073_032_u32, 571_818_u32, 80_232_u32})
   end
 
   describe "the work budget of the preceding axis" do
