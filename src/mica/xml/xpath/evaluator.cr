@@ -141,6 +141,23 @@ module Mica::XML::XPath
       current
     end
 
+    # Returns what `text_run_start` returns, for the nodes of a saved set.
+    # *run_starts* keeps the answer for each text on the way, so the steps of a
+    # run are taken once however many of its texts are in the set.
+    # collar: none, an internal class: spec/xml/xpath_axes_spec.cr tests what calls it
+    private def saved_text_run_start(node : Int32, run_starts : Hash(Int32, Int32)) : Int32
+      passed = [] of Int32
+      current = node
+      until run_starts.has_key?(current) || !text_continuation?(current, kind_of(current))
+        charge(1)
+        passed << current
+        current = @document.data(current).previous_sibling
+      end
+      run_start = run_starts[current]? || current
+      passed.each { |text| run_starts[text] = run_start }
+      run_start
+    end
+
     # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
     private def to_value(result : Result) : Value
       if result.is_a?(Array(Int32))
@@ -183,12 +200,13 @@ module Mica::XML::XPath
       raise XPathError.new("Undefined XPath variable $#{XPath.excerpt(name)}") if value.nil?
       if value.is_a?(NodeSet)
         charge(value.size)
+        run_starts = {} of Int32 => Int32
         nodes = value.map do |node|
           unless node.document.same?(@document)
             raise XPathError.new("Variable $#{XPath.excerpt(name)} holds nodes from another document")
           end
           # An edit since the set was made can have joined this text to the one before it.
-          text_run_start(number_of(node))
+          saved_text_run_start(number_of(node), run_starts)
         end
         sort_unique(nodes)
       else

@@ -19,8 +19,10 @@ An unlinked element and the nodes under it are a tree of their own in
 XPath, in document order after edits too. When a step starts from nodes in
 several trees, `preceding` and `following` answer for each tree. Before,
 they answered for one of them. From an unlinked attribute both axes are
-empty; before, they raised `IndexError`. Two texts that an edit joined are one
-node in a saved node set too, as they are in the document.
+empty; before, they raised `IndexError`. A text stands for the whole run of
+texts and CDATA sections beside it in a saved node set too, as it does in
+the document. For the CDATA section of `a<![CDATA[b]]>`, saved as `$n`,
+`string($n)` is `ab`; before, it was `b`.
 
 XPath has the last two functions of the XPath 1.0 core library. `id()`
 selects elements by the attribute that the document's own DTD declares

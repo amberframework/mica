@@ -51,6 +51,83 @@ end
 # From two context nodes in one unlinked tree. Their ways to its top meet in `c`.
 private FROM_ONE_TREE = "../node()/preceding::node()"
 
+# A text and a CDATA section as the third text of `b`, saved in a variable.
+# Unlinking the two `x` joins it to the texts before it.
+private SAVED_TEXTS = ["c", "<![CDATA[c]]>"]
+
+# Yields the document and the variable after no, one and two joining edits,
+# with the exact cost of `$n`: the document element's namespaces 1, the expression 1,
+# the name 2, the saved node 1, one for each step back to the first text of its run,
+# and the returned node 1.
+private def each_join_before_a_saved_text(& : Mica::XML::Document, Hash(String, Mica::XML::XPath::Value), UInt8 ->) : Nil
+  SAVED_TEXTS.each do |third_text|
+    document = Mica::XML.parse("<b>a<x/>b<x/>#{third_text}<z/></b>")
+    variables = {"n" => document.xpath("/b/text()[3]")} of String => Mica::XML::XPath::Value
+    yield document, variables, 6_u8
+    [7_u8, 8_u8].each do |cost|
+      document.xpath_nodes("/b/x[last()]")[0].unlink
+      yield document, variables, cost
+    end
+  end
+end
+
+# Yields a document whose three texts two edits joined, and the variable `n` with
+# all three: in document order and in reverse.
+private def each_saved_run_of_three(& : Mica::XML::Document, Hash(String, Mica::XML::XPath::Value) ->) : Nil
+  [false, true].each do |reversed|
+    document = Mica::XML.parse("<b>a<x/>b<x/>c<z/></b>")
+    variables = saved_texts(document, "/b/text()", reversed)
+    document.xpath_nodes("/b/x").each(&.unlink)
+    yield document, variables
+  end
+end
+
+private def saved_texts(document : Mica::XML::Document, path : String, reversed : Bool) : Hash(String, Mica::XML::XPath::Value)
+  texts = document.xpath_nodes(path).to_a
+  texts.reverse! if reversed
+  {"n" => Mica::XML::NodeSet.new(texts)} of String => Mica::XML::XPath::Value
+end
+
+# From a node in the unlinked `b` and a node of the document: `following` in both
+# trees. The nodes are saved in `n`: a name in the path would cost one more
+# operation in some runs, because each document hashes its names with its own seed.
+private FOLLOWING_IN_TWO_TREES = "$n/following::node()"
+
+private def nodes_in_two_trees(element : Mica::XML::Node) : Hash(String, Mica::XML::XPath::Value)
+  nodes = [element.xpath_nodes("c")[0], element.xpath_nodes("/r/z")[0]]
+  {"n" => Mica::XML::NodeSet.new(nodes)} of String => Mica::XML::XPath::Value
+end
+
+private def element_beside_a_document : Mica::XML::Node
+  element = Mica::XML.parse("<r><a/><z/><b><c/><d/></b><e/></r>").xpath_nodes("/r/b")[0]
+  element.unlink
+  element
+end
+
+# The four expressions whose first evaluation also reads the order of the nodes,
+# each with what a later evaluation costs.
+private def costs_with_the_order_read : Array({Mica::XML::Node, String, Hash(String, Mica::XML::XPath::Value), UInt8})
+  list_of_costs = [
+    {last_node_of_unlinked_tree, FROM_TWO_TREES, {} of String => Mica::XML::XPath::Value, 103_u8},
+    {last_node_of_deeper_unlinked_tree, FROM_ONE_TREE, {} of String => Mica::XML::XPath::Value, 23_u8},
+  ]
+  element = element_beside_a_document
+  list_of_costs << {element, FOLLOWING_IN_TWO_TREES, nodes_in_two_trees(element), 173_u8}
+  each_saved_run_of_three { |document, variables| list_of_costs << {document.node, "$n", variables, 118_u8} }
+  list_of_costs
+end
+
+# The axes from a node that is a tree of its own top: the node, the path, its cost.
+private def costs_from_an_unlinked_top : Array({Mica::XML::Node, String, UInt8})
+  attribute = Mica::XML.parse("<r><a/><b c='1'/><d/></r>").xpath_nodes("/r/b/@c")[0]
+  attribute.unlink
+  [
+    {element_beside_a_document, "preceding::node()", 4_u8},
+    {attribute, "preceding::node()", 4_u8},
+    {attribute, "following::node()", 5_u8},
+  ]
+end
+
 private def last_node_of_deeper_unlinked_tree : Mica::XML::Node
   element = Mica::XML.parse("<r><a/><b><c><d/><e/></c></b></r>").xpath_nodes("/r/b")[0]
   element.unlink
@@ -379,6 +456,34 @@ describe "Mica::XML::XPath axes" do
     end
   end
 
+  it_satisfies "XPATH10-2.2-axes", "selects nothing before or after no node, before and after an edit" do
+    document = Mica::XML.parse("<r><a/><b/></r>")
+    2.times do
+      ["preceding", "following"].each do |axis|
+        document.xpath_nodes("/missing/#{axis}::node()").size.should eq(0_u8), axis
+      end
+      document.xpath_nodes("/r/b")[0].unlink if document.xpath_nodes("/r/b").size > 0
+    end
+  end
+
+  it "counts a text and the CDATA section beside it as one in a saved node set" do
+    root = Mica::XML.parse("<r>a<![CDATA[b]]><x/></r>").xpath_nodes("/r")[0]
+    variables = {"n" => Mica::XML::NodeSet.new([root.children[1]])} of String => Mica::XML::XPath::Value
+    root.xpath("string($n)", variables: variables).should eq("ab")
+    root.xpath_nodes("$n", variables: variables).map(&.content).should eq(["a"])
+    root.xpath("count($n/preceding::text())", variables: variables).should eq(0.0)
+  end
+
+  # With a walk back for each text by itself, 1,600 texts are over the default budget.
+  it "reads 6,400 saved texts that edits joined within the default budget" do
+    [false, true].each do |reversed|
+      document = Mica::XML.parse("<r>#{"a<x/>" * 6_400}</r>")
+      variables = saved_texts(document, "/r/text()", reversed)
+      document.xpath_nodes("/r/x").each(&.unlink)
+      document.xpath("count($n)", variables: variables).should eq(1.0), "reversed: #{reversed}"
+    end
+  end
+
   it "selects nothing before or after an unlinked attribute" do
     document = Mica::XML.parse("<r><a/><b c='1'/><d/></r>")
     attribute = document.xpath_nodes("/r/b/@c")[0]
@@ -463,6 +568,42 @@ describe "Mica::XML::XPath axes" do
           expression.evaluate(node, budget: limit(cost)).as(Mica::XML::NodeSet).map(&.name).should eq(["d"])
         end
       end
+
+      it_satisfies "MICA-LIMITS", "steps back once for each text that an edit joined to a saved one" do
+        expression = Mica::XML::XPath.compile("$n")
+        each_join_before_a_saved_text do |document, variables, cost|
+          found = expression.evaluate(document.node, variables: variables, budget: limit(cost)).as(Mica::XML::NodeSet)
+          found.map(&.content).should eq(document.xpath_nodes("/b/text()[last()]").map(&.content))
+        end
+      end
+
+      # The first evaluation also reads the order of the 8 nodes, 32 operations.
+      it_satisfies "MICA-LIMITS", "steps back once in a run, however many of its texts are saved" do
+        expression = Mica::XML::XPath.compile("$n")
+        each_saved_run_of_three do |document, variables|
+          [150_u8, 118_u8].each do |cost|
+            found = expression.evaluate(document.node, variables: variables, budget: limit(cost)).as(Mica::XML::NodeSet)
+            found.map(&.content).should eq(["a"])
+          end
+        end
+      end
+
+      # The first evaluation also reads the order of the 8 nodes, 32 operations.
+      it_satisfies "MICA-LIMITS", "follows the nodes of two trees" do
+        expression = Mica::XML::XPath.compile(FOLLOWING_IN_TWO_TREES)
+        node = element_beside_a_document
+        variables = nodes_in_two_trees(node)
+        [205_u8, 173_u8].each do |cost|
+          expression.evaluate(node, variables: variables, budget: limit(cost)).as(Mica::XML::NodeSet).map(&.name).should eq(["e", "d"])
+        end
+      end
+
+      it_satisfies "MICA-LIMITS", "finds nothing beside an unlinked element or attribute" do
+        costs_from_an_unlinked_top.each do |node, path, cost|
+          expression = Mica::XML::XPath.compile(path)
+          expression.evaluate(node, budget: limit(cost)).as(Mica::XML::NodeSet).size.should eq(0_u8), "#{path} from #{node.name}"
+        end
+      end
     end
 
     context "just past the boundary: a limit one operation below the cost" do
@@ -488,6 +629,55 @@ describe "Mica::XML::XPath axes" do
           Mica::XML::XPath.compile(FROM_ONE_TREE).evaluate(last_node_of_deeper_unlinked_tree, budget: limit(50_u8))
         end
         error.allowance.should eq(50_u8)
+      end
+
+      it_satisfies "MICA-LIMITS", "stops the steps back from a saved text" do
+        expression = Mica::XML::XPath.compile("$n")
+        each_join_before_a_saved_text do |document, variables, cost|
+          error = expect_raises(Mica::WorkBudgetExceededError, %((allowance #{cost - 1}) in XPath "$n")) do
+            expression.evaluate(document.node, variables: variables, budget: limit(cost - 1_u8))
+          end
+          error.allowance.should eq(cost - 1)
+        end
+      end
+
+      it_satisfies "MICA-LIMITS", "stops the steps back in a run with several saved texts" do
+        expression = Mica::XML::XPath.compile("$n")
+        each_saved_run_of_three do |document, variables|
+          error = expect_raises(Mica::WorkBudgetExceededError, %((allowance 149) in XPath "$n")) do
+            expression.evaluate(document.node, variables: variables, budget: limit(149_u8))
+          end
+          error.allowance.should eq(149_u8)
+        end
+      end
+
+      it_satisfies "MICA-LIMITS", "stops the nodes after two trees" do
+        node = element_beside_a_document
+        variables = nodes_in_two_trees(node)
+        error = expect_raises(Mica::WorkBudgetExceededError, %((allowance 204) in XPath "#{FOLLOWING_IN_TWO_TREES}")) do
+          Mica::XML::XPath.compile(FOLLOWING_IN_TWO_TREES).evaluate(node, variables: variables, budget: limit(204_u8))
+        end
+        error.allowance.should eq(204_u8)
+      end
+
+      it_satisfies "MICA-LIMITS", "stops an evaluation that finds the order already read" do
+        costs_with_the_order_read.each do |node, path, variables, cost|
+          expression = Mica::XML::XPath.compile(path)
+          expression.evaluate(node, variables: variables)
+          error = expect_raises(Mica::WorkBudgetExceededError, %((allowance #{cost - 1}) in XPath "#{path}")) do
+            expression.evaluate(node, variables: variables, budget: limit(cost - 1_u8))
+          end
+          error.allowance.should eq(cost - 1), path
+        end
+      end
+
+      it_satisfies "MICA-LIMITS", "stops beside an unlinked element or attribute" do
+        costs_from_an_unlinked_top.each do |node, path, cost|
+          error = expect_raises(Mica::WorkBudgetExceededError, %((allowance #{cost - 1}) in XPath "#{path}")) do
+            Mica::XML::XPath.compile(path).evaluate(node, budget: limit(cost - 1_u8))
+          end
+          error.allowance.should eq(cost - 1), "#{path} from #{node.name}"
+        end
       end
     end
   end
