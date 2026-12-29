@@ -319,6 +319,8 @@ Applied when `ParserOptions#namespace_aware?` is true (the default).
 | Evaluates comparisons and boolean logic, including node-set comparisons | XPath 1.0 3.4 Booleans | `src/mica/xml/xpath/evaluator.cr#evaluate_binary`, `src/mica/xml/xpath/evaluator.cr#compare`, `src/mica/xml/xpath/evaluator.cr#compare_node_sets` | `spec/xml/xpath_spec.cr` `evaluates numbers, strings and booleans` | n/a | n/a | - |
 | Bounds parenthesis and predicate nesting while parsing | XPath 1.0 3.1 Basics (grammar `PrimaryExpr`) | `src/mica/xml/xpath/parser.cr#MAX_NESTING`, `src/mica/xml/xpath/parser.cr#nested` | `spec/xml/xpath_spec.cr` `bounds expression nesting` (500 parentheses) | `XPath::Parser::MAX_NESTING` = 128; `Mica::XML::XPathError` "Expression nested too deeply" | no | [xml-xpath-max-nesting](#gap-xml-xpath-max-nesting) |
 | Bounds the expression tree height (long operator chains) | XPath 1.0 3.1 Basics (grammar `OrExpr` through `UnaryExpr`) | `src/mica/xml/xpath/parser.cr#MAX_DEPTH`, `src/mica/xml/xpath/parser.cr#parse`, `src/mica/xml/xpath.cr#initialize` | `spec/xml/review_findings_spec.cr` `8: bounds the height of long operator chains` (5,000 terms rejected, 200 accepted); `spec/xml/review_32_findings_spec.cr` | `XPath::Parser::MAX_DEPTH` = 256; `Mica::XML::XPathError` "Expression nested too deeply (tree height N)" | no | [xml-xpath-max-depth](#gap-xml-xpath-max-depth) |
+| `id()` selects elements by an attribute of type ID from the internal subset; the first element keeps a repeated ID | XPath 1.0 4.1 Node Set Functions; 5.2.1 Unique IDs | `src/mica/xml/xpath/evaluator.cr#elements_with_ids`, `src/mica/xml/xpath/evaluator.cr#read_unique_ids`, `src/mica/xml/dtd.cr#declares_ids` | `spec/xml/xpath_id_lang_spec.cr`: `selects the elements whose ID is in the list` | n/a | n/a | - |
+| `lang()` compares the nearest `xml:lang` with a language, in any case, sublanguages included | XPath 1.0 4.3 Boolean Functions | `src/mica/xml/xpath/evaluator.cr#in_language?`, `src/mica/xml/xpath/evaluator.cr#same_language?` | `spec/xml/xpath_id_lang_spec.cr`: `reads the nearest xml:lang` | n/a | n/a | - |
 | Implements the core string functions | XPath 1.0 4.2 String Functions | `src/mica/xml/xpath/evaluator.cr#call_function`, `src/mica/xml/xpath/evaluator.cr#substring`, `src/mica/xml/xpath/evaluator.cr#translate`, `src/mica/xml/xpath/functions.cr#SIGNATURES` | `spec/xml/xpath_spec.cr` `implements the core string functions` | Arities in `Functions::SIGNATURES` | n/a | - |
 | Implements number functions, `number()` conversion and XPath number formatting | XPath 1.0 4.4 Number Functions; 4.4 `number()` | `src/mica/xml/xpath.cr#string_to_number`, `src/mica/xml/xpath.cr#trim_xpath_space`, `src/mica/xml/xpath.cr#decimal_to_float`, `src/mica/xml/xpath.cr#significant_digits`, `src/mica/xml/xpath.cr#normalize_space`, `src/mica/xml/xpath.cr#xpath_space?`, `src/mica/xml/xpath.cr#skip_digits`, `src/mica/xml/xpath.cr#number_to_string`, `src/mica/xml/xpath/evaluator.cr#to_number` | `spec/xml/xpath_spec.cr` `implements number functions and XPath number formatting` | `XPath::MAX_SIGNIFICANT_DIGITS` = 800 significant digits kept (plus one sticky digit) when converting a decimal string | no | [xml-xpath-max-significant-digits](#gap-xml-xpath-max-significant-digits) |
 
@@ -511,8 +513,6 @@ Mica does not claim UTS #18 conformance; it follows PCRE2's UCP behavior. Each r
 ## RFC requirements the code does not implement
 
 - XPath 1.0 2.2 Axes: the namespace axis is one of the thirteen axes an XPath 1.0 implementation provides; `Mica::XML::XPath` refuses `namespace::` with `XPathError` "The namespace axis is not supported" (`src/mica/xml/xpath/parser.cr#parse_step`), while catalog id `XPATH10-2.2-axes` reads "All thirteen axes". [xml-xpath-namespace-axis](#gap-xml-xpath-namespace-axis)
-- XPath 1.0 4.1 Node Set Functions: `id(object)` is part of the core function library every implementation must include; Mica refuses it with `XPathError` "The XPath function id() is not supported" (`src/mica/xml/xpath/functions.cr#UNSUPPORTED`, `src/mica/xml/xpath/functions.cr#check_signature`). [xml-xpath-id-function](#gap-xml-xpath-id-function)
-- XPath 1.0 4.3 Boolean Functions: `lang(string)` is part of the core function library every implementation must include; Mica refuses it with `XPathError` "The XPath function lang() is not supported" (`src/mica/xml/xpath/functions.cr#UNSUPPORTED`, `src/mica/xml/xpath/functions.cr#check_signature`). [xml-xpath-lang-function](#gap-xml-xpath-lang-function)
 
 ## Gaps recorded in this map
 
@@ -741,22 +741,6 @@ These gaps have no issue of their own: each one is recorded here with the spec i
 | Largest valid | an evaluation that takes about 5 ms under a 1-second timeout | returns its value |
 | One step below smallest | a 0-second timeout | raises `Mica::DeadlineExceededError` at the first checkpoint |
 | One step above largest | the same evaluation under a 1 ms timeout; and assert `XPath::DEFAULT_WORK_BUDGET.timeout` == 10.seconds | raises `Mica::DeadlineExceededError` positioned in the expression |
-
-<a id="gap-xml-xpath-id-function"></a>
-### xml-xpath-id-function: Spec clause not implemented: the id() function (XPath 1.0 4.1)
-
-- Clause: XPath 1.0 4 says "every implementation must include" the core function library; 4.1 defines `id(object)`, which selects elements by their unique ID (attributes declared of type ID in the DTD).
-- Mica today: `src/mica/xml/xpath/functions.cr#UNSUPPORTED`, `src/mica/xml/xpath/functions.cr#check_signature` lists `id` in `UNSUPPORTED` and raises `Mica::XML::XPathError` "The XPath function id() is not supported"; `spec/xml/xpath_spec.cr` asserts `id('x')` raises.
-- Behavior to add: `id()` with a string splits it on white space and returns the elements whose ID-typed attribute (from the internal subset ATTLIST) equals a token, in document order; with a node set it applies to each node's string value; with no ID declarations it returns an empty node set. Charge the lookup to the evaluation meter.
-- Spec to add in `spec/xml/xpath_spec.cr`: with `<!ATTLIST e k ID #IMPLIED>` and `<e k="a"/><e k="b"/>`, `count(id('a b'))` is 2, `count(id('c'))` is 0, `count(id(//ref))` follows the string values of `ref` elements, and a document without an ATTLIST gives 0.
-
-<a id="gap-xml-xpath-lang-function"></a>
-### xml-xpath-lang-function: Spec clause not implemented: the lang() function (XPath 1.0 4.3)
-
-- Clause: XPath 1.0 4 says "every implementation must include" the core function library; 4.3 defines `lang(string)`, true when the nearest `xml:lang` on the context node or its ancestors equals the argument or starts with it followed by `-`, ignoring case.
-- Mica today: `src/mica/xml/xpath/functions.cr#UNSUPPORTED`, `src/mica/xml/xpath/functions.cr#check_signature` lists `lang` in `UNSUPPORTED` and raises `Mica::XML::XPathError` "The XPath function lang() is not supported"; `spec/xml/xpath_spec.cr` asserts `lang('en')` raises.
-- Behavior to add: `lang(s)` walks from the context node to the root, takes the first `xml:lang`, and returns true when it equals `s` or starts with `s` + `-`, case-insensitively; false when no `xml:lang` is in scope. Charge each ancestor visited.
-- Spec to add in `spec/xml/xpath_spec.cr`: on `<r xml:lang="en-US"><p/><q xml:lang="fr"/></r>`, `//p[lang('en')]` and `//p[lang('EN-us')]` select `p`, `//p[lang('en-GB')]` selects nothing, `//q[lang('en')]` selects nothing, and a document without `xml:lang` gives false.
 
 <a id="gap-xml-xpath-max-depth"></a>
 ### xml-xpath-max-depth: Boundary spec missing: XPath expression tree height MAX_DEPTH (XPath 1.0 3.1)

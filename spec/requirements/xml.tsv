@@ -46,5 +46,7 @@ XPATH10-2.4-predicates	XPath 1.0 2.4	Predicates with proximity positions
 XPATH10-3.1-variables	XPath 1.0 3.1	Variable references
 XPATH10-3.3-node-sets	XPath 1.0 3.3	Unions in document order
 XPATH10-3.4-booleans	XPath 1.0 3.4	Comparisons and boolean logic
+XPATH10-4.1-id	XPath 1.0 4.1	id() selects elements by the attribute the DTD declares with type ID
 XPATH10-4.2-string-functions	XPath 1.0 4.2	String functions
+XPATH10-4.3-lang	XPath 1.0 4.3	lang() reads the nearest xml:lang
 XPATH10-4.4-number-functions	XPath 1.0 4.4	Number functions and conversions

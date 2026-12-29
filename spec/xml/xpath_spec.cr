@@ -192,7 +192,7 @@ describe Mica::XML::XPath do
   describe "errors" do
     it "rejects syntax errors and unsupported features" do
       document = Mica::XML.parse(DOC)
-      ["//a[", "//a]", "", "1 +", "//@", "foo(", "unknown()", "id('x')", "lang('en')", "namespace::*", "//a/b/'x'", "'unterminated"].each do |path|
+      ["//a[", "//a]", "", "1 +", "//@", "foo(", "unknown()", "namespace::*", "//a/b/'x'", "'unterminated"].each do |path|
         expect_raises(Mica::XML::XPathError) { document.xpath(path) }
       end
     end

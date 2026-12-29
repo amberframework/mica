@@ -18,6 +18,8 @@ module Mica::XML::XPath
 
     @names : NameTable
     @offset = 0
+    # Unique ID => element, read from the document at the first id() call.
+    @elements_by_id : Hash(String, UInt32)?
 
     # Without *namespaces*, the prefixes declared on the document element
     # are used; collecting them is charged to *meter*.
@@ -909,6 +911,7 @@ module Mica::XML::XPath
 
     # --- Functions ------------------------------------------------------------
 
+    # collar: none, an internal class: spec/xml/xpath_id_lang_spec.cr tests the expressions that call it
     private def call_function(call : FunctionCall, node : Int32, position : Int32, size : Int32) : Result
       arguments = call.list_of_arguments
       case call.name
@@ -918,6 +921,10 @@ module Mica::XML::XPath
         position.to_f64
       when "count"
         node_set(evaluate(arguments[0], node, position, size), "count()").size.to_f64
+      when "id"
+        elements_with_ids(evaluate(arguments[0], node, position, size))
+      when "lang"
+        in_language?(node, string_argument(arguments, 0, node, position, size))
       when "local-name", "namespace-uri", "name"
         target = optional_node(arguments, node, position, size)
         target ? node_name_function(call.name, target) : ""
@@ -988,6 +995,109 @@ module Mica::XML::XPath
       else
         raise XPathError.new("Unknown XPath function #{XPath.quote(call.name)}")
       end
+    end
+
+    # id(): the elements whose unique ID is one of the names in *wanted*, a
+    # list separated by white space. A node set gives the names in the string
+    # value of each of its nodes (XPath 1.0 section 4.1).
+    # collar: none, an internal class: spec/xml/xpath_id_lang_spec.cr tests the expressions that call it
+    private def elements_with_ids(wanted : Result) : Array(Int32)
+      found = [] of Int32
+      if wanted.is_a?(Array(Int32))
+        wanted.each { |node| add_elements_with_ids(string_value(node), found) }
+      else
+        add_elements_with_ids(to_string(wanted), found)
+      end
+      sort_unique(found)
+    end
+
+    # collar: none, an internal class: spec/xml/xpath_id_lang_spec.cr tests the expressions that call it
+    private def add_elements_with_ids(names : String, found : Array(Int32)) : Nil
+      # The names are scanned, copied twice, hashed and compared.
+      charge(5_i64 * names.bytesize + 1)
+      elements = @elements_by_id ||= read_unique_ids
+      return if elements.empty?
+      XPath.normalize_space(names).split(' ', remove_empty: true) do |name|
+        element = elements[name]?
+        found << element.to_i32 if element
+      end
+    end
+
+    # Reads the attributes that the DTD declares with type ID. When two
+    # elements have the same ID, the first one in document order keeps it
+    # (XPath 1.0 section 5.2.1).
+    # collar: none, an internal class: spec/xml/xpath_id_lang_spec.cr tests the expressions that call it
+    private def read_unique_ids : Hash(String, UInt32)
+      elements = {} of String => UInt32
+      dtd = @document.dtd
+      return elements unless dtd.declares_ids?
+      each_descendant(0) do |node|
+        next unless @document.kind(node).element_node?
+        element = @document.data(node)
+        next unless dtd.declares_attributes?(element.name_id)
+        each_attribute(element) do |index, attribute|
+          declaration = dtd.attribute_declaration(element.name_id, attribute.name_id)
+          next unless declaration && declaration.type.id?
+          # The value is copied, hashed and compared.
+          charge(3_i64 * @document.value_bytes(index).size)
+          id = @document.value_string(index)
+          elements[id] = node.to_u32 unless elements.has_key?(id)
+        end
+      end
+      elements
+    end
+
+    # Yields each attribute of *element* with its index, charging each.
+    # collar: none, an internal class: spec/xml/xpath_id_lang_spec.cr tests the expressions that call it
+    private def each_attribute(element : Document::NodeData, & : Int32, Document::NodeData ->) : Nil
+      index = element.first_attribute
+      while index >= 0
+        charge(1)
+        attribute = @document.data(index)
+        yield index, attribute if attribute.kind.attribute_node?
+        index = attribute.next_sibling
+      end
+    end
+
+    # lang(): whether the nearest `xml:lang` on *node* or an ancestor names
+    # *language* or one of its sublanguages, in any case (XPath 1.0 section
+    # 4.3). An empty `xml:lang` says that the language is not known.
+    # collar: none, an internal class: spec/xml/xpath_id_lang_spec.cr tests the expressions that call it
+    private def in_language?(node : Int32, language : String) : Bool
+      # Both names are hashed and compared.
+      charge(2_i64 * (XML_LANG.bytesize + Reader::XML_NAMESPACE.bytesize) + 2)
+      name_id = @names.lookup((@namespace_aware ? "lang" : XML_LANG).to_slice)
+      uri_id = @namespace_aware ? @names.lookup(Reader::XML_NAMESPACE.to_slice) : NameTable::EMPTY_ID
+      return false if name_id < 0 || uri_id < 0
+      current = node
+      while current >= 0
+        charge(1)
+        record = @document.data(current)
+        if record.kind.element_node?
+          each_attribute(record) do |index, attribute|
+            next unless attribute.namespace_uri_id == uri_id && @document.split_local_id(attribute.name_id) == name_id
+            return same_language?(@document.value_bytes(index), language.to_slice)
+          end
+        end
+        current = record.parent
+      end
+      false
+    end
+
+    private XML_LANG = "xml:lang"
+
+    # collar: none, an internal class: spec/xml/xpath_id_lang_spec.cr tests the expressions that call it
+    private def same_language?(declared : Bytes, wanted : Bytes) : Bool
+      return false if declared.size < wanted.size
+      charge(wanted.size)
+      return false unless wanted.each_with_index.all? { |byte, index| lowercase(byte) == lowercase(declared[index]) }
+      declared.size == wanted.size || declared[wanted.size] == '-'.ord
+    end
+
+    # Language tags are ASCII, so only A to Z have a case.
+    # collar: none, an internal class: spec/xml/xpath_id_lang_spec.cr tests the expressions that call it
+    private def lowercase(byte : UInt8) : UInt8
+      byte.in?(65_u8..90_u8) ? byte + 32_u8 : byte
     end
 
     # Returns the byte offset of *needle* in *text*, in linear time.

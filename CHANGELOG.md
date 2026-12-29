@@ -11,6 +11,11 @@ stay as it is, pass `duplicate_keys: Mica::YAML::DuplicateKeys::LastWins`.
 Two `<<` entries in one mapping become one: `<<: [*a, *b]`. The libyaml
 dialect still keeps the last value.
 
+XPath has the last two functions of the XPath 1.0 core library. `id()`
+selects elements by the attribute that the document's own DTD declares
+with type `ID`, and `lang()` tests the nearest `xml:lang`. Before, both
+raised `Mica::XML::XPathError`.
+
 ## 0.10.6 (2026-12-19)
 
 HTTP/2 can send a `content-length` through 18446744073709551615
