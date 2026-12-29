@@ -12,8 +12,9 @@ Two `<<` entries in one mapping become one: `<<: [*a, *b]`. The libyaml
 dialect still keeps the last value.
 
 The XPath axis `preceding` is empty from the document node. Before,
-`/preceding::node()` selected every node. From a node inside an unlinked
-element, the axis now stays inside that element.
+`/preceding::node()` selected every node of the document except attributes.
+From a node inside an unlinked element, the axis now stays inside that
+element.
 
 An unlinked element and the nodes under it are a tree of their own in
 XPath, in document order after edits too. When a step starts from nodes in
@@ -23,6 +24,11 @@ empty; before, they raised `IndexError`. A text stands for the whole run of
 texts and CDATA sections beside it in a saved node set too, as it does in
 the document. For the CDATA section of `a<![CDATA[b]]>`, saved as `$n`,
 `string($n)` is `ab`; before, it was `b`.
+
+Two XPath costs rise. Reading the document order after an edit is charged
+to the work budget at 4 operations per node, it was 3. A saved node set is
+charged one operation for each step back from a saved text to the first
+text beside it. The default budget is the same.
 
 XPath has the last two functions of the XPath 1.0 core library. `id()`
 selects elements by the attribute that the document's own DTD declares
