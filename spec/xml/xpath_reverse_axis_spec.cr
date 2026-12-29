@@ -395,6 +395,6 @@ describe "Mica::XML::XPath positions in a step" do
         end
       end
     end
-    checked.should eq 134_394_u32
+    checked.should eq 136_170_u32
   end
 end
