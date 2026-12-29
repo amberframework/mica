@@ -577,9 +577,8 @@ module Mica::XML
       nil
     end
 
-    # Returns the parent node (the owning element for attributes and
-    # namespace nodes), or nil
-    # for the document and for unlinked nodes.
+    # Returns the parent node, which is the owning element for attributes and
+    # namespace nodes, or nil for the document and for unlinked nodes.
     def parent : Node?
       parent = record.parent
       parent >= 0 ? Node.new(@document, parent) : nil
