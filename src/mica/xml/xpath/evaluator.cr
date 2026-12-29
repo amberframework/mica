@@ -331,16 +331,16 @@ module Mica::XML::XPath
       # Every context is inspected at least once, whatever the axis yields.
       charge(contexts.size)
       matcher = resolve(test)
+      order = StepOrder.for(axis, contexts.size > 1, position_free)
       if position_free || contexts.size <= 1
         result = [] of Int32
         each_axis_node_of_all(contexts, axis) do |candidate|
           result << candidate if matches?(candidate, axis, matcher)
         end
-        # The predicates come first: a single context's positions count along
-        # the axis, which is not document order for a reverse axis.
+        result = sort_unique(result) if order.sort_before_predicates?
         predicates.each { |predicate| result = apply_predicate(result, predicate) }
-        return result unless contexts.size > 1 || axis.reverse?
-        return sort_unique(result)
+        result = sort_unique(result) if order.sort_after_predicates?
+        return result
       end
       result = [] of Int32
       candidates = [] of Int32
@@ -356,10 +356,9 @@ module Mica::XML::XPath
       sort_unique(result)
     end
 
-    # Evaluates *predicate* for each node. *nodes* are in axis order for a
-    # step from one context, in document order for a parenthesized expression,
-    # and in any order for a union step, whose predicates never read the
-    # proximity position.
+    # Evaluates *predicate* for each node. *nodes* are in axis order when the
+    # step's predicates read the proximity position, and otherwise in document
+    # order, also for a parenthesized expression.
     private def apply_predicate(nodes : Array(Int32), predicate : Expr) : Array(Int32)
       size = nodes.size
       # One evaluation per node, also when the predicate is constant.

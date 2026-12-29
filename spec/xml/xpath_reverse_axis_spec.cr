@@ -156,20 +156,30 @@ private def keys(path : String) : Array(String)
   siblings.xpath_nodes("#{path}/@k").map(&.content).to_a
 end
 
-# An expression over 101 children, its exact cost in operations and the number
-# of nodes it selects. The steps use `*`: finding a name costs more in a
-# process whose hash seed makes names collide.
+# An expression, its document, its exact cost in operations and the number of
+# nodes it selects. The steps use `*`: finding a name costs more in a process
+# whose hash seed makes names collide.
+private record Cost, path : String, document : String, operations : UInt16, nodes : UInt8
+
+private MANY_CHILDREN  = "<r>#{"<e/>" * 100}<f/></r>"
+private THREE_IN_A_ROW = "<r><a/><b/><f/></r>"
+private TWO_PARENTS    = "<r><a><x/></a><b><x/></b></r>"
+
 private COSTS = [
-  {"/*/*", 209_u16, 101_u8},
-  {"/*/*[last()]/preceding-sibling::*[1]", 615_u16, 1_u8},
+  # One forward step: the nodes are not sorted.
+  Cost.new("/*/*", MANY_CHILDREN, 209_u16, 101_u8),
+  # The predicate reads the position: only the node it keeps is sorted.
+  Cost.new("/*/*[last()]/preceding-sibling::*[1]", MANY_CHILDREN, 615_u16, 1_u8),
+  # The predicate reads no position: sorted first, so the namespace nodes that
+  # it meets add nothing to the sort.
+  Cost.new("/*/*[last()]/preceding-sibling::*[namespace::*]", THREE_IN_A_ROW, 112_u16, 2_u8),
+  # A forward step from two nodes, and the same one joined with `//`.
+  Cost.new("/*/*/*[false()]", TWO_PARENTS, 21_u16, 0_u8),
+  Cost.new("/*/*//*[false()]", TWO_PARENTS, 30_u16, 0_u8),
 ]
 
 private def limit(operations : UInt16) : Mica::Core::WorkBudget
   Mica::Core::WorkBudget.new(operations_per_unit: 0, base_operations: operations)
-end
-
-private def many_children : Mica::XML::Document
-  Mica::XML.parse("<r>#{"<e/>" * 100}<f/></r>")
 end
 
 describe "Mica::XML::XPath positions in a step" do
@@ -228,49 +238,74 @@ describe "Mica::XML::XPath positions in a step" do
     document.xpath("count(/r/c/namespace::*[4])").should eq 0.0
   end
 
-  # A step along a forward axis from one node is in order already, and a reverse
-  # step sorts only the nodes that its predicates keep.
+  # The rule in plain words: a position on a reverse axis is counted from the
+  # nearest node, so such a step is sorted after its predicates; predicates
+  # without a position see the nodes in document order; and what is in order
+  # already is not sorted.
+  it_satisfies "XPATH10-2.4-predicates", "decides for every axis when a step is sorted" do
+    checked = 0_u8
+    Mica::XML::XPath::Axis.values.each do |axis|
+      reverse = REVERSE_AXES.includes?(axis.to_s.underscore.tr("_", "-"))
+      [false, true].each do |several_contexts|
+        [false, true].each do |position_free|
+          order = Mica::XML::XPath::StepOrder.for(axis, several_contexts, position_free)
+          facts = "#{axis}, several contexts: #{several_contexts}, position free: #{position_free}"
+          order.as_visited?.should eq(!reverse && !several_contexts), facts
+          order.sort_before_predicates?.should eq((reverse || several_contexts) && position_free), facts
+          order.sort_after_predicates?.should eq((reverse || several_contexts) && !position_free), facts
+          checked += 1
+        end
+      end
+    end
+    checked.should eq 52_u8
+  end
+
   context "at the boundary: a work budget of exactly the cost" do
     it_satisfies "MICA-LIMITS", "evaluates the expression" do
-      COSTS.each do |path, cost, count|
-        nodes = Mica::XML::XPath.compile(path).evaluate(many_children.node, budget: limit(cost)).as(Mica::XML::NodeSet)
-        nodes.size.should eq(count), path
+      COSTS.each do |cost|
+        document = Mica::XML.parse(cost.document)
+        nodes = Mica::XML::XPath.compile(cost.path).evaluate(document.node, budget: limit(cost.operations)).as(Mica::XML::NodeSet)
+        nodes.size.should eq(cost.nodes), cost.path
       end
     end
   end
 
   context "just past the boundary: a work budget one operation below the cost" do
     it_satisfies "MICA-LIMITS", "stops the evaluation" do
-      COSTS.each do |path, cost, _|
-        expect_raises(Mica::WorkBudgetExceededError, %((allowance #{cost - 1}) in XPath "#{path}")) do
-          Mica::XML::XPath.compile(path).evaluate(many_children.node, budget: limit(cost - 1_u16))
+      COSTS.each do |cost|
+        allowance = cost.operations - 1_u16
+        document = Mica::XML.parse(cost.document)
+        expect_raises(Mica::WorkBudgetExceededError, %((allowance #{allowance}) in XPath "#{cost.path}")) do
+          Mica::XML::XPath.compile(cost.path).evaluate(document.node, budget: limit(allowance))
         end
       end
     end
   end
 
-  it_satisfies "XPATH10-2.4-predicates", "agrees with the definition for one or two predicates on every axis from every node" do
-    checked = 0_u32
+  it_satisfies "XPATH10-2.4-predicates", "agrees with the definition for no, one and two predicates on every axis from every node" do
+    steps, singles, pairs = 0_u32, 0_u32, 0_u32
     trees.each do |tree|
       tree.list_of_places.each_with_index do |place, context|
         axes(context.to_u8).each do |axis|
           nodes = tree.axis(context.to_u8, axis)
           tree.numbers(place.node.xpath_nodes("#{axis}::node()")).should eq(nodes), "#{axis}::node() from node #{context}"
+          steps += 1
           predicates(nodes.size.to_u8).each do |first|
             kept = tree.step(context.to_u8, axis, [first])
             path = "#{axis}::node()#{first.text}"
             tree.numbers(place.node.xpath_nodes(path)).should eq(kept), "#{path} from node #{context}"
+            singles += 1
             predicates(kept.size.to_u8).each do |second|
               expected = tree.step(context.to_u8, axis, [first, second])
               both = path + second.text
               tree.numbers(place.node.xpath_nodes(both)).should eq(expected), "#{both} from node #{context}"
-              checked += 1
+              pairs += 1
             end
           end
         end
       end
     end
-    checked.should eq 60_917_u32
+    {steps, singles, pairs}.should eq({560_u32, 6_683_u32, 60_917_u32})
   end
 
   it_satisfies "XPATH10-3.3-node-sets", "counts a parenthesized step in document order, on every axis from every node" do
