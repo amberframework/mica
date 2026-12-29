@@ -27,9 +27,16 @@ and `preceding-sibling` count from the nearest node, as XPath 1.0 section
 `/r/f/preceding-sibling::e[1]`, they counted from the farthest one until
 now: `[1]` returned the farthest node and `[last()]` the nearest.
 
-**Upgrade note.** An expression that relied on the old answer has to swap
-`[1]` and `[last()]`, or count in document order with parentheses:
-`(/r/f/preceding-sibling::e)[1]`.
+**Upgrade note.** Look at each step on these axes that starts from one node
+and has a position in its predicate, such as `[1]`, `[2]`, `[last()]` or
+`[position() < 3]`. To count in document order as before, put the path up to it in
+parentheses: `(/r/f/preceding-sibling::e)[1]`. Steps from several nodes
+already counted from the nearest one and need no change.
+
+The work budget: after an edit, the first step that needs the order of the
+nodes pays for finding it. A step such as `preceding-sibling::*[2]` no longer
+needs it, so a later step can pay instead and need a larger budget than
+before.
 
 ## 0.10.6 (2026-12-19)
 

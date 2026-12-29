@@ -195,8 +195,8 @@ private COSTS = [
 ]
 
 # The last element of a document that was edited after it was parsed. Its nodes
-# are no longer stored in document order, so the first sort of more than one
-# node builds the order keys, and the document keeps them.
+# are no longer stored in document order, so the first step that needs the
+# order of nodes builds the order keys, and the document keeps them.
 private def last_element_after_an_edit : Mica::XML::Node
   document = Mica::XML.parse("<r><a/><b/><c/><f/></r>")
   last = document.xpath_nodes("/r/f")[0]
@@ -204,10 +204,11 @@ private def last_element_after_an_edit : Mica::XML::Node
   last
 end
 
-# The names that *path* selects from *node* within *operations*.
+# The names that *path* selects from *node* within *operations*. Compiling the
+# expression is not counted.
 private def names_within(operations : UInt16, path : String, node : Mica::XML::Node) : Array(String)
   budget = Mica::Core::WorkBudget.new(operations_per_unit: 0, base_operations: operations)
-  node.xpath_nodes(path, budget: budget).map(&.name).to_a
+  Mica::XML::XPath.compile(path).evaluate(node, budget: budget).as(Mica::XML::NodeSet).map(&.name).to_a
 end
 
 describe "Mica::XML::XPath positions in a step" do
@@ -309,14 +310,14 @@ describe "Mica::XML::XPath positions in a step" do
 
   context "just past the boundary: one operation less for the steps after an edit" do
     it_satisfies "MICA-LIMITS", "stops the step that builds the order keys, and the one that finds them" do
-      node = last_element_after_an_edit
       expect_raises(Mica::WorkBudgetExceededError, %((allowance 14) in XPath "preceding-sibling::*[2]")) do
-        names_within(14_u16, "preceding-sibling::*[2]", node)
+        names_within(14_u16, "preceding-sibling::*[2]", last_element_after_an_edit)
       end
+      node = last_element_after_an_edit
+      names_within(15_u16, "preceding-sibling::*[2]", node).should eq ["b"]
       expect_raises(Mica::WorkBudgetExceededError, %((allowance 138) in XPath "preceding-sibling::*")) do
         names_within(138_u16, "preceding-sibling::*", node)
       end
-      names_within(139_u16, "preceding-sibling::*", last_element_after_an_edit).should eq ["a", "b", "c"]
       warm = last_element_after_an_edit
       names_within(139_u16, "preceding-sibling::*", warm).should eq ["a", "b", "c"]
       expect_raises(Mica::WorkBudgetExceededError, %((allowance 117) in XPath "preceding-sibling::*")) do
