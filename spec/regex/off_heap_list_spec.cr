@@ -96,16 +96,17 @@ describe "Mica::Regex off-heap tables" do
     # GC.stats.total_bytes charges a refill of a thread's free list as one
     # whole batch (4 KiB and more), so one attempt can read a batch on top
     # of what the pattern asked for: 8,608 bytes on Linux CI. The smallest
-    # of five attempts, each with a fresh expression, is the pattern's own
-    # share, about 500 bytes. Its tables take about 1,000 bytes more, so on
-    # the collector's heap they would pass the limit in every attempt.
-    list_of_measurements = Array(Tuple(UInt64, Int64)).new(5) do
+    # of five attempts, each with a fresh expression, is an estimate of the
+    # pattern's own share, about 500 bytes: the counter is of the whole
+    # process. The tables take about 1,000 bytes more, so on the collector's
+    # heap every attempt would exceed the limit.
+    list_of_measurements = Array(Tuple(UInt64, UInt64)).new(5) do
       GC.collect
       before = GC.stats.total_bytes
       off_before = Mica::Regex::OffHeap.allocated_bytes
       expression = Mica::Regex::Expression.new("\\s+", compile_limits: compile_limits)
       expression.match("SELECT  *\n FROM t", limits: limits).try(&.byte_begin(0)).should eq(6)
-      {GC.stats.total_bytes - before, Mica::Regex::OffHeap.allocated_bytes - off_before}
+      {GC.stats.total_bytes - before, (Mica::Regex::OffHeap.allocated_bytes - off_before).to_u64}
     end
     collector, off_heap = list_of_measurements.min_by { |bytes, _| bytes }
     # The program's states, its plan's tables and the search's workspace
