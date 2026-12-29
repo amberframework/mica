@@ -141,13 +141,6 @@ private def predicates(count : UInt8) : Array(Predicate)
   [by_name] + (0_u8..count + 1).flat_map { |number| [at(number), past(number), from_last(number)] }
 end
 
-# The axes that the walks compare for *context*. `preceding` from the document
-# node (0) is left out: which nodes it holds is a question of its own, and
-# this file is about the order in which an axis is counted.
-private def axes(context : UInt8) : Array(String)
-  context == 0 ? AXES - ["preceding"] : AXES
-end
-
 private def siblings : Mica::XML::Document
   Mica::XML.parse(%(<r><e k="a"/><e k="b"/><e k="c"/><f/></r>))
 end
@@ -297,13 +290,13 @@ describe "Mica::XML::XPath positions in a step" do
     end
   end
 
-  # `[2]` keeps one node, which needs no sort. The keys, 21 operations for the
+  # `[2]` keeps one node, which needs no sort. The keys, 28 operations for the
   # 7 nodes of the document, are then paid by the next step that sorts.
   context "at the boundary: exactly the cost of the steps after an edit" do
     it_satisfies "MICA-LIMITS", "charges the order keys to the first step that sorts" do
       node = last_element_after_an_edit
       names_within(15_u16, "preceding-sibling::*[2]", node).should eq ["b"]
-      names_within(139_u16, "preceding-sibling::*", node).should eq ["a", "b", "c"]
+      names_within(146_u16, "preceding-sibling::*", node).should eq ["a", "b", "c"]
       names_within(118_u16, "preceding-sibling::*", node).should eq ["a", "b", "c"]
     end
   end
@@ -315,11 +308,11 @@ describe "Mica::XML::XPath positions in a step" do
       end
       node = last_element_after_an_edit
       names_within(15_u16, "preceding-sibling::*[2]", node).should eq ["b"]
-      expect_raises(Mica::WorkBudgetExceededError, %((allowance 138) in XPath "preceding-sibling::*")) do
-        names_within(138_u16, "preceding-sibling::*", node)
+      expect_raises(Mica::WorkBudgetExceededError, %((allowance 145) in XPath "preceding-sibling::*")) do
+        names_within(145_u16, "preceding-sibling::*", node)
       end
       warm = last_element_after_an_edit
-      names_within(139_u16, "preceding-sibling::*", warm).should eq ["a", "b", "c"]
+      names_within(146_u16, "preceding-sibling::*", warm).should eq ["a", "b", "c"]
       expect_raises(Mica::WorkBudgetExceededError, %((allowance 117) in XPath "preceding-sibling::*")) do
         names_within(117_u16, "preceding-sibling::*", warm)
       end
@@ -341,7 +334,7 @@ describe "Mica::XML::XPath positions in a step" do
     steps, singles, pairs = 0_u32, 0_u32, 0_u32
     trees.each do |tree|
       tree.list_of_places.each_with_index do |place, context|
-        axes(context.to_u8).each do |axis|
+        AXES.each do |axis|
           nodes = tree.axis(context.to_u8, axis)
           tree.numbers(place.node.xpath_nodes("#{axis}::node()")).should eq(nodes), "#{axis}::node() from node #{context}"
           steps += 1
@@ -360,14 +353,14 @@ describe "Mica::XML::XPath positions in a step" do
         end
       end
     end
-    {steps, singles, pairs}.should eq({560_u32, 6_683_u32, 60_917_u32})
+    {steps, singles, pairs}.should eq({564_u32, 6_711_u32, 61_113_u32})
   end
 
   it_satisfies "XPATH10-3.3-node-sets", "counts a parenthesized step in document order, on every axis from every node" do
     checked = 0_u32
     trees.each do |tree|
       tree.list_of_places.each_with_index do |place, context|
-        axes(context.to_u8).each do |axis|
+        AXES.each do |axis|
           predicates(tree.axis(context.to_u8, axis).size.to_u8).each do |first|
             kept = tree.step(context.to_u8, axis, [first])
             predicates(kept.size.to_u8).each do |second|
@@ -379,7 +372,7 @@ describe "Mica::XML::XPath positions in a step" do
         end
       end
     end
-    checked.should eq 60_917_u32
+    checked.should eq 61_113_u32
   end
 
   it_satisfies "XPATH10-2.4-predicates", "counts for each of two context nodes by itself and joins the results without repeats" do
@@ -389,7 +382,7 @@ describe "Mica::XML::XPath positions in a step" do
         # The later node comes first: the evaluator has to order the contexts.
         contexts = Mica::XML::NodeSet.new(pair.reverse.map { |number| tree.list_of_places[number].node })
         variables = {"n" => contexts} of String => Mica::XML::XPath::Value
-        axes(pair[0]).each do |axis|
+        AXES.each do |axis|
           predicates(pair.max_of { |context| tree.axis(context, axis).size.to_u8 }).each do |predicate|
             [[predicate], [predicate, at(1)], [past(1), predicate]].each do |list|
               expected = pair.flat_map { |context| tree.step(context, axis, list) }.uniq!.sort!
@@ -402,6 +395,6 @@ describe "Mica::XML::XPath positions in a step" do
         end
       end
     end
-    checked.should eq 134_394_u32
+    checked.should eq 136_170_u32
   end
 end

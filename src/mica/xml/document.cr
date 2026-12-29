@@ -1146,29 +1146,34 @@ module Mica::XML
 
     # :nodoc:
     #
-    # Returns a key that sorts nodes in document order. Detached nodes sort
-    # after attached ones by index.
+    # Returns a key that sorts nodes in document order. An unlinked node and
+    # the nodes under it are a tree of their own: such trees come after the
+    # document, each in its own document order.
+    # collar: none, internal: spec/xml/xpath_axes_spec.cr tests the order through XPath
     def order_key(index : Int32) : Int32
       return index unless @order_dirty
       keys = @order_keys || compute_order_keys
-      key = keys[index]
-      key >= 0 ? key : @size + index
+      keys[index]
     end
 
+    # collar: none, internal: spec/xml/xpath_axes_spec.cr tests the order through XPath
     private def compute_order_keys : Array(Int32)
       keys = Array(Int32).new(@size, -1)
       counter = 0
-      current = 0
-      while current >= 0
-        keys[current] = counter
-        counter += 1
-        attribute = data(current).first_attribute
-        while attribute >= 0
-          keys[attribute] = counter
+      @size.times do |top|
+        next if data(top).parent >= 0
+        current = top
+        while current >= 0
+          keys[current] = counter
           counter += 1
-          attribute = data(attribute).next_sibling
+          attribute = data(current).first_attribute
+          while attribute >= 0
+            keys[attribute] = counter
+            counter += 1
+            attribute = data(attribute).next_sibling
+          end
+          current = following_in_order(current, top)
         end
-        current = following_in_order(current, 0)
       end
       @order_keys = keys
       keys
