@@ -65,16 +65,19 @@ end
 
 private alias Model = Array(Entry)
 
-# How the tree of a model is made: parsed; parsed without its attributes, which
-# edits then add, so that storage order is not document order; or cut out of
-# its document with `unlink`, so that its top is the element.
-private enum Origin : UInt8
-  Parsed
-  Edited
-  Unlinked
-end
+# One document in one of its forms: the model, its places in the order in which
+# Mica sorts them (the document first, then the tree that was cut out of it),
+# and the nodes at these places.
+private record Form, name : String, model : Model, places : Array(UInt8), nodes : Array(Mica::XML::Node)
 
 private ADDED_KINDS = [Kind::Element, Kind::Attributed, Kind::Text, Kind::Comment, Kind::Instruction]
+
+private def top_of(model : Model, place : UInt8) : UInt8
+  while parent = model[place].parent
+    place = parent
+  end
+  place
+end
 
 private def above?(model : Model, upper : UInt8, lower : UInt8) : Bool
   parent = model[lower].parent
@@ -98,12 +101,13 @@ private def on_axis?(model : Model, axis : String, context : UInt8, node : UInt8
   # The axes below never hold an attribute or a namespace node.
   return false if model[node].beside?
   sibling = !parent.nil? && model[node].parent == parent && !model[context].beside?
+  together = top_of(model, context) == top_of(model, node)
   case axis
   when "child"             then model[node].parent == context
   when "descendant"        then above?(model, context, node)
-  when "following"         then node > context && !above?(model, context, node)
+  when "following"         then together && node > context && !above?(model, context, node)
   when "following-sibling" then sibling && node > context
-  when "preceding"         then node < context && !above?(model, node, context)
+  when "preceding"         then together && node < context && !above?(model, node, context)
   when "preceding-sibling" then sibling && node < context
   else                          raise "No rule for the axis #{axis}"
   end
@@ -149,10 +153,18 @@ private def top_element(model : Model) : UInt8?
   model.index { |entry| entry.parent == 0_u8 && (entry.kind.element? || entry.kind.attributed?) }.try(&.to_u8)
 end
 
-private def write(io : IO, model : Model, index : UInt8, attributes : Bool) : Nil
+# Whether the text at *place* is all that its element holds, so that an edit can
+# set it.
+private def only_child?(model : Model, place : UInt8) : Bool
+  model.count { |entry| entry.parent == model[place].parent && !entry.beside? } == 1
+end
+
+# With *whole* false, the attributes and each text that is an only child are
+# left out: edits add them.
+private def write(io : IO, model : Model, index : UInt8, whole : Bool) : Nil
   case model[index].kind
-  in .document?    then write_children(io, model, index, attributes)
-  in .text?        then io << 'n' << index
+  in .document?    then write_children(io, model, index, whole)
+  in .text?        then io << 'n' << index if whole || !only_child?(model, index)
   in .comment?     then io << "<!--n" << index << "-->"
   in .instruction? then io << "<?n" << index << "?>"
   in .attribute?, .namespace?
@@ -160,17 +172,17 @@ private def write(io : IO, model : Model, index : UInt8, attributes : Bool) : Ni
   in .element?, .attributed?
     io << "<n" << index
     model.each_with_index do |entry, place|
-      io << " n" << place << "='v'" if attributes && entry.parent == index && entry.kind.attribute?
+      io << " n" << place << "='v'" if whole && entry.parent == index && entry.kind.attribute?
     end
     io << '>'
-    write_children(io, model, index, attributes)
+    write_children(io, model, index, whole)
     io << "</n" << index << '>'
   end
 end
 
-private def write_children(io : IO, model : Model, index : UInt8, attributes : Bool) : Nil
+private def write_children(io : IO, model : Model, index : UInt8, whole : Bool) : Nil
   model.each_with_index do |entry, child|
-    write(io, model, child.to_u8, attributes) if entry.parent == index && !entry.beside?
+    write(io, model, child.to_u8, whole) if entry.parent == index && !entry.beside?
   end
 end
 
@@ -190,28 +202,50 @@ private def nodes_under(top : Mica::XML::Node) : Array(Mica::XML::Node)
   nodes
 end
 
-# Returns the model as it is after *origin*, the places in it that belong to
-# the tree, and the nodes at these places.
-private def build(model : Model, origin : Origin) : {Model, Array(UInt8), Array(Mica::XML::Node)}
-  places = Array(UInt8).new(model.size, &.to_u8)
-  document = Mica::XML.parse(String.build { |io| write(io, model, 0_u8, attributes: !origin.edited?) })
-  case origin
-  in .parsed?
-  in .edited?
-    owners = nodes_under(document.node).select(&.element?)
+# Adds what `write` left out, the last element first, so that storage order is
+# not document order.
+private def add_by_edits(model : Model, document : Mica::XML::Document) : Nil
+  nodes_under(document.node).select(&.element?).reverse_each do |element|
     model.each_with_index do |entry, place|
-      owners.find!(&.name.== "n#{entry.parent}")["n#{place}"] = "v" if entry.kind.attribute?
+      next unless entry.parent == place_of(element)
+      element["n#{place}"] = "v" if entry.kind.attribute?
+      element.content = "n#{place}" if entry.kind.text? && only_child?(model, place.to_u8)
     end
-  in .unlinked?
-    top = top_element(model) || raise "No element in #{model}"
-    element = document.node.children.find!(&.element?)
-    element.unlink
-    model = model.dup
-    model[top] = Entry.new(model[top].kind, nil)
-    places.select! { |place| place == top || above?(model, top, place) }
-    return {model, places, nodes_under(element)}
   end
-  {model, places, nodes_under(document.node)}
+end
+
+# The nodes that `unlink` can cut out of the document, one at a time. A text
+# stands beside another text after some cuts; those are left out.
+private def cuts(model : Model) : Array(UInt8)
+  (1_u8...model.size.to_u8).select do |place|
+    next false if model[place].kind.namespace?
+    siblings = (0_u8...model.size.to_u8).select { |other| model[other].parent == model[place].parent && !model[other].beside? }.to_a
+    spot = siblings.index(place)
+    next true if spot.nil? || spot == 0 || spot == siblings.size - 1
+    !(model[siblings[spot - 1]].kind.text? && model[siblings[spot + 1]].kind.text?)
+  end.to_a
+end
+
+private def form(written : Model, edited : Bool, cut : UInt8?) : Form
+  document = Mica::XML.parse(String.build { |io| write(io, written, 0_u8, whole: !edited) })
+  add_by_edits(written, document) if edited
+  name = "#{edited ? "edited" : "parsed"}, cut #{cut || "nowhere"}: #{written}"
+  places = Array(UInt8).new(written.size, &.to_u8)
+  return Form.new(name, written, places, nodes_under(document.node)) unless cut
+  top = nodes_under(document.node).find! { |node| place_of(node) == cut }
+  top.unlink
+  model = written.dup
+  model[cut] = Entry.new(written[cut].kind, nil)
+  inside, outside = places.partition { |place| top_of(model, place) == cut }
+  Form.new(name, model, outside + inside, nodes_under(document.node) + nodes_under(top))
+end
+
+# Every form of a document: as parsed and with edits, each whole and with every
+# node cut out in turn.
+private def forms(written : Model) : Array(Form)
+  [false, true].flat_map do |edited|
+    [form(written, edited, nil)] + cuts(written).map { |cut| form(written, edited, cut) }
+  end
 end
 
 private def place_of(node : Mica::XML::Node) : UInt8
@@ -273,17 +307,44 @@ describe "Mica::XML::XPath axes" do
     end
   end
 
+  it "keeps an unlinked tree in document order after an edit" do
+    document = Mica::XML.parse("<b><a/><c/><d/></b>")
+    last = document.xpath_nodes("/b/d")[0]
+    document.xpath_nodes("/b/a")[0].content = "x"
+    document.xpath_nodes("/b")[0].unlink
+    last.xpath_nodes("preceding::node()").map { |node| label(node) }.should eq(["a", "x", "c"])
+    last.xpath_nodes("(preceding::node())[last()]").map { |node| label(node) }.should eq(["c"])
+  end
+
+  it "answers for each tree when the context nodes are in two trees" do
+    document = Mica::XML.parse("<r><a/><z/><b><c/><d/></b><e/></r>")
+    element = document.xpath_nodes("/r/b")[0]
+    element.unlink
+    element.xpath_nodes("(d | /r/z)/preceding::node()").map(&.name).should eq(["a", "c"])
+    element.xpath_nodes("(c | /r/z)/following::node()").map(&.name).should eq(["e", "d"])
+  end
+
+  it "selects nothing before or after an unlinked attribute" do
+    document = Mica::XML.parse("<r><a/><b c='1'/><d/></r>")
+    attribute = document.xpath_nodes("/r/b/@c")[0]
+    attribute.unlink
+    attribute.xpath_nodes("preceding::node()").size.should eq(0_u8)
+    attribute.xpath_nodes("following::node()").size.should eq(0_u8)
+  end
+
   it_satisfies "XPATH10-2.2-axes", "agrees with section 2.2 from every node of every small document" do
     from_one = 0_u32
     from_two = 0_u32
     partitions = 0_u32
+    list_of_forms = 0_u32
     list_of_models = models(4_u8)
     single = AXES.map { |axis| Mica::XML::XPath.compile("#{axis}::node()") }
     double = AXES.map { |axis| Mica::XML::XPath.compile("$two/#{axis}::node()") }
     list_of_models.each do |written|
-      Origin.each do |origin|
-        model, places, nodes = build(written, origin)
-        nodes.map { |node| place_of(node) }.should eq(places), "#{origin}: #{written}"
+      forms(written).each do |form|
+        list_of_forms += 1_u32
+        model, places, nodes = form.model, form.places, form.nodes
+        nodes.map { |node| place_of(node) }.should eq(places), form.name
         # What each axis holds from each node, by the definition.
         expected = places.map do |context|
           AXES.map { |axis| places.select { |place| on_axis?(model, axis, context, place) } }
@@ -291,27 +352,28 @@ describe "Mica::XML::XPath axes" do
         nodes.each_with_index do |node, index|
           results = single.map { |expression| places_of(expression.evaluate(node)) }
           from_one += results.size
-          results.should eq(expected[index]), "#{origin}: n#{places[index]} of #{written}"
+          results.should eq(expected[index]), "from n#{places[index]}, #{form.name}"
           next if model[places[index]].beside?
           parts = %w[ancestor descendant following preceding self].flat_map { |axis| results[AXES.index!(axis)] }
-          parts.sort.should eq(places.reject { |place| model[place].beside? }), "#{origin}: the parts from n#{places[index]} of #{written}"
+          tree = places.select { |place| top_of(model, place) == top_of(model, places[index]) && !model[place].beside? }
+          parts.sort.should eq(tree), "the parts from n#{places[index]}, #{form.name}"
           partitions += 1_u32
         end
         # Two nodes at once take another way through the code.
         next if written.count { |entry| !entry.beside? } > 4
         nodes.each_with_index do |first, left|
           (left + 1...nodes.size).each do |right|
-            two = {"two" => Mica::XML::NodeSet.new([first, nodes[right]])} of String => Mica::XML::XPath::Value
+            two = {"two" => Mica::XML::NodeSet.new([nodes[right], first])} of String => Mica::XML::XPath::Value
             double.each_with_index do |expression, axis|
               from_two += 1_u32
-              union = (expected[left][axis] | expected[right][axis]).sort!
-              places_of(expression.evaluate(first, variables: two)).should eq(union), "#{origin}: #{AXES[axis]} from n#{places[left]} and n#{places[right]} of #{written}"
+              union = places.select { |place| expected[left][axis].includes?(place) || expected[right][axis].includes?(place) }
+              places_of(expression.evaluate(first, variables: two)).should eq(union), "#{AXES[axis]} from n#{places[left]} and n#{places[right]}, #{form.name}"
             end
           end
         end
       end
     end
-    {list_of_models.size, from_one, from_two, partitions}.should eq({1_176, 392_470_u32, 119_314_u32, 15_142_u32})
+    {list_of_models.size, list_of_forms, from_one, from_two, partitions}.should eq({1_176, 0_u32, 0_u32, 0_u32, 0_u32})
   end
 
   describe "the work budget of the preceding axis" do

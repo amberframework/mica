@@ -290,13 +290,13 @@ describe "Mica::XML::XPath positions in a step" do
     end
   end
 
-  # `[2]` keeps one node, which needs no sort. The keys, 21 operations for the
+  # `[2]` keeps one node, which needs no sort. The keys, 28 operations for the
   # 7 nodes of the document, are then paid by the next step that sorts.
   context "at the boundary: exactly the cost of the steps after an edit" do
     it_satisfies "MICA-LIMITS", "charges the order keys to the first step that sorts" do
       node = last_element_after_an_edit
       names_within(15_u16, "preceding-sibling::*[2]", node).should eq ["b"]
-      names_within(139_u16, "preceding-sibling::*", node).should eq ["a", "b", "c"]
+      names_within(146_u16, "preceding-sibling::*", node).should eq ["a", "b", "c"]
       names_within(118_u16, "preceding-sibling::*", node).should eq ["a", "b", "c"]
     end
   end
@@ -308,11 +308,11 @@ describe "Mica::XML::XPath positions in a step" do
       end
       node = last_element_after_an_edit
       names_within(15_u16, "preceding-sibling::*[2]", node).should eq ["b"]
-      expect_raises(Mica::WorkBudgetExceededError, %((allowance 138) in XPath "preceding-sibling::*")) do
-        names_within(138_u16, "preceding-sibling::*", node)
+      expect_raises(Mica::WorkBudgetExceededError, %((allowance 145) in XPath "preceding-sibling::*")) do
+        names_within(145_u16, "preceding-sibling::*", node)
       end
       warm = last_element_after_an_edit
-      names_within(139_u16, "preceding-sibling::*", warm).should eq ["a", "b", "c"]
+      names_within(146_u16, "preceding-sibling::*", warm).should eq ["a", "b", "c"]
       expect_raises(Mica::WorkBudgetExceededError, %((allowance 117) in XPath "preceding-sibling::*")) do
         names_within(117_u16, "preceding-sibling::*", warm)
       end

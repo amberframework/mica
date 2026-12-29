@@ -598,21 +598,71 @@ module Mica::XML::XPath
         end
       when .following?
         # following(c) holds every node after c's subtree, so the union is
-        # following(c) for the context whose subtree ends first. Attributes
-        # of one element share their following start: it is found once.
-        best = earliest_following_context(contexts)
-        each_axis_node(best, axis) { |node| yield node } if best
+        # following(c) for the context whose subtree ends first, in each tree.
+        # Attributes of one element share their following start: it is found
+        # once.
+        each_tree_of(contexts) do |tree_contexts|
+          best = earliest_following_context(tree_contexts)
+          each_axis_node(best, axis) { |node| yield node } if best
+        end
       when .preceding?
         # preceding(x) is contained in preceding(y) whenever y comes after
-        # x, so the union is preceding(last context).
-        best = contexts.max_by? { |context| order_of(attribute_like?(context) ? parent_of(context) : context) }
-        each_axis_node(best, axis) { |node| yield node } if best
+        # x in the same tree, so the union is preceding(last context) of each
+        # tree.
+        each_tree_of(contexts) do |tree_contexts|
+          best = tree_contexts.max_by { |context| order_of(element_or_self(context)) }
+          each_axis_node(best, axis) { |node| yield node }
+        end
       end
     end
 
-    # Building the order keys fills one per arena slot, visits each node and
-    # attribute, and climbs each parent link at most once.
-    private ORDER_KEY_PASSES = 3_i64
+    # Yields the contexts of each tree together. An unlinked node and the nodes
+    # under it are a tree of their own, and no axis leaves the tree of its
+    # context.
+    # collar: none, an internal class: spec/xml/xpath_axes_spec.cr tests what calls it
+    private def each_tree_of(contexts : Array(Int32), & : Array(Int32) ->) : Nil
+      return if contexts.empty?
+      # Every edit that unlinks a node ends the index order.
+      if @document.index_order?
+        yield contexts
+        return
+      end
+      tops = {} of Int32 => Int32
+      contexts.group_by { |context| top_of(context, tops) }.each_value { |tree_contexts| yield tree_contexts }
+    end
+
+    # Returns the top of the tree that *node* is in. *tops* keeps the answer for
+    # each node on the way, so a parent link is climbed once for all contexts.
+    # collar: none, an internal class: spec/xml/xpath_axes_spec.cr tests what calls it
+    private def top_of(node : Int32, tops : Hash(Int32, Int32)) : Int32
+      climbed = [] of Int32
+      current = element_or_self(node)
+      charge(1)
+      until tops.has_key?(current)
+        climbed << current
+        parent = @document.data(current).parent
+        break if parent < 0
+        charge(1)
+        current = parent
+      end
+      top = tops[current]? || current
+      climbed.each { |below| tops[below] = top }
+      top
+    end
+
+    # Returns the element of an attribute or namespace node, and any other node
+    # itself. An attribute that was unlinked has no element.
+    # collar: none, an internal class: spec/xml/xpath_axes_spec.cr tests what calls it
+    private def element_or_self(node : Int32) : Int32
+      return node unless attribute_like?(node)
+      element = parent_of(node)
+      element >= 0 ? element : node
+    end
+
+    # Building the order keys fills one per arena slot, looks at each slot for
+    # the top of a tree, visits each node and attribute, and climbs each parent
+    # link at most once.
+    private ORDER_KEY_PASSES = 4_i64
 
     private def order_of(node : Int32) : Int32
       charge(ORDER_KEY_PASSES * @document.node_count) unless @document.order_keys_ready?
@@ -628,7 +678,7 @@ module Mica::XML::XPath
       best_order = Int32::MAX
       contexts.each do |context|
         charge(1)
-        next if attribute_like?(context) && !owners.add?(parent_of(context))
+        next if attribute_like?(context) && !owners.add?(element_or_self(context))
         start = following_start(context)
         order = start < 0 ? Int32::MAX : order_of(start)
         if best.nil? || order < best_order
@@ -646,10 +696,9 @@ module Mica::XML::XPath
       if attribute_like?(node)
         # An attribute's following axis starts at its element's first
         # child, or else where the element's own following axis starts.
-        owner = parent_of(node)
-        first = @document.data(owner).first_child
+        node = element_or_self(node)
+        first = @document.data(node).first_child
         return first if first >= 0
-        node = owner
       end
       walker = node
       while walker >= 0
@@ -767,7 +816,7 @@ module Mica::XML::XPath
     # Returns the preceding nodes in document order.
     # collar: none, an internal class: spec/xml/xpath_axes_spec.cr tests what calls it
     private def each_preceding(node : Int32) : Array(Int32)
-      target = attribute_like?(node) ? parent_of(node) : node
+      target = element_or_self(node)
       ancestors = Set(Int32).new
       parent = @document.data(target).parent
       top = target
