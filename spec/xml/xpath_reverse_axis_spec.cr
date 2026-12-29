@@ -194,6 +194,22 @@ private COSTS = [
   Cost.new("/*/*//*[false()]", TWO_PARENTS, 30_u16, [] of String),
 ]
 
+# The last element of a document that was edited after it was parsed. Its nodes
+# are no longer stored in document order, so the first sort of more than one
+# node builds the order keys, and the document keeps them.
+private def last_element_after_an_edit : Mica::XML::Node
+  document = Mica::XML.parse("<r><a/><b/><c/><f/></r>")
+  last = document.xpath_nodes("/r/f")[0]
+  document.xpath_nodes("/r/a")[0].content = "x"
+  last
+end
+
+# The names that *path* selects from *node* within *operations*.
+private def names_within(operations : UInt16, path : String, node : Mica::XML::Node) : Array(String)
+  budget = Mica::Core::WorkBudget.new(operations_per_unit: 0, base_operations: operations)
+  node.xpath_nodes(path, budget: budget).map(&.name).to_a
+end
+
 describe "Mica::XML::XPath positions in a step" do
   # The answers are those of the sentences in XPath 1.0 section 2:
   # "preceding-sibling::chapter[position()=1] selects the previous chapter
@@ -276,6 +292,35 @@ describe "Mica::XML::XPath positions in a step" do
     it_satisfies "MICA-LIMITS", "evaluates the expression" do
       COSTS.each do |cost|
         cost.evaluate(cost.operations).map(&.name).to_a.should eq(cost.names), cost.path
+      end
+    end
+  end
+
+  # `[2]` keeps one node, which needs no sort. The keys, 21 operations for the
+  # 7 nodes of the document, are then paid by the next step that sorts.
+  context "at the boundary: exactly the cost of the steps after an edit" do
+    it_satisfies "MICA-LIMITS", "charges the order keys to the first step that sorts" do
+      node = last_element_after_an_edit
+      names_within(15_u16, "preceding-sibling::*[2]", node).should eq ["b"]
+      names_within(139_u16, "preceding-sibling::*", node).should eq ["a", "b", "c"]
+      names_within(118_u16, "preceding-sibling::*", node).should eq ["a", "b", "c"]
+    end
+  end
+
+  context "just past the boundary: one operation less for the steps after an edit" do
+    it_satisfies "MICA-LIMITS", "stops the step that builds the order keys, and the one that finds them" do
+      node = last_element_after_an_edit
+      expect_raises(Mica::WorkBudgetExceededError, %((allowance 14) in XPath "preceding-sibling::*[2]")) do
+        names_within(14_u16, "preceding-sibling::*[2]", node)
+      end
+      expect_raises(Mica::WorkBudgetExceededError, %((allowance 138) in XPath "preceding-sibling::*")) do
+        names_within(138_u16, "preceding-sibling::*", node)
+      end
+      names_within(139_u16, "preceding-sibling::*", last_element_after_an_edit).should eq ["a", "b", "c"]
+      warm = last_element_after_an_edit
+      names_within(139_u16, "preceding-sibling::*", warm).should eq ["a", "b", "c"]
+      expect_raises(Mica::WorkBudgetExceededError, %((allowance 117) in XPath "preceding-sibling::*")) do
+        names_within(117_u16, "preceding-sibling::*", warm)
       end
     end
   end

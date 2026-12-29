@@ -355,9 +355,9 @@ module Mica::XML::XPath
       order.sort_after_predicates? ? sort_unique(result) : result
     end
 
-    # Evaluates *predicate* for each node. *nodes* are in axis order when the
-    # step's predicates read the proximity position, and otherwise in document
-    # order, also for a parenthesized expression.
+    # Evaluates *predicate* for each node. *nodes* are in axis order when a
+    # predicate of the step may depend on the proximity position, and otherwise
+    # in document order, also for a parenthesized expression.
     private def apply_predicate(nodes : Array(Int32), predicate : Expr) : Array(Int32)
       size = nodes.size
       # One evaluation per node, also when the predicate is constant.
