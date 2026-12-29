@@ -37,6 +37,15 @@ private COSTS = [
   {"/node()[3]/preceding::node()", 224_u8, 5_u8},
 ]
 
+# From a context node in an unlinked tree: that node and a node of the document.
+private FROM_TWO_TREES = "(. | /node()/node())/preceding::node()"
+
+private def last_node_of_unlinked_tree : Mica::XML::Node
+  element = Mica::XML.parse("<r><a/><b><c/><d/></b></r>").xpath_nodes("/r/b")[0]
+  element.unlink
+  element.xpath_nodes("d")[0]
+end
+
 private def limit(operations : UInt8) : Mica::Core::WorkBudget
   Mica::Core::WorkBudget.new(operations_per_unit: 0, base_operations: operations)
 end
@@ -388,6 +397,16 @@ describe "Mica::XML::XPath axes" do
           expression.evaluate(node, budget: limit(cost)).as(Mica::XML::NodeSet).size.should eq(count), path
         end
       end
+
+      # The contexts are d, in the unlinked tree, and a, in the document. The
+      # first evaluation also reads the order of the 6 nodes, 24 operations.
+      it_satisfies "MICA-LIMITS", "climbs from each context node to the top of its tree" do
+        expression = Mica::XML::XPath.compile(FROM_TWO_TREES)
+        node = last_node_of_unlinked_tree
+        [127_u8, 103_u8].each do |cost|
+          expression.evaluate(node, budget: limit(cost)).as(Mica::XML::NodeSet).map(&.name).should eq(["c"])
+        end
+      end
     end
 
     context "just past the boundary: a limit one operation below the cost" do
@@ -399,6 +418,13 @@ describe "Mica::XML::XPath axes" do
           end
           error.allowance.should eq(cost - 1), path
         end
+      end
+
+      it_satisfies "MICA-LIMITS", "stops the climb in a second tree" do
+        error = expect_raises(Mica::WorkBudgetExceededError, %((allowance 126) in XPath "#{FROM_TWO_TREES}")) do
+          Mica::XML::XPath.compile(FROM_TWO_TREES).evaluate(last_node_of_unlinked_tree, budget: limit(126_u8))
+        end
+        error.allowance.should eq(126_u8)
       end
     end
   end
