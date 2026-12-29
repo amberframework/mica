@@ -339,21 +339,20 @@ module Mica::XML::XPath
         end
         result = sort_unique(result) if order.sort_before_predicates?
         predicates.each { |predicate| result = apply_predicate(result, predicate) }
-        result = sort_unique(result) if order.sort_after_predicates?
-        return result
+      else
+        result = [] of Int32
+        candidates = [] of Int32
+        contexts.each do |context|
+          candidates.clear
+          each_axis_node(context, axis) { |candidate| candidates << candidate if matches?(candidate, axis, matcher) }
+          selected = candidates
+          predicates.each { |predicate| selected = apply_predicate(selected, predicate) }
+          # Copying the selected nodes into the result: charged first.
+          charge(selected.size)
+          result.concat(selected)
+        end
       end
-      result = [] of Int32
-      candidates = [] of Int32
-      contexts.each do |context|
-        candidates.clear
-        each_axis_node(context, axis) { |candidate| candidates << candidate if matches?(candidate, axis, matcher) }
-        selected = candidates
-        predicates.each { |predicate| selected = apply_predicate(selected, predicate) }
-        # Copying the selected nodes into the result: charged first.
-        charge(selected.size)
-        result.concat(selected)
-      end
-      sort_unique(result)
+      order.sort_after_predicates? ? sort_unique(result) : result
     end
 
     # Evaluates *predicate* for each node. *nodes* are in axis order when the

@@ -26,14 +26,15 @@ module Mica::XML::XPath
   enum StepOrder
     # One context and a forward axis: the nodes are in order already.
     AsVisited
-    # The predicates read no position: they check the nodes in document order.
+    # No predicate can depend on a position: they check the nodes in document order.
     SortBeforePredicates
-    # The predicates count along the axis, from each context by itself.
+    # A predicate may depend on a position, as `[$k]` does when `$k` is a
+    # number: they count along the axis, from each context by itself.
     SortAfterPredicates
 
     # Returns the order of work for a step along *axis* from one context node
     # or, with *several_contexts*, from more. *position_free* says that no
-    # predicate of the step reads the proximity position.
+    # predicate of the step can depend on the proximity position.
     # collar: none, an internal type: spec/xml/xpath_reverse_axis_spec.cr walks every case
     def self.for(axis : Axis, several_contexts : Bool, position_free : Bool) : StepOrder
       return AsVisited unless several_contexts || axis.reverse?

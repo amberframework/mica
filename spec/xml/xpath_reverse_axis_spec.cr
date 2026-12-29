@@ -156,10 +156,20 @@ private def keys(path : String) : Array(String)
   siblings.xpath_nodes("#{path}/@k").map(&.content).to_a
 end
 
-# An expression, its document, its exact cost in operations and the number of
-# nodes it selects. The steps use `*`: finding a name costs more in a process
+# An expression, its document, its exact cost in operations, the names of the
+# nodes it selects in document order, and the value of `$k`. The steps use `*`: finding a name costs more in a process
 # whose hash seed makes names collide.
-private record Cost, path : String, document : String, operations : UInt16, nodes : UInt8
+private record Cost, path : String, document : String, operations : UInt16, names : Array(String), k : Bool | Float64 | Nil = nil do
+  def evaluate(operations : UInt16) : Mica::XML::NodeSet
+    variables = {} of String => Mica::XML::XPath::Value
+    if value = k
+      variables["k"] = value
+    end
+    budget = Mica::Core::WorkBudget.new(operations_per_unit: 0, base_operations: operations)
+    root = Mica::XML.parse(document).node
+    Mica::XML::XPath.compile(path).evaluate(root, variables: variables, budget: budget).as(Mica::XML::NodeSet)
+  end
+end
 
 private MANY_CHILDREN  = "<r>#{"<e/>" * 100}<f/></r>"
 private THREE_IN_A_ROW = "<r><a/><b/><f/></r>"
@@ -167,20 +177,22 @@ private TWO_PARENTS    = "<r><a><x/></a><b><x/></b></r>"
 
 private COSTS = [
   # One forward step: the nodes are not sorted.
-  Cost.new("/*/*", MANY_CHILDREN, 209_u16, 101_u8),
+  Cost.new("/*/*", MANY_CHILDREN, 209_u16, ["e"] * 100 + ["f"]),
   # The predicate reads the position: only the node it keeps is sorted.
-  Cost.new("/*/*[last()]/preceding-sibling::*[1]", MANY_CHILDREN, 615_u16, 1_u8),
+  Cost.new("/*/*[last()]/preceding-sibling::*[1]", MANY_CHILDREN, 615_u16, ["e"]),
   # The predicate reads no position: sorted first, so the namespace nodes that
   # it meets add nothing to the sort.
-  Cost.new("/*/*[last()]/preceding-sibling::*[namespace::*]", THREE_IN_A_ROW, 112_u16, 2_u8),
+  Cost.new("/*/*[last()]/preceding-sibling::*[namespace::*]", THREE_IN_A_ROW, 112_u16, ["a", "b"]),
+  # The first predicate may depend on the position: the nodes are sorted at the
+  # end, among the namespace nodes that the second one met.
+  Cost.new("/*/*[last()]/preceding-sibling::*[position() > 0][namespace::*]", THREE_IN_A_ROW, 123_u16, ["a", "b"]),
+  # Only its value says whether a variable is a position.
+  Cost.new("/*/*[last()]/preceding-sibling::*[$k][namespace::*]", THREE_IN_A_ROW, 123_u16, ["a", "b"], k: true),
+  Cost.new("/*/*[last()]/preceding-sibling::*[$k][namespace::*]", THREE_IN_A_ROW, 40_u16, ["b"], k: 1.0),
   # A forward step from two nodes, and the same one joined with `//`.
-  Cost.new("/*/*/*[false()]", TWO_PARENTS, 21_u16, 0_u8),
-  Cost.new("/*/*//*[false()]", TWO_PARENTS, 30_u16, 0_u8),
+  Cost.new("/*/*/*[false()]", TWO_PARENTS, 21_u16, [] of String),
+  Cost.new("/*/*//*[false()]", TWO_PARENTS, 30_u16, [] of String),
 ]
-
-private def limit(operations : UInt16) : Mica::Core::WorkBudget
-  Mica::Core::WorkBudget.new(operations_per_unit: 0, base_operations: operations)
-end
 
 describe "Mica::XML::XPath positions in a step" do
   # The answers are those of the sentences in XPath 1.0 section 2:
@@ -240,7 +252,7 @@ describe "Mica::XML::XPath positions in a step" do
 
   # The rule in plain words: a position on a reverse axis is counted from the
   # nearest node, so such a step is sorted after its predicates; predicates
-  # without a position see the nodes in document order; and what is in order
+  # that cannot depend on a position see the nodes in document order; and what is in order
   # already is not sorted.
   it_satisfies "XPATH10-2.4-predicates", "decides for every axis when a step is sorted" do
     checked = 0_u8
@@ -263,9 +275,7 @@ describe "Mica::XML::XPath positions in a step" do
   context "at the boundary: a work budget of exactly the cost" do
     it_satisfies "MICA-LIMITS", "evaluates the expression" do
       COSTS.each do |cost|
-        document = Mica::XML.parse(cost.document)
-        nodes = Mica::XML::XPath.compile(cost.path).evaluate(document.node, budget: limit(cost.operations)).as(Mica::XML::NodeSet)
-        nodes.size.should eq(cost.nodes), cost.path
+        cost.evaluate(cost.operations).map(&.name).to_a.should eq(cost.names), cost.path
       end
     end
   end
@@ -274,9 +284,8 @@ describe "Mica::XML::XPath positions in a step" do
     it_satisfies "MICA-LIMITS", "stops the evaluation" do
       COSTS.each do |cost|
         allowance = cost.operations - 1_u16
-        document = Mica::XML.parse(cost.document)
         expect_raises(Mica::WorkBudgetExceededError, %((allowance #{allowance}) in XPath "#{cost.path}")) do
-          Mica::XML::XPath.compile(cost.path).evaluate(document.node, budget: limit(allowance))
+          cost.evaluate(allowance)
         end
       end
     end
