@@ -1149,12 +1149,14 @@ module Mica::XML
     # Returns a key that sorts nodes in document order. An unlinked node and
     # the nodes under it are a tree of their own: such trees come after the
     # document, each in its own document order.
+    # collar: none, internal: spec/xml/xpath_axes_spec.cr tests the order through XPath
     def order_key(index : Int32) : Int32
       return index unless @order_dirty
       keys = @order_keys || compute_order_keys
       keys[index]
     end
 
+    # collar: none, internal: spec/xml/xpath_axes_spec.cr tests the order through XPath
     private def compute_order_keys : Array(Int32)
       keys = Array(Int32).new(@size, -1)
       counter = 0
