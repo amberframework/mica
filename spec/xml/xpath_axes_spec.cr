@@ -87,8 +87,19 @@ private alias Model = Array(Entry)
 
 # One document in one of its forms: the model, its places in the order in which
 # Mica sorts them (the document first, then the tree that was cut out of it),
-# and the nodes at these places.
-private record Form, name : String, model : Model, places : Array(UInt8), nodes : Array(Mica::XML::Node)
+# and the nodes at these places. A cut between two texts makes them one text in
+# XPath: its place is the first one's, and `held` is the second one's node.
+private record Form, name : String, model : Model, places : Array(UInt8), nodes : Array(Mica::XML::Node),
+  held : Mica::XML::Node? = nil, held_place : UInt8 = 0_u8 do
+  # Each node to start from, with its place in the model.
+  def contexts : Array({UInt8, Mica::XML::Node})
+    contexts = places.zip(nodes)
+    if second_text = held
+      contexts << {held_place, second_text}
+    end
+    contexts
+  end
+end
 
 private ADDED_KINDS = [Kind::Element, Kind::Attributed, Kind::Text, Kind::Comment, Kind::Instruction]
 
@@ -234,16 +245,19 @@ private def add_by_edits(model : Model, document : Mica::XML::Document) : Nil
   end
 end
 
-# The nodes that `unlink` can cut out of the document, one at a time. A text
-# stands beside another text after some cuts; those are left out.
+# The nodes that `unlink` can cut out of the document, one at a time.
 private def cuts(model : Model) : Array(UInt8)
-  (1_u8...model.size.to_u8).select do |place|
-    next false if model[place].kind.namespace?
-    siblings = (0_u8...model.size.to_u8).select { |other| model[other].parent == model[place].parent && !model[other].beside? }.to_a
-    spot = siblings.index(place)
-    next true if spot.nil? || spot == 0 || spot == siblings.size - 1
-    !(model[siblings[spot - 1]].kind.text? && model[siblings[spot + 1]].kind.text?)
-  end.to_a
+  (1_u8...model.size.to_u8).reject { |place| model[place].kind.namespace? }.to_a
+end
+
+# The two texts that the cut at *place* joins, the first one first.
+private def joined_texts(model : Model, place : UInt8) : {UInt8, UInt8}?
+  return if model[place].beside?
+  siblings = (0_u8...model.size.to_u8).select { |other| model[other].parent == model[place].parent && !model[other].beside? }.to_a
+  spot = siblings.index!(place)
+  return if spot == 0 || spot == siblings.size - 1
+  before, after = siblings[spot - 1], siblings[spot + 1]
+  {before, after} if model[before].kind.text? && model[after].kind.text?
 end
 
 private def form(written : Model, edited : Bool, cut : UInt8?) : Form
@@ -257,7 +271,14 @@ private def form(written : Model, edited : Bool, cut : UInt8?) : Form
   model = written.dup
   model[cut] = Entry.new(written[cut].kind, nil)
   inside, outside = places.partition { |place| top_of(model, place) == cut }
-  Form.new(name, model, outside + inside, nodes_under(document.node) + nodes_under(top))
+  places = outside + inside
+  nodes = nodes_under(document.node) + nodes_under(top)
+  joined = joined_texts(written, cut)
+  return Form.new(name, model, places, nodes) unless joined
+  first, second = joined
+  spot = places.index!(second)
+  places.delete_at(spot)
+  Form.new(name, model, places, nodes, nodes.delete_at(spot), first)
 end
 
 # Every form of a document: as parsed and with edits, each whole and with every
@@ -274,7 +295,8 @@ private def place_of(node : Mica::XML::Node) : UInt8
     element = node.parent || raise "A namespace node without an element"
     return place_of(element) + 1_u8
   end
-  label(node).lchop('n').to_u8
+  # XPath gives two joined texts as one, "n3n5": its place is the first one's.
+  label(node).split('n')[1].to_u8
 end
 
 private def places_of(nodes : Mica::XML::XPath::Value) : Array(UInt8)
@@ -344,6 +366,19 @@ describe "Mica::XML::XPath axes" do
     element.xpath_nodes("(c | /r/z)/following::node()").map(&.name).should eq(["e", "d"])
   end
 
+  it "counts two texts that an edit joined as one in a saved node set" do
+    ["b", "<![CDATA[b]]>"].each do |second_text|
+      document = Mica::XML.parse("<b>a<x/>#{second_text}<z/></b>")
+      root = document.xpath_nodes("/b")[0]
+      saved = document.xpath("/b/text()[2] | /b/z")
+      variables = {"saved" => saved} of String => Mica::XML::XPath::Value
+      ["/b/x", "/b/z", "/b"].each { |path| document.xpath_nodes(path)[0].unlink }
+      root.xpath("count($saved/preceding::text())", variables: variables).should eq(0.0), second_text
+      root.xpath_nodes("$saved/self::text()", variables: variables).map(&.content).should eq(root.xpath_nodes("text()").map(&.content)), second_text
+      root.xpath("string($saved[1])", variables: variables).should eq("ab"), second_text
+    end
+  end
+
   it "selects nothing before or after an unlinked attribute" do
     document = Mica::XML.parse("<r><a/><b c='1'/><d/></r>")
     attribute = document.xpath_nodes("/r/b/@c")[0]
@@ -366,34 +401,35 @@ describe "Mica::XML::XPath axes" do
         model, places, nodes = form.model, form.places, form.nodes
         nodes.map { |node| place_of(node) }.should eq(places), form.name
         # What each axis holds from each node, by the definition.
-        expected = places.map do |context|
+        contexts = form.contexts
+        expected = contexts.map do |context, _|
           AXES.map { |axis| places.select { |place| on_axis?(model, axis, context, place) } }
         end
-        nodes.each_with_index do |node, index|
+        contexts.each_with_index do |(context, node), index|
           results = single.map { |expression| places_of(expression.evaluate(node)) }
           from_one += results.size
-          results.should eq(expected[index]), "from n#{places[index]}, #{form.name}"
-          next if model[places[index]].beside?
+          results.should eq(expected[index]), "from n#{context}, #{form.name}"
+          next if model[context].beside?
           parts = %w[ancestor descendant following preceding self].flat_map { |axis| results[AXES.index!(axis)] }
-          tree = places.select { |place| top_of(model, place) == top_of(model, places[index]) && !model[place].beside? }
-          parts.sort.should eq(tree), "the parts from n#{places[index]}, #{form.name}"
+          tree = places.select { |place| top_of(model, place) == top_of(model, context) && !model[place].beside? }
+          parts.sort.should eq(tree), "the parts from n#{context}, #{form.name}"
           partitions += 1_u32
         end
         # Two nodes at once take another way through the code.
-        next if written.count { |entry| !entry.beside? } > 4
-        nodes.each_with_index do |first, left|
-          (left + 1...nodes.size).each do |right|
-            two = {"two" => Mica::XML::NodeSet.new([nodes[right], first])} of String => Mica::XML::XPath::Value
+        next if form.held.nil? && written.count { |entry| !entry.beside? } > 4
+        contexts.each_with_index do |(_, first), left|
+          (left + 1...contexts.size).each do |right|
+            two = {"two" => Mica::XML::NodeSet.new([contexts[right][1], first])} of String => Mica::XML::XPath::Value
             double.each_with_index do |expression, axis|
               from_two += 1_u32
               union = places.select { |place| expected[left][axis].includes?(place) || expected[right][axis].includes?(place) }
-              places_of(expression.evaluate(first, variables: two)).should eq(union), "#{AXES[axis]} from n#{places[left]} and n#{places[right]}, #{form.name}"
+              places_of(expression.evaluate(first, variables: two)).should eq(union), "#{AXES[axis]} from n#{contexts[left][0]} and n#{contexts[right][0]}, #{form.name}"
             end
           end
         end
       end
     end
-    {list_of_models.size, list_of_forms, from_one, from_two, partitions}.should eq({1_176, 16_412_u32, 2_073_032_u32, 571_818_u32, 80_232_u32})
+    {list_of_models.size, list_of_forms, from_one, from_two, partitions}.should eq({1_176, 16_428_u32, 2_074_696_u32, 577_902_u32, 80_312_u32})
   end
 
   describe "the work budget of the preceding axis" do

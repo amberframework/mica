@@ -187,7 +187,8 @@ module Mica::XML::XPath
           unless node.document.same?(@document)
             raise XPathError.new("Variable $#{XPath.excerpt(name)} holds nodes from another document")
           end
-          number_of(node)
+          # An edit since the set was made can have joined this text to the one before it.
+          text_run_start(number_of(node))
         end
         sort_unique(nodes)
       else
