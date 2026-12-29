@@ -763,22 +763,27 @@ module Mica::XML::XPath
     end
 
     # Returns the preceding nodes in document order.
-    # collar: none, an internal class: spec/xml/xpath_namespace_axis_spec.cr tests what calls it
+    # collar: none, an internal class: spec/xml/xpath_axes_spec.cr tests what calls it
     private def each_preceding(node : Int32) : Array(Int32)
       target = attribute_like?(node) ? parent_of(node) : node
       ancestors = Set(Int32).new
       parent = @document.data(target).parent
+      top = target
       while parent >= 0
         charge(1)
         ancestors << parent
+        top = parent
         parent = @document.data(parent).parent
       end
       result = [] of Int32
-      current = @document.following_in_order(0, 0) { charge(1) }
+      # The walk starts below the top of the tree (the document node, or the
+      # node that was unlinked), so it never meets the top itself.
+      return result if target == top
+      current = @document.following_in_order(top, top) { charge(1) }
       while current >= 0 && current != target
         charge(1)
         result << current unless ancestors.includes?(current)
-        current = @document.following_in_order(current, 0) { charge(1) }
+        current = @document.following_in_order(current, top) { charge(1) }
       end
       result
     end

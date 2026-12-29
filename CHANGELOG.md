@@ -11,6 +11,10 @@ stay as it is, pass `duplicate_keys: Mica::YAML::DuplicateKeys::LastWins`.
 Two `<<` entries in one mapping become one: `<<: [*a, *b]`. The libyaml
 dialect still keeps the last value.
 
+The XPath axis `preceding` is empty from the document node. Before,
+`/preceding::node()` selected every node. From a node inside an unlinked
+element, the axis now stays inside that element.
+
 XPath has the last two functions of the XPath 1.0 core library. `id()`
 selects elements by the attribute that the document's own DTD declares
 with type `ID`, and `lang()` tests the nearest `xml:lang`. Before, both
