@@ -5,6 +5,11 @@ module Mica::XML
   # section, comment, processing instruction, DOCTYPE, entity reference or
   # the document itself.
   #
+  # The XPath `namespace` axis returns namespace nodes: one per namespace in
+  # scope on an element. `name` is the prefix (empty for the default
+  # namespace), `content` is the URI and `parent` is the element. They are
+  # read only; `[]=` on the element adds a declaration.
+  #
   # `Node` is a struct holding its document and an index, so it is cheap to
   # pass around and two `Node` values for the same node compare equal. The
   # API mirrors stdlib `XML::Node`.
@@ -16,21 +21,29 @@ module Mica::XML
     getter index : Int32
 
     # :nodoc:
-    def initialize(@document : Document, @index : Int32)
+    #
+    # The element whose namespace node this is, or -1 for every other node.
+    # The index of a namespace node is the one of its declaration, or
+    # `Document::XML_DECLARATION`.
+    getter owner : Int32
+
+    # :nodoc:
+    def initialize(@document : Document, @index : Int32, @owner : Int32 = -1)
     end
 
     def ==(other : Node) : Bool
-      @document.same?(other.document) && @index == other.index
+      @document.same?(other.document) && @index == other.index && @owner == other.owner
     end
 
     def hash(hasher)
       hasher = @document.object_id.hash(hasher)
-      @index.hash(hasher)
+      hasher = @index.hash(hasher)
+      @owner.hash(hasher)
     end
 
     # Returns the node's type.
     def type : Type
-      @document.kind(@index)
+      xpath_namespace? ? Type::NAMESPACE_DECL : @document.kind(@index)
     end
 
     def element? : Bool
@@ -84,8 +97,17 @@ module Mica::XML
       @document.version == "1.1"
     end
 
+    # True for a node of the XPath `namespace` axis.
+    private def xpath_namespace? : Bool
+      @owner >= 0
+    end
+
     private def record : Document::NodeData
-      @document.data(@index)
+      return @document.data(@index) unless xpath_namespace?
+      # A namespace node has a parent, and neither children nor siblings.
+      record = Document::NodeData.new(Type::NAMESPACE_DECL)
+      record.parent = @owner
+      record
     end
 
     private def names : NameTable
@@ -94,9 +116,10 @@ module Mica::XML
 
     # Returns the node's name: the local name for elements and attributes
     # (as in stdlib), the target for PIs, the name for entity references and
-    # the DOCTYPE; `"text"`, `"#cdata-section"`, `"comment"` or
-    # `"document"` otherwise.
+    # the DOCTYPE, the prefix for namespace nodes; `"text"`,
+    # `"#cdata-section"`, `"comment"` or `"document"` otherwise.
     def name : String
+      return names[@document.bound_prefix_id(@index)] if xpath_namespace?
       case type
       when .element_node?, .attribute_node?, .namespace_decl?
         names[@document.split_local_id(record.name_id)]
@@ -118,6 +141,7 @@ module Mica::XML
     # Returns the qualified name (`prefix:local`) of an element or
     # attribute; the same as `name` for other nodes.
     def qualified_name : String
+      return name if xpath_namespace?
       case type
       when .element_node?, .attribute_node?, .namespace_decl?
         names[record.name_id]
@@ -218,6 +242,7 @@ module Mica::XML
     # and CDATA nodes for elements and the document; the value for other
     # nodes.
     def content : String
+      return String.new(@document.bound_uri_bytes(@index)) if xpath_namespace?
       case type
       when .element_node?, .document_node?
         String.build { |io| each_text_in_subtree { |bytes| io.write(bytes) } }
@@ -552,7 +577,8 @@ module Mica::XML
       nil
     end
 
-    # Returns the parent node (the owning element for attributes), or nil
+    # Returns the parent node (the owning element for attributes and
+    # namespace nodes), or nil
     # for the document and for unlinked nodes.
     def parent : Node?
       parent = record.parent
@@ -649,9 +675,11 @@ module Mica::XML
     # stays usable on its own.
     #
     # Raises `Mica::Error` when this node is a namespace declaration that a
-    # name in its element's subtree still resolves through.
+    # name in its element's subtree still resolves through, or an XPath
+    # namespace node.
     def unlink : Nil
       @document.editing(0_i64) do
+        raise Error.new("Cannot unlink a #{type} node") if xpath_namespace?
         check_declaration_unused if @document.kind(@index).namespace_decl?
         @document.unlink(@index)
       end
@@ -696,11 +724,11 @@ module Mica::XML
 
     def inspect(io : IO) : Nil
       io << "#<Mica::XML::Node " << type
-      if element? || attribute? || processing_instruction?
+      if element? || attribute? || processing_instruction? || xpath_namespace?
         io << " name="
         qualified_name.inspect(io)
       end
-      if text? || cdata? || comment? || attribute?
+      if text? || cdata? || comment? || attribute? || xpath_namespace?
         io << " content="
         content.inspect(io)
       end

@@ -16,6 +16,11 @@ selects elements by the attribute that the document's own DTD declares
 with type `ID`, and `lang()` tests the nearest `xml:lang`. Before, both
 raised `Mica::XML::XPathError`.
 
+XPath has its thirteenth axis, `namespace`: one node per namespace in scope
+on an element, the prefix `xml` included. The nodes work in every
+expression, as context nodes and as variables, and refuse edits with
+`Mica::Error`. Before, `namespace::` raised `Mica::XML::XPathError`.
+
 ## 0.10.6 (2026-12-19)
 
 HTTP/2 can send a `content-length` through 18446744073709551615
