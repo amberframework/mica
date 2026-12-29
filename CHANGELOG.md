@@ -29,9 +29,9 @@ now: `[1]` returned the farthest node and `[last()]` the nearest.
 
 **Upgrade note.** Look at each step on these axes that starts from one node
 and has a position in its predicate, such as `[1]`, `[2]`, `[last()]` or
-`[position() < 3]`. To count in document order as before, put the path up to it in
-parentheses: `(/r/f/preceding-sibling::e)[1]`. Steps from several nodes
-already counted from the nearest one and need no change.
+`[position() < 3]`. To count in document order as before, put the path up
+to it in parentheses: `(/r/f/preceding-sibling::e)[1]`. Steps from several
+nodes already counted from the nearest one and need no change.
 
 The work budget: after an edit, the first step that needs the order of the
 nodes pays for finding it. A step such as `preceding-sibling::*[2]` no longer
