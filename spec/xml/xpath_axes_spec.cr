@@ -35,6 +35,8 @@ private COSTS = [
   # The document node has nothing before it, so no node is read.
   {"/preceding::node()", 6_u8, 0_u8},
   {"/node()[3]/preceding::node()", 224_u8, 5_u8},
+  # Three context nodes in the document: they are never sorted by tree.
+  {"/node()/preceding::node()", 219_u8, 5_u8},
 ]
 
 # From a context node in an unlinked tree: that node and a node of the document.
@@ -44,6 +46,15 @@ private def last_node_of_unlinked_tree : Mica::XML::Node
   element = Mica::XML.parse("<r><a/><b><c/><d/></b></r>").xpath_nodes("/r/b")[0]
   element.unlink
   element.xpath_nodes("d")[0]
+end
+
+# From two context nodes in one unlinked tree. Their ways to its top meet in `c`.
+private FROM_ONE_TREE = "../node()/preceding::node()"
+
+private def last_node_of_deeper_unlinked_tree : Mica::XML::Node
+  element = Mica::XML.parse("<r><a/><b><c><d/><e/></c></b></r>").xpath_nodes("/r/b")[0]
+  element.unlink
+  element.xpath_nodes("c/e")[0]
 end
 
 private def limit(operations : UInt8) : Mica::Core::WorkBudget
@@ -407,6 +418,15 @@ describe "Mica::XML::XPath axes" do
           expression.evaluate(node, budget: limit(cost)).as(Mica::XML::NodeSet).map(&.name).should eq(["c"])
         end
       end
+
+      # The first evaluation also reads the order of the 7 nodes, 28 operations.
+      it_satisfies "MICA-LIMITS", "climbs each parent link once and walks one tree once" do
+        expression = Mica::XML::XPath.compile(FROM_ONE_TREE)
+        node = last_node_of_deeper_unlinked_tree
+        [51_u8, 23_u8].each do |cost|
+          expression.evaluate(node, budget: limit(cost)).as(Mica::XML::NodeSet).map(&.name).should eq(["d"])
+        end
+      end
     end
 
     context "just past the boundary: a limit one operation below the cost" do
@@ -425,6 +445,13 @@ describe "Mica::XML::XPath axes" do
           Mica::XML::XPath.compile(FROM_TWO_TREES).evaluate(last_node_of_unlinked_tree, budget: limit(126_u8))
         end
         error.allowance.should eq(126_u8)
+      end
+
+      it_satisfies "MICA-LIMITS", "stops the walk in one unlinked tree" do
+        error = expect_raises(Mica::WorkBudgetExceededError, %((allowance 50) in XPath "#{FROM_ONE_TREE}")) do
+          Mica::XML::XPath.compile(FROM_ONE_TREE).evaluate(last_node_of_deeper_unlinked_tree, budget: limit(50_u8))
+        end
+        error.allowance.should eq(50_u8)
       end
     end
   end
